@@ -1,11 +1,13 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 
 export default function Dock() {
+  const { pathname } = useLocation();
+  const feedActive = pathname === '/' || pathname.startsWith('/report') || pathname.startsWith('/notes') || pathname.startsWith('/archive') || pathname.startsWith('/saved');
   return (
     <nav className="dock dock-standard" aria-label="Orbit">
       <div className="dock-in">
-        <NavLink to="/" end>
+        <NavLink to="/" end aria-current={feedActive ? 'page' : undefined}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg>
           <span>Feed</span>
         </NavLink>

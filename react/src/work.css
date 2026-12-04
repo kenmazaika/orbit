@@ -293,3 +293,107 @@ textarea{flex:1;min-height:24px;max-height:30vh;resize:none;border:0;outline:non
     .aclose{border:1px solid #e8e1dc;background:#fff;border-radius:9px;padding:6px 9px;font:inherit;font-size:.72rem;color:#6f6878;cursor:pointer}
     .aclose:hover{border-color:#d8ccef;color:#6D35C5}
     .aempty{color:#8b8394;font-size:.86rem}
+
+/* ── Artifact reading view (staging redesign) ───────────── */
+.artifact-page, body.artifact-body { background:#fff; }
+.artifact-page #title{font-family:var(--serif);font-size:1.92rem;line-height:1.15;letter-spacing:-.015em;margin:18px 0 6px}
+.artifact-page .metarow{color:#8b8394;font-size:.76rem}
+.artifact-page #article{font-family:var(--serif);font-size:1.03rem;line-height:1.75;color:#26212b}
+.artifact-page #article h1,.artifact-page #article h2,.artifact-page #article h3,.artifact-page #article h4{font-family:var(--serif);font-weight:700;line-height:1.25}
+.artifact-page #article h1{font-size:1.7rem}.artifact-page #article h2{font-size:1.35rem}.artifact-page #article h3{font-size:1.15rem}
+.artifact-page #article p{margin:0 0 1.1em}
+.artifact-page #article blockquote{border-left:3px solid #e6ddf2;padding-left:14px;color:#4a4352;margin:1.4em 0}
+.artifact-page #article img{max-width:100%;height:auto;border-radius:6px}
+.artifact-page #article pre{overflow-x:auto}
+.sheet{background:#fff;box-shadow:none;border-top:1px solid #ece8e5;border-radius:14px 14px 0 0}
+.sheet.mid{max-height:55vh;max-height:55dvh}
+.sheet[data-mode="min"]{max-height:58px;overflow:hidden}
+.sheet[data-mode="min"] .sheet-list{display:none}
+.sheet[data-mode="min"] + .composer{display:none}
+.sheet[data-mode="min"] .sheet-head{padding:16px 16px 14px;border-radius:14px 14px 0 0}
+.sheet[data-mode="min"] .sheet-controls{display:none}
+.sheet-mid-hint{margin-left:auto;font-size:.74rem;color:var(--violet)}
+
+/* No horizontal scroll on the artifact reading page */
+body.artifact-body{overflow-x:hidden}
+.artifact-page{overflow-x:clip;max-width:100%}
+.artifact-page main,.artifact-page #article{min-width:0;max-width:100%}
+.artifact-page #article img,.artifact-page #article video{max-width:100%;height:auto}
+.artifact-page #article table{display:block;overflow-x:auto;max-width:100%}
+.artifact-page #article pre{max-width:100%}
+
+/* Hard stop for horizontal scroll on the artifact page (mobile Safari) */
+html:has(body.artifact-body){overflow-x:hidden}
+body.artifact-body{overflow-x:hidden;max-width:100vw}
+.artifact-page{max-width:100%;overflow-x:hidden}
+.artifact-page .top,
+.artifact-page .top-in,
+.artifact-page main{max-width:100%;min-width:0}
+.artifact-page .toolrow{flex-wrap:wrap;row-gap:6px;min-width:0}
+.artifact-page .toolrow .select{max-width:100%;min-width:0}
+.artifact-page .crumbs{flex-wrap:wrap;min-width:0}
+.artifact-page #article{max-width:100%;min-width:0}
+.artifact-page #article p,
+.artifact-page #article li,
+.artifact-page #article h1,.artifact-page #article h2,
+.artifact-page #article h3,.artifact-page #article h4,
+.artifact-page #article td{max-width:100%;overflow-wrap:anywhere}
+.artifact-page .inputrow{min-width:0}
+.artifact-page .inputrow textarea{min-width:0;flex:1 1 auto;width:auto}
+.artifact-page .subrow{flex-wrap:wrap;row-gap:6px;min-width:0}
+.artifact-page .article-foot{flex-wrap:wrap}
+
+/* Artifact mini nav: always visible, white, above the sheet/composer */
+.artifact-page .nav{
+  position:fixed;left:0;right:0;bottom:0;z-index:70;margin:0;
+  padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+  background:#fff;border-top:1px solid #e9e4e1;
+  display:flex;align-items:center;justify-content:space-around;
+}
+.artifact-page .nav a{padding:3px 6px;min-height:34px}
+.artifact-page .nav svg{width:16px;height:16px}
+/* Remove the stray textarea border inside the feedback composer */
+.artifact-page .inputrow textarea,
+.artifact-page .composer textarea{border:0 !important;background:transparent !important;border-radius:0;padding:0;box-shadow:none !important}
+.artifact-page .inputrow textarea:focus,
+.artifact-page .composer textarea:focus{outline:none;box-shadow:none !important;border:0 !important}
+
+/* Workflow selectors — data-driven from the synced skill catalog. */
+.work-wf { display:flex; align-items:center; gap:10px; margin:0 0 10px; }
+.work-wf > span { font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted,#6b7280); }
+.work-wf select, .work-wf-select {
+  appearance:none; -webkit-appearance:none;
+  background:#fff; color:#111; border:1px solid rgba(0,0,0,.16);
+  border-radius:8px; padding:7px 30px 7px 10px; font:inherit; font-size:14px;
+  background-image:linear-gradient(45deg,transparent 50%,#111 50%),linear-gradient(135deg,#111 50%,transparent 50%);
+  background-position:calc(100% - 16px) 52%, calc(100% - 11px) 52%;
+  background-size:5px 5px,5px 5px; background-repeat:no-repeat;
+  max-width:min(52vw,220px); text-overflow:ellipsis;
+}
+.work-wf-select { margin-right:8px; padding-top:5px; padding-bottom:5px; font-size:13px; }
+.work-wf select:focus-visible, .work-wf-select:focus-visible { outline:2px solid var(--accent,#7c3aed); outline-offset:1px; }
+@media (max-width:420px){ .work-wf-select{max-width:38vw} }
+
+/* Compact single-row controls: [Guided|Explore] │ WORKFLOW [select] */
+.work-controls { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0 0 8px; }
+.work-controls .work-mode-pick { margin-bottom: 0; height: 32px; box-sizing: border-box; padding: 2px; }
+.work-controls .work-mode-pick button { padding: 0 11px; height: 26px; display: inline-flex; align-items: center;
+  text-transform: none; letter-spacing: .01em; font-size: .62rem; }
+.work-controls-sep { width: 1px; height: 20px; background: rgba(21,20,24,.14); flex: 0 0 auto; }
+.work-controls .work-wf { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; margin: 0; }
+.work-wf-label { font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: #8b8b93; white-space: nowrap; flex: 0 0 auto; }
+.work-wf-pick { appearance: none; -webkit-appearance: none; box-sizing: border-box; height: 32px;
+  min-width: 0; max-width: 100%; flex: 0 1 auto; border: 1px solid rgba(21,20,24,.16); border-radius: 8px;
+  background-color: #fff; color: #151418; font: inherit; font-size: .72rem; padding: 0 26px 0 10px;
+  text-overflow: ellipsis; white-space: nowrap;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23151418' stroke-width='1.4' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat; background-position: right 9px center; }
+.work-wf-pick:focus-visible { outline: 2px solid var(--violet); outline-offset: 1px; }
+/* Session header control: same height/border/chevron as the creation row. */
+.work-wf-select { height: 32px; box-sizing: border-box; padding: 0 26px 0 10px; font-size: .72rem;
+  border: 1px solid rgba(21,20,24,.16); border-radius: 8px; background-color: #fff; color: #151418;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%23151418' stroke-width='1.4' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat; background-position: right 9px center; }
+@media (max-width: 480px) { .work-hint { display: none; } .work-new { padding: 9px 10px; } }
+@media (max-width: 400px) { .work-wf-label { display: none; } .work-controls { gap: 8px; } }
+@media (max-width: 360px) { .work-controls .work-mode-pick button { padding: 0 9px; } .work-controls-sep { display: none; } }

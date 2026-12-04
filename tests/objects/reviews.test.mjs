@@ -371,6 +371,7 @@ test('workflow result kinds are declared, not inferred from names', async () => 
   assert.deepEqual(state.workflowResultKinds, {
     'blog-author': 'revision',
     'blog-critic': 'review',
+    'editorial-critic': 'review',
     'seo-retrofit': 'revision',
     'signup-retrofit': 'revision',
     'generate-masthead': 'asset',

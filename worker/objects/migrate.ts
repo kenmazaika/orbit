@@ -6,6 +6,7 @@ import {
   KINDS, LEGACY_ACTION_STATUS, ACTION_TO_LEGACY, nowIso, json, sha256, workflowResultKind,
 } from './types.ts';
 import type { Principal } from './service.ts';
+import { buildContextPack } from './context.ts';
 import {
   ensureWorkspace, createDispatchDraft, publishDispatch, getDispatch, listDispatches,
   latestReviewFor, getReview,
@@ -369,9 +370,12 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       continue;
     }
     // Work sessions carry their own context; the bridge fetches it from /work/:id.
+    // Do not attach a context document here: this path runs on every poll for every
+    // pending work action, and a reference to a helper that does not exist took the
+    // whole /agent/actions queue down with a 500 (D12, found in P3).
     if (a.action === 'work.plan' || a.action === 'work.execute' || a.action === 'work.explore') {
       const object: any = await first(db,
-        `SELECT external_id, slug FROM obj_objects
+        `SELECT id, external_id, slug, title, data_json FROM obj_objects
           WHERE id = ? AND workspace_id = ? AND kind = 'orbit.work' AND deleted_at IS NULL`,
         a.object_id, principal.workspaceId);
       if (!object) continue;
@@ -380,6 +384,7 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
         work_id: object.external_id || object.slug,
         mode: a.action === 'work.plan' ? 'plan' : (a.action === 'work.explore' ? 'explore' : 'execute'),
         reason: input.reason || null, status: a.status, attempts: a.attempts || 0,
+        input: { ...input, title: object.title },
       });
       continue;
     }
@@ -392,8 +397,9 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
         WHERE object_id = ? AND (include_flag = 1 OR role = 'masthead') ORDER BY created_at ASC`, a.object_id);
     const history = await all(db,
       `SELECT data_json, created_at FROM obj_objects
-        WHERE workspace_id = ? AND kind = ? AND data_json LIKE ?
-        ORDER BY created_at ASC`, principal.workspaceId, KINDS.message, `%\"artifact_id\":\"${a.object_id}\"%`);
+        WHERE workspace_id = ? AND kind = ?
+          AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
+        ORDER BY created_at ASC`, principal.workspaceId, KINDS.message, a.object_id);
     const artifactAction = String(a.request_kind || a.action || 'feedback');
     // Prefer the review the user explicitly linked. The base revision can move
     // between submit and pickup, which would silently drop the critique otherwise.
@@ -435,6 +441,10 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       base: base ? { id: base.id, number: base.number, markdown: base.markdown } : null,
       images: images.filter((i: any) => i.role !== 'masthead').map((i: any) => ({ id: i.id, filename: i.filename, mime: i.mime, size: i.size, instruction: i.instruction })),
       history: history.map((h) => ({ role: json(h.data_json).role || 'system', text: json(h.data_json).text || '', created_at: h.created_at })),
+      // Deliberative context + revision history, assembled at pickup so it is fresh.
+      // Attached only to content actions; masthead/publication do not consume it.
+      context_pack: (actionName === 'artifact.masthead' || actionName === 'artifact.publish')
+        ? null : await buildContextPack(db, principal, a.object_id),
     });
   }
   return out;

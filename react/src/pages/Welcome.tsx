@@ -53,8 +53,11 @@ export default function Welcome() {
         </div>
         {!instruction ? <button className="wel-btn" type="button" onClick={generate} disabled={busy}>{busy ? 'Generating…' : 'Generate setup instruction'}</button>
           : <>
-            <p className="wel-note">Paste this into your {agent} conversation. It expires at {new Date(expires).toLocaleTimeString()}.</p>
-            <pre className="wel-pre">{instruction}</pre>
+            <p className="wel-note">Paste this into your {agent} conversation. It expires at {new Date(expires).toLocaleTimeString()}. Your agent will confirm here when it is connected.</p>
+            <details className="wel-details">
+              <summary>Show the full instruction</summary>
+              <pre className="wel-pre">{instruction}</pre>
+            </details>
             <div className="wel-row">
               <button className="wel-btn" type="button" onClick={copy}>{copied ? 'Copied' : 'Copy instruction'}</button>
               <button className="wel-btn ghost" type="button" onClick={generate} disabled={busy}>New code</button>

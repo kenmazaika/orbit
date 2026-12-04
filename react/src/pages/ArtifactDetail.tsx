@@ -3,14 +3,19 @@ import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
 import { Markdown, fmtDateTime, fmtDate, esc } from '../lib';
-import { startWorkFromSource } from './Work';
+import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import NavMenu from '../components/NavMenu';
 
 const TERMINAL = ['completed', 'failed', 'stale', 'cancelled'];
-const WORKFLOWS = [
-  ['blog-author', 'Blog author'], ['blog-critic', 'Blog critic'],
-  ['seo-retrofit', 'SEO retrofit'], ['signup-retrofit', 'Sign-up retrofit'], ['', 'Feedback only'],
-];
+// Labels for revisions created before the workspace catalog existed. Rendering is
+// history-only; selection comes from the workspace's own catalog.
+const WF_LABELS: Record<string, string> = {
+  'blog-author': 'Blog author', 'blog-critic': 'Blog critic', 'seo-retrofit': 'SEO retrofit',
+  'signup-retrofit': 'Sign-up retrofit', 'generate-masthead': 'Generate masthead',
+  'publish-post': 'Publish blog post', '': 'Feedback only',
+};
+const wfLabel = (id: string) => WF_LABELS[id]
+  || (id ? id.replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()) : 'Feedback only');
 const draftKey = (id: string) => `orbit:draft:${id}`;
 const wfKey = (id: string) => `orbit:workflow:${id}`;
 
@@ -159,7 +164,7 @@ export default function ArtifactDetail() {
     try {
       const workId = await startWorkFromSource({
         type: 'artifact', ref: id, title,
-        url: `${window.location.origin}/artifacts/${id}`,
+        url: `https://orbit.notesfromtheloop.com/artifacts/${id}`,
         snapshot: markdown, summary: `Artifact: ${title}`,
       });
       nav(`/work/${workId}`);
@@ -168,12 +173,11 @@ export default function ArtifactDetail() {
   const [mode, setMode] = React.useState<'read' | 'diff' | 'critique'>('read');
   const [selectedRevId, setSelectedRevId] = React.useState<string | null>(null);
   const [text, setText] = React.useState(() => sessionStorage.getItem(draftKey(id)) || '');
-  const [workflow, setWorkflow] = React.useState(() => sessionStorage.getItem(wfKey(id)) || 'blog-author');
+  const [workflow, setWorkflow] = React.useState(() => sessionStorage.getItem(wfKey(id)) || '');
   const [actionId, setActionId] = React.useState<string | null>(null);
   const [lastAction, setLastAction] = React.useState<Action | null>(null);
   const [dismissedActionId, setDismissedActionId] = React.useState<string | null>(null);
-  const [panelMode, setPanelMode] = React.useState<'min' | 'mid' | 'max'>('min');
-  const sheetOpen = panelMode !== 'min';
+  const [convoOpen, setConvoOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState('');
   const [now, setNow] = React.useState(Date.now());
@@ -182,64 +186,104 @@ export default function ArtifactDetail() {
   const [uploadMasthead, setUploadMasthead] = React.useState(false);
   const [trayOpen, setTrayOpen] = React.useState(false);
   const [mastheadOpen, setMastheadOpen] = React.useState(false);
-  const sheetRef = React.useRef<HTMLElement | null>(null);
-  const sheetLock = React.useRef(0);
+  const convoListRef = React.useRef<HTMLDivElement | null>(null);
+  const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   const state = useQuery({ queryKey: ['artifact', id], queryFn: () => api(`/artifacts/${encodeURIComponent(id)}`) as Promise<ArtifactState>, retry: 2 });
-  const expandPanel = () => setPanelMode((m) => m === 'min' ? 'mid' : m === 'mid' ? 'max' : 'max');
-  const minimizePanel = () => setPanelMode((m) => m === 'max' ? 'mid' : m === 'mid' ? 'min' : 'min');
   React.useEffect(() => {
     document.body.classList.add('artifact-body');
+    return () => document.body.classList.remove('artifact-body');
+  }, []);
+
+  // Keyboard inset (iOS visualViewport) for the conversation modal.
+  React.useEffect(() => {
     const root = document.documentElement;
-    const composer = document.querySelector('.composer') as HTMLElement | null;
-    const sheet = document.querySelector('.sheet') as HTMLElement | null;
-    const measure = () => {
-      const dockH = 0;
-      const composerH = composer?.offsetHeight || 0;
-      const kb = parseFloat(getComputedStyle(root).getPropertyValue('--kb')) || 0;
-      if (composer) { root.style.setProperty('--composer', composerH + 'px'); composer.style.bottom = (dockH + kb) + 'px'; }
-      if (sheet) { root.style.setProperty('--sheet', sheet.offsetHeight + 'px'); sheet.style.bottom = (dockH + composerH + kb) + 'px'; }
-      root.style.setProperty('--dock', '0px');
-    };
-    const ro = 'ResizeObserver' in window ? new ResizeObserver(measure) : null;
-    if (ro) { if (composer) ro.observe(composer); if (sheet) ro.observe(sheet); }
-    measure();
-    requestAnimationFrame(measure);
-    const t1 = setTimeout(measure, 120);
-    const t2 = setTimeout(measure, 400);
-    window.addEventListener('resize', measure);
     const vv = window.visualViewport;
     const onViewport = () => {
       const height = vv ? vv.height : window.innerHeight;
       const offset = vv ? vv.offsetTop : 0;
       root.style.setProperty('--kb', Math.max(0, window.innerHeight - height - offset) + 'px');
-      measure();
     };
-    window.addEventListener('resize', onViewport);
+    onViewport();
     vv?.addEventListener('resize', onViewport);
     vv?.addEventListener('scroll', onViewport);
+    window.addEventListener('resize', onViewport);
     return () => {
-      document.body.classList.remove('artifact-body');
-      ro?.disconnect(); clearTimeout(t1); clearTimeout(t2); window.removeEventListener('resize', measure);
+      vv?.removeEventListener('resize', onViewport);
+      vv?.removeEventListener('scroll', onViewport);
       window.removeEventListener('resize', onViewport);
-      vv?.removeEventListener('resize', onViewport); vv?.removeEventListener('scroll', onViewport);
-      root.style.removeProperty('--composer'); root.style.removeProperty('--sheet');
-      root.style.removeProperty('--dock'); root.style.removeProperty('--kb');
+      root.style.removeProperty('--kb');
     };
-  }, [panelMode, state.data]);
+  }, []);
+
+  // Scroll lock while the conversation modal is open; restore the artifact position on close.
+  React.useEffect(() => {
+    if (!convoOpen) return;
+    const y = window.scrollY;
+    const body = document.body;
+    const prev = { position: body.style.position, top: body.style.top, width: body.style.width };
+    body.style.position = 'fixed'; body.style.top = `-${y}px`; body.style.width = '100%';
+    const el = convoListRef.current;
+    requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight; });
+    return () => {
+      body.style.position = prev.position; body.style.top = prev.top; body.style.width = prev.width;
+      window.scrollTo(0, y);
+    };
+  }, [convoOpen]);
 
   React.useEffect(() => {
     const t = setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
     return () => clearTimeout(t);
-  }, [panelMode, mode, text, workflow]);
+  }, [convoOpen, mode, text, workflow]);
   React.useEffect(() => {
-    if (panelMode === 'min') setTrayOpen(false);
-    if (panelMode === 'max') setTrayOpen(true);
-  }, [panelMode]);
+    if (!convoOpen) return;
+    const el = convoListRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [convoOpen, state.data?.events?.length, busy, lastAction?.status]);
+  // Composer grows from one line as the message gets longer, capped before it eats the modal.
+  React.useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(120, Math.max(38, el.scrollHeight))}px`;
+  }, [text, convoOpen]);
   React.useEffect(() => { sessionStorage.setItem(draftKey(id), text); }, [id, text]);
   React.useEffect(() => { sessionStorage.setItem(wfKey(id), workflow); }, [id, workflow]);
   React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const s = state.data;
+  // Discovered artifact workflows (installed skills that opt in). Static ids stay
+  // as a fallback for historical revisions created before discovery existed.
+  const artifactWfs = useWorkflowCatalog('artifact');
+  const labelFor = (id: string) => artifactWfs.find((wf) => wf.skill === id)?.label || wfLabel(id);
+  const workflowIds = React.useMemo(() => {
+    const fromServer = Object.keys((s as any)?.workflowResultKinds || {});
+    const catalog = artifactWfs.map((wf) => wf.skill);
+    // Workspace catalog first, then anything the server still resolves for history.
+    // No global default: an empty workspace shows "Feedback only" rather than
+    // opening on someone else's blog workflow (D5).
+    const base = [...catalog, ...fromServer.filter((x) => !catalog.includes(x))];
+    return [...base, ''];
+  }, [s, artifactWfs]);
+  // Conversation timeline: persisted messages and persisted revision events, merged by
+  // timestamp. Ids are stable, so polling/refresh cannot duplicate an event.
+  const timeline = React.useMemo(() => {
+    type Item = { kind: 'msg' | 'rev'; id: string; at: string; role?: string; text?: string; revId?: string; num?: number };
+    const items: Item[] = [];
+    for (const e of (s?.events || [])) items.push({ kind: 'msg', id: e.id, at: e.created_at || '', role: e.role, text: e.text });
+    for (const r of (s?.revisions || [])) items.push({ kind: 'rev', id: `rev-event-${r.id}`, at: r.created_at || '', revId: r.id, num: r.number });
+    return items.sort((a, b) => (a.at === b.at ? (a.kind === 'rev' ? -1 : 1) : a.at.localeCompare(b.at)));
+  }, [s]);
+  const relTime = (iso?: string) => {
+    if (!iso) return '';
+    const t = +new Date(iso);
+    if (!t) return '';
+    const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (mins < 1) return 'Just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hours = Math.round(mins / 60);
+    if (hours < 24) return `${hours}h ago`;
+    return fmtDate(iso);
+  };
   const revisions = React.useMemo(() => [...(s?.revisions || [])].sort((a, b) => a.number - b.number), [s]);
   const currentId = s?.currentRevisionId || '';
   const revId = selectedRevId || currentId;
@@ -281,7 +325,6 @@ export default function ArtifactDetail() {
         await qc.refetchQueries({ queryKey: ['artifact', id] });
         if (a.result_kind === 'review') setMode('critique');
         else if (a.revision_id) { setMode('diff'); setSelectedRevId(null); }
-        setPanelMode('mid');
       })();
       setBusy(false);
     } else setBusy(false);
@@ -312,7 +355,7 @@ export default function ArtifactDetail() {
       imageIds: (fresh.images || []).filter((i) => i.include_flag && !(i as any).request_id).map((i) => i.id) };
     try {
       const res: any = await api(`/artifacts/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: JSON.stringify(payload) });
-      if (res.requestId) { setActionId(res.requestId); setPanelMode('mid'); }
+      if (res.requestId) { setActionId(res.requestId); setConvoOpen(true); }
       if (!retry) setText('');
     } catch (e: any) {
       setBusy(false); setNotice(e.message === 'stale_base' ? 'A newer revision exists — reloading.' : `Submit failed: ${e.message}`);
@@ -406,7 +449,7 @@ export default function ArtifactDetail() {
     return { cls: 'ready', text: 'Ready', timing: '' };
   })();
 
-  return <div className="artifact-page">
+  return <div className={`artifact-page${convoOpen ? ' convo-open' : ''}`}>
     <header className="top"><div className="top-in">
       <div className="brandrow"><Link to="/" aria-label="Orbit home"><svg className="mark" viewBox="0 0 34 24" fill="none" aria-hidden="true"><ellipse cx="17" cy="12" rx="15" ry="6.4" stroke="#6D35C5" strokeWidth="1.5" transform="rotate(-18 17 12)"/><ellipse cx="17" cy="12" rx="10.5" ry="10" stroke="#72D7B8" strokeWidth="1.3"/><circle cx="17" cy="12" r="2.4" fill="#171619"/></svg></Link><span className="word">Orbit</span><NavMenu className="navmenu-mobile" actions={artifactActions} back={{ to: backTo, label: backLabel }} /><span className="private">Private</span></div>
       <div className="crumbs"><Link to="/artifacts">Artifacts</Link><span>/</span><b>{s.article.closed_at ? 'Closed' : 'Drafts'}</b>{s.article.closed_at && <span className="closed-pill">Closed</span>}</div>
@@ -454,77 +497,114 @@ export default function ArtifactDetail() {
       </article>
     </main>
 
-    <section ref={sheetRef} className={`sheet ${panelMode}`} data-open={sheetOpen ? 'true' : 'false'} data-mode={panelMode} aria-label="Conversation">
-      <div className="sheet-head" data-mode={panelMode}>
-        <span className="grab" />
-        <span className="sheet-title">Conversation ({(s.events || []).length})</span>
-        <div className="sheet-controls" role="group" aria-label="Conversation panel size">
-          <button type="button" className="sheet-arrow" onClick={expandPanel} disabled={panelMode === 'max'} aria-label="Expand conversation" title="Expand">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m6 15 6-6 6 6"/></svg>
-          </button>
-          <button type="button" className="sheet-arrow" onClick={minimizePanel} disabled={panelMode === 'min'} aria-label="Minimize conversation" title="Minimize">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
-        </div>
-        {lastAction?.status === 'completed' && <span className="sheet-cta show">V{currentNumber} ready</span>}
-      </div>
-      <div className="sheet-list">
-        {(s.events || []).map((e) => <div className="msg" key={e.id}><div className="who">{e.role}</div><div className="body">{e.text}</div></div>)}
-        {active && <div className={`msg ${active.status}`}><div className="who">{active.status}</div><div className="body">{active.reply || active.error || 'Working…'}</div></div>}
-      </div>
-    </section>
+    {!convoOpen && (
+      <button className="convo-fab" type="button" onClick={() => setConvoOpen(true)} aria-label="Open conversation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6.5h16v10H9l-4 4v-4H4z"/></svg>
+        <span className="convo-fab-label">Conversation{(s.events || []).length ? ` · ${(s.events || []).length}` : ''}</span>
+      </button>
+    )}
 
-    <div className="composer"><div className="composer-in">
-      <div className="statusline"><span className={`dot ${statusView.cls}`} /><span>{statusView.text}</span><span className="spacer" /><span className="timing">{statusView.timing}</span>{notice && <span>{notice}</span>}</div>
-      {active && TERMINAL.includes(active.status) && active.status === 'failed' && <div className="actionbar">
-        <span className="actionbar-text">Failed: {active.error || 'unknown error'}</span>
-        <button className="actionbar-btn" type="button" onClick={() => send(true)}>Retry</button>
-        <button className="actionbar-btn ghost" type="button" onClick={() => { setDismissedActionId(active.id); setLastAction(null); }}>Dismiss</button></div>}
-      {trayOpen && <div className={`tray${tray.length ? ' show' : ''}`}>
-        {tray.map((a) => {
-          const isMasthead = a.role === 'masthead';
-          const isCurrent = s.masthead?.id === a.id;
-          return <div key={a.id} className={`thumb${!isMasthead && a.include_flag === 0 ? ' off' : ''}`} title={a.filename}>
-            <div className="thumb-media">
-              <img src={`/api/v1/images/${a.id}`} alt={a.filename} />
-              <button type="button" className="thumb-remove" onClick={() => removeAsset(a)} aria-label="Remove image">×</button>
+    {convoOpen && (
+      <div className="convo-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setConvoOpen(false); }}>
+        <section className="convo" role="dialog" aria-modal="true" aria-labelledby="convo-title">
+          <div className="convo-toprow">
+            <span className="convo-grab" aria-hidden="true" />
+            <button className="convo-close" type="button" onClick={() => setConvoOpen(false)} aria-label="Close conversation">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+          <header className="convo-head">
+            <h2 id="convo-title">{s.article.title}</h2>
+            <p className="convo-sub">Refine the artifact, plan next steps, and run a workflow.</p>
+            <div className="convo-wf">
+              <label htmlFor="convo-workflow">Workflow</label>
+              <select id="convo-workflow" value={workflow} onChange={(e) => setWorkflow(e.target.value)} disabled={!!s.article.closed_at}>
+                {workflowIds.map((wfId) => <option key={wfId || 'none'} value={wfId}>{labelFor(wfId)}</option>)}
+              </select>
+              <svg className="convo-wf-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
             </div>
-            <small>{a.filename}</small>
-            <div className="thumb-actions">
-              {isMasthead ? (isCurrent
-                ? <span className="thumb-badge current">Current masthead</span>
-                : <button type="button" className="thumb-action" onClick={() => useMasthead(a)}>Set as masthead</button>)
-                : <label className="thumb-include"><input type="checkbox" checked={a.include_flag !== 0}
-                    onChange={() => toggleAsset(a)} /> Include in article</label>}
+          </header>
+          <div className="convo-list" ref={convoListRef}>
+            {timeline.map((it) => {
+              if (it.kind === 'rev') {
+                return <button key={it.id} type="button" className="rev-event"
+                  onClick={() => { setConvoOpen(false); setSelectedRevId(it.revId!); setMode('read'); }}
+                  aria-label={`View version ${it.num}`}>
+                  <span className="rev-dot" aria-hidden="true" />V{it.num} created · {relTime(it.at)}
+                </button>;
+              }
+              const mine = /human|user|owner/i.test(it.role || '');
+              return <div key={it.id} className={`bubble ${mine ? 'me' : 'them'}`}>
+                {mine ? <p>{it.text}</p> : <Markdown body={it.text || ''} />}
+              </div>;
+            })}
+            {active && !TERMINAL.includes(active.status) && <div className="bubble them activity" aria-live="polite">
+              <span className="pulse" aria-hidden="true" />
+              <span>{active.status === 'pending' ? 'Queued — waiting for pickup'
+                : active.status === 'claimed' ? 'Agent starting…'
+                : active.status === 'working' ? `Drafting the update… ${elapsed}s`
+                : 'Submitted — waiting for pickup'}</span>
+            </div>}
+            {active && TERMINAL.includes(active.status) && active.status === 'failed' && <div className="bubble them failed">
+              {active.error || 'That run failed.'}
+            </div>}
+            {notice && <p className="convo-note">{notice}</p>}
+          </div>
+          <div className="convo-compose">
+            {trayOpen && <div className={`tray${tray.length ? ' show' : ''}`}>
+              {tray.map((a) => {
+                const isMasthead = a.role === 'masthead';
+                const isCur = s.masthead?.id === a.id;
+                return <div key={a.id} className={`thumb${!isMasthead && a.include_flag === 0 ? ' off' : ''}`} title={a.filename}>
+                  <div className="thumb-media">
+                    <img src={`/api/v1/images/${a.id}`} alt={a.filename} />
+                    <button type="button" className="thumb-remove" onClick={() => removeAsset(a)} aria-label="Remove image">×</button>
+                  </div>
+                  <small>{a.filename}</small>
+                  <div className="thumb-actions">
+                    {isMasthead ? (isCur
+                      ? <span className="thumb-badge current">Current masthead</span>
+                      : <button type="button" className="thumb-action" onClick={() => useMasthead(a)}>Set as masthead</button>)
+                      : <label className="thumb-include"><input type="checkbox" checked={a.include_flag !== 0}
+                          onChange={() => toggleAsset(a)} /> Include in article</label>}
+                  </div>
+                  {!isMasthead && a.include_flag === 0 && <span className="thumb-badge muted">Reference only</span>}
+                </div>;
+              })}
+            </div>}
+            <div className="convo-input">
+              <button className="plus" type="button" title="Attach image" aria-label="Attach image" onClick={() => { setUploadMasthead(false); fileRef.current?.click(); }}>+</button>
+              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => upload(e.target.files)} />
+              <textarea ref={composerRef} rows={1} placeholder="Message or feedback…" value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(); }}
+                disabled={!!s.article.closed_at} />
+              <button className="send" type="button" aria-label="Send" onClick={() => send()}
+                disabled={busy || !!s.article.closed_at || (!text.trim() && !workflow)}>→</button>
             </div>
-            {!isMasthead && a.include_flag === 0 && <span className="thumb-badge muted">Reference only</span>}
-          </div>;
-        })}
-      </div>}
-      <div className="inputrow">
-        <button className="plus" type="button" title="Attach image" onClick={() => { setUploadMasthead(false); fileRef.current?.click(); }}>+</button>
-        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => upload(e.target.files)} />
-        <textarea rows={1} placeholder={`Feedback on V${currentNumber}…`} value={text} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(); }} disabled={!!s.article.closed_at} />
-        <button className="send" type="button" aria-label="Send feedback" onClick={() => send()} disabled={busy || !!s.article.closed_at || (!text.trim() && !workflow)}>→</button>
+            <div className="convo-foot">
+              <span className={`dot ${statusView.cls}`} />
+              <span>{statusView.text}{statusView.timing ? ` · ${statusView.timing}` : ''}</span>
+              <span className="spacer" />
+              <button type="button" className="tray-toggle" onClick={() => setTrayOpen((v) => !v)} aria-expanded={trayOpen}>
+                {tray.length} image{tray.length === 1 ? '' : 's'}
+              </button>
+            </div>
+            {active && TERMINAL.includes(active.status) && active.status === 'failed' && <div className="actionbar">
+              <span className="actionbar-text">Failed: {active.error || 'unknown error'}</span>
+              <button className="actionbar-btn" type="button" onClick={() => send(true)}>Retry</button>
+              <button className="actionbar-btn ghost" type="button" onClick={() => { setDismissedActionId(active.id); setLastAction(null); }}>Dismiss</button>
+            </div>}
+          </div>
+        </section>
       </div>
-      <div className="subrow">
-        <select className="wf" value={workflow} onChange={(e) => setWorkflow(e.target.value)} disabled={!!s.article.closed_at}>
-          {WORKFLOWS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-        </select>
-        <span className={`wfchip${workflow && workflow !== 'blog-author' ? ' show' : ''}`}>{workflow ? `runs ${workflow}` : ''}</span>
-        <span className="spacer" />
-        <button type="button" className="tray-toggle" onClick={() => setTrayOpen((v) => !v)} aria-expanded={trayOpen}>
-          {tray.length} image{tray.length === 1 ? '' : 's'} · {tray.filter((a) => a.include_flag).length} included
-        </button>
-      </div>
-    </div>
-      <nav className="nav" aria-label="Orbit">
-        <NavLink to="/" end><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 10.5 12 4l8 6.5V20H14v-6h-4v6H4z"/></svg>Feed</NavLink>
-        <NavLink to="/inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 6.5h16v11H4z"/><path d="M4 13h4l1.5 2h5L16 13h4"/></svg>Inbox</NavLink>
-        <NavLink to="/artifacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>Artifacts</NavLink>
-        <NavLink to="/work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M5 7h14M5 12h9M5 17h11"/><circle cx="3" cy="7" r=".8"/><circle cx="3" cy="12" r=".8"/><circle cx="3" cy="17" r=".8"/></svg>Work</NavLink>
-      </nav>
-    </div>
+    )}
+
+    <nav className="nav" aria-label="Orbit">
+      <NavLink to="/" end><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 10.5 12 4l8 6.5V20H14v-6h-4v6H4z"/></svg>Feed</NavLink>
+      <NavLink to="/inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 6.5h16v11H4z"/><path d="M4 13h4l1.5 2h5L16 13h4"/></svg>Inbox</NavLink>
+      <NavLink to="/artifacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>Artifacts</NavLink>
+      <NavLink to="/work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M5 7h14M5 12h9M5 17h11"/><circle cx="3" cy="7" r=".8"/><circle cx="3" cy="12" r=".8"/><circle cx="3" cy="17" r=".8"/></svg>Work</NavLink>
+    </nav>
   </div>;
 }

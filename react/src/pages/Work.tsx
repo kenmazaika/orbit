@@ -6,15 +6,27 @@ import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readMan
 import NavMenu from '../components/NavMenu';
 
 type WorkMode = 'guided' | 'explore';
+export type WorkflowOption = { skill: string; label: string; description?: string; workflow: 'explore' | 'artifact' };
+export function useWorkflowCatalog(type: 'explore' | 'artifact') {
+  const { data } = useQuery({
+    queryKey: ['workflows', type],
+    queryFn: () => api(`/workflows?type=${type}`) as Promise<{ workflows: WorkflowOption[] }>,
+    staleTime: 60_000,
+  });
+  return data?.workflows || [];
+}
 type WorkRow = {
   id: string; title: string; goal?: string; state: string; attention?: boolean;
-  mode?: WorkMode; pendingMode?: WorkMode | null; briefId?: string | null;
+  mode?: WorkMode; workflow?: string | null; exploreWorkflow?: string | null;
+  pendingMode?: WorkMode | null; briefId?: string | null;
   lastActivity?: string; lastLine?: string; updatedAt?: string; createdAt?: string;
   genesis?: { type?: string; ref?: string; title?: string; url?: string } | null;
 };
 type WorkBrief = {
   id: string; revision: number; createdAt?: string;
   content: {
+    intended_outcome?: string; motivation?: string; success_criteria?: string;
+    supporting_material?: string[];
     current_direction?: string; emerging_thesis?: string; working_thesis?: string;
     tension?: string; angle?: string; reader_takeaway?: string;
     decisions?: ({ text: string; status?: string } | string)[];
@@ -31,7 +43,7 @@ type WorkInteraction = {
   options?: { id: string; label: string }[]; payload?: any; response?: any;
 };
 type WorkState = {
-  work: WorkRow & { result?: any; feedbackPending?: boolean; planId?: string };
+  work: WorkRow & { result?: any; results?: any[]; feedbackPending?: boolean; planId?: string };
   messages: WorkMessage[];
   plans: WorkPlan[];
   currentPlan: WorkPlan | null;
@@ -65,6 +77,8 @@ export function WorkList() {
   const [error, setError] = React.useState('');
   const [showClosed, setShowClosed] = React.useState(false);
   const [mode, setMode] = React.useState<WorkMode>('guided');
+  const [workflow, setWorkflow] = React.useState('');
+  const exploreWfs = useWorkflowCatalog('explore');
   const { data, isLoading } = useQuery({ queryKey: ['work'], queryFn: () => api('/work') as Promise<{ work: WorkRow[] }> });
 
   const start = async () => {
@@ -73,7 +87,8 @@ export function WorkList() {
     try {
       const res: any = await api('/work', {
         method: 'POST',
-        body: JSON.stringify({ message: text.trim(), mode, idempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({ message: text.trim(), mode, idempotencyKey: crypto.randomUUID(),
+          ...(mode === 'explore' && workflow ? { workflow } : {}) }),
       });
       setText('');
       qc.invalidateQueries({ queryKey: ['work'] });
@@ -91,15 +106,27 @@ export function WorkList() {
       <p className="intro-sub">Hand the agent an observation. It plans, works, and brings you in when your judgment matters.</p></section>
 
     <div className="work-new">
-      <div className="work-mode-pick" role="group" aria-label="Work mode">
-        <button type="button" className={mode === 'guided' ? 'on' : ''} aria-pressed={mode === 'guided'} onClick={() => setMode('guided')}>Guided</button>
-        <button type="button" className={mode === 'explore' ? 'on' : ''} aria-pressed={mode === 'explore'} onClick={() => setMode('explore')}>Explore</button>
+      <div className="work-controls">
+        <div className="work-mode-pick" role="group" aria-label="Work mode">
+          <button type="button" className={mode === 'guided' ? 'on' : ''} aria-pressed={mode === 'guided'} onClick={() => setMode('guided')}>Guided</button>
+          <button type="button" className={mode === 'explore' ? 'on' : ''} aria-pressed={mode === 'explore'} onClick={() => setMode('explore')}>Explore</button>
+        </div>
+        {mode === 'explore' && exploreWfs.length > 0 && <>
+          <span className="work-controls-sep" aria-hidden="true" />
+          <label className="work-wf">
+            <span className="work-wf-label">Workflow</span>
+            <select className="work-wf-pick" value={workflow} onChange={(e) => setWorkflow(e.target.value)} aria-label="Explore workflow">
+              <option value="">Default</option>
+              {exploreWfs.map((w) => <option key={w.skill} value={w.skill}>{w.label}</option>)}
+            </select>
+          </label>
+        </>}
       </div>
       <textarea rows={2} placeholder={mode === 'explore' ? "What’s on your mind? Dictate an idea, question, or rough thought…" : "Start from a rough idea, a note, or a problem…"} value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') start(); }} />
       <div className="work-new-row"><span className="work-hint">⌘↵ to start</span><span className="spacer" />
-        <button className="primary" type="button" onClick={start} disabled={busy || !text.trim()}>{busy ? 'Starting…' : 'Start work'}</button></div>
+        <button className="primary" type="button" onClick={start} disabled={busy || !text.trim()}>{busy ? 'Starting…' : (mode === 'explore' ? 'Start explore' : 'Start work')}</button></div>
       {error && <p className="work-error">{error}</p>}
     </div>
     <div className="feed work-feed">
@@ -159,7 +186,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept }: {
     <div className="wplan-head"><span className="wplan-kicker">Plan · rev {plan.revision}</span>
       <span className={`wplan-status ${plan.status}`}>{plan.status}</span></div>
     {plan.goal && <h2 className="wplan-goal">{plan.goal}</h2>}
-    <ol className="wplan-steps">{plan.steps.map((s, i) => <li key={s.id || i} className={`wstep ${s.status || 'pending'}`}>
+    <ol className="wplan-steps">{plan.steps.map((s, i) => <li key={s.id || i} className="wstep">
       <span className="wstep-dot" aria-hidden="true" />
       <div><b>{s.title}</b>{s.detail && <span className="wstep-detail">{s.detail}</span>}</div>
     </li>)}</ol>
@@ -202,6 +229,12 @@ function ManualPayload({ payload }: { payload: any }) {
 }
 
 function maybeLink(value: any, key: number) {
+  // A structured link ({label, url}) is the only shape that carries where to go, and
+  // the result block used to print its label as dead text — so an artifact the agent
+  // saved for the person could not be opened from the turn that saved it.
+  if (value && typeof value === 'object' && value.url) {
+    return <a key={key} href={value.url} target="_blank" rel="noreferrer">{value.label || String(value.url).replace(/^https?:\/\//, '')}</a>;
+  }
   const text = typeof value === 'string' ? value : String(value?.label || value?.url || '');
   const url = typeof value === 'string' ? (/(^|\s)(https?:\/\/\S+)/.test(value) ? value.match(/https?:\/\/\S+/)![0] : '') : value?.url;
   if (!url) return <span key={key}>{text}</span>;
@@ -209,7 +242,7 @@ function maybeLink(value: any, key: number) {
   return <span key={key}>{before}<a href={url} target="_blank" rel="noreferrer">{url.replace(/^https?:\/\//, '')}</a>{after}</span>;
 }
 
-function ResultBlock({ result, title }: { result: any; title: string }) {
+function ResultBlock({ result, title, prose, older }: { result: any; title: string; prose?: string; older?: boolean }) {
   const r = result || {};
   const summary = normalizeContent(r.summary || r.outcome || '');
   const dedupe = summary.trim().toLowerCase() === String(title || '').trim().toLowerCase();
@@ -217,8 +250,14 @@ function ResultBlock({ result, title }: { result: any; title: string }) {
   const evidence: any[] = [...(r.verified || []), ...((r.links || []).map((l: any) => l && (l.label || l.url)) || [])].filter(Boolean);
   const remaining: any[] = Array.isArray(r.remaining) ? r.remaining : (r.remaining ? [r.remaining] : []);
   return <section className="wresult">
-    <h2>Result</h2>
+    <div className="wresult-head">
+      <h2>{older ? 'Earlier result' : 'Result'}</h2>
+      {r.at && <span className="wresult-time">{fmtDateTime(r.at)}</span>}
+    </div>
     {summary && !dedupe && <Markdown body={summary} className="wresult-outcome" />}
+    {prose && prose.trim() && prose.trim() !== summary.trim() && <details className="wresult-prose">
+      <summary>Agent note</summary><Markdown body={prose} />
+    </details>}
     {changes.length > 0 && <div className="wresult-sec"><h3>Changes</h3>
       <Markdown body={changes.map((c: any) => `- ${typeof c === 'string' ? c : (c.text || c.label || '')}`).join('\n')} /></div>}
     {evidence.length > 0 && <div className="wresult-sec"><h3>Evidence</h3>
@@ -228,14 +267,41 @@ function ResultBlock({ result, title }: { result: any; title: string }) {
   </section>;
 }
 
+function payloadText(v: any): string {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) return v.map(payloadText).filter(Boolean).join(', ');
+  if (typeof v === 'object') {
+    if ('sender' in v || 'recipients' in v) {
+      const to = Array.isArray(v.recipients) ? v.recipients.join(', ') : (v.recipients || '');
+      return [v.sender, to].filter(Boolean).join(' → ');
+    }
+    return Object.entries(v).map(([k, val]) => `${k}: ${payloadText(val)}`).join(' · ');
+  }
+  return String(v);
+}
+
+function ApprovalPayload({ payload }: { payload: any }) {
+  const p = payload || {};
+  return <div className="wapproval">
+    {p.what != null && p.what !== '' && <div className="wappr-row"><span>What</span><p>{payloadText(p.what)}</p></div>}
+    {p.where != null && p.where !== '' && <div className="wappr-row"><span>Where</span><p>{payloadText(p.where)}</p></div>}
+    {p.why != null && p.why !== '' && <div className="wappr-row"><span>Why</span><p>{payloadText(p.why)}</p></div>}
+    {p.content != null && p.content !== '' && <details className="wappr-content"><summary>Exact content</summary><pre>{typeof p.content === 'string' ? p.content : JSON.stringify(p.content, null, 2)}</pre></details>}
+  </div>;
+}
+
 function InteractionCard({ item, onRespond, onCustom, busy }: { item: WorkInteraction; onRespond: (option: string | null, text: string) => void; onCustom: () => void; busy: boolean }) {
   const typeLabel = item.type === 'authorization' ? 'Authorization' : item.type === 'manual' ? 'Manual step' : 'Your call';
   return <section className={`wint ${item.type}`} aria-label={typeLabel}>
     <div className="wint-head"><span className="wint-kicker">{typeLabel}</span>
-      {item.type === 'authorization' && <span className="wint-test">staging — nothing is sent</span>}</div>
+      {item.type === 'authorization' && <span className="wint-test">nothing happens until you approve</span>}</div>
     <p className="wint-prompt">{item.prompt}</p>
     {item.context && <p className="wint-context">{item.context}</p>}
-    {item.payload && <ManualPayload payload={item.payload} />}
+    {item.payload && (item.payload.what || item.payload.where || item.payload.why)
+      ? <ApprovalPayload payload={item.payload} />
+      : item.payload ? <ManualPayload payload={item.payload} /> : null}
     {(item.options || []).length > 0 && <div className="wint-options">
       {(item.options || []).map((o) => <button key={o.id} type="button" className={item.type === 'authorization' ? 'primary' : 'ghost'}
         onClick={() => onRespond(o.id, '')} disabled={busy}>{o.label}</button>)}
@@ -251,6 +317,7 @@ export default function WorkThread() {
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState('');
   const [modeMenu, setModeMenu] = React.useState(false);
+  const exploreWfs = useWorkflowCatalog('explore');
   const [pendingInteraction, setPendingInteraction] = React.useState<WorkInteraction | null>(null);
   const [atBottom, setAtBottom] = React.useState(true);
   const [now, setNow] = React.useState(Date.now());
@@ -305,6 +372,19 @@ export default function WorkThread() {
     setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ['work', id] });
+  const setSessionWorkflow = async (skill: string) => {
+    if (busy) return;
+    setBusy(true); setNotice('');
+    try {
+      await api(`/work/${encodeURIComponent(id)}/workflow`, {
+        method: 'POST',
+        body: JSON.stringify({ workflow: skill || null, idempotencyKey: crypto.randomUUID() }),
+      });
+      refresh();
+    } catch (e: any) {
+      setNotice(`Could not change workflow: ${e.message}`);
+    } finally { setBusy(false); }
+  };
 
   const answerInComposer = (item: WorkInteraction) => {
     setPendingInteraction(item);
@@ -385,8 +465,11 @@ export default function WorkThread() {
   const w = s.work;
   const explore = w.mode === 'explore';
   const otherMode: WorkMode = explore ? 'guided' : 'explore';
-  const openInteractions = s.interactions.filter((i) => i.state === 'open');
+  const openInteractions = s.interactions.filter((i) => i.state === 'open' && !TERMINAL.includes(w.state));
   const lastPlanMessage = s.messages.filter((m) => m.kind === 'plan').at(-1)?.id;
+  const results = Array.isArray(s.work.results) ? s.work.results : [];
+  const resultsByAction = new Map(results.filter((r: any) => r && r.actionId).map((r: any) => [r.actionId, r]));
+  const latestResultAction = results.length ? results[results.length - 1].actionId : null;
   const canAccept = !explore && w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
 
   return <div className="work-page">
@@ -403,6 +486,12 @@ export default function WorkThread() {
           <button type="button" role="menuitem" className="muted" onClick={() => setModeMenu(false)}>Cancel</button>
         </div>}
       </div>
+      {explore && exploreWfs.length > 0 && <select className="work-wf-select"
+        value={(w as any).workflow || ''} onChange={(e) => setSessionWorkflow(e.target.value)}
+        disabled={busy} aria-label="Explore workflow">
+        <option value="">Default</option>
+        {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
+      </select>}
       {running && <span className="work-live"><i />{elapsed}s</span>}
       <span className={`work-state ${w.state}`}>{STATE_LABEL[w.state] || w.state}</span>
       {!TERMINAL.includes(w.state) && <button className="work-close" type="button" onClick={closeWork} disabled={busy}
@@ -422,14 +511,22 @@ export default function WorkThread() {
         {s.messages.map((m) => <React.Fragment key={m.id}>
           {m.role === 'user' ? <div className={`wmsg user${(() => { const t = normalizeContent(m.text); return t.length > 600 || /^#{1,6}\s/m.test(t) ? ' doc' : ''; })()}`}><Markdown className="wmsg-body" body={m.text} /></div>
             : m.role === 'system' ? <div className="wmsg system">{m.text}</div>
-              : <article className={`wmsg agent ${m.kind || ''}`}><Markdown body={m.text} /></article>}
+              : (() => {
+                  const r = m.kind === 'result' ? resultsByAction.get(m.actionId) : null;
+                  if (!r) return <article className={`wmsg agent ${m.kind || ''}`}><Markdown body={m.text} /></article>;
+                  const older = r.actionId !== latestResultAction;
+                  const block = <ResultBlock result={r} title={w.title} prose={m.text} older={older} />;
+                  return older
+                    ? <details className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
+                    : block;
+                })()}
           {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} />}
         </React.Fragment>)}
         {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <div className="work-working"><span className="work-spinner" />{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</div>}
         {w.pendingMode && <div className="work-pending">Switching to {w.pendingMode === 'explore' ? 'Explore' : 'Guided'} after the current step.</div>}
-        {w.result && <ResultBlock result={w.result} title={w.title} />}
+        {!results.some((r: any) => r.actionId && s.messages.some((m) => m.actionId === r.actionId)) && w.result && <ResultBlock result={w.result} title={w.title} />}
         <div className="work-end" />
       </main>
     </div>
@@ -446,7 +543,7 @@ export default function WorkThread() {
       </div>}
       {w.feedbackPending && <div className="work-pending">Feedback queued — applying at the next safe step.</div>}
       <div className="work-inputrow">
-        <textarea ref={input} rows={1} value={text} placeholder={TERMINAL.includes(w.state) ? 'This session is closed.' : explore ? 'Add a thought, challenge, or direction…' : running ? 'Redirect or add context — applies after the current step…' : 'Reply, redirect, or add context…'}
+        <textarea ref={input} rows={1} value={text} placeholder={w.state === 'cancelled' ? 'This session is stopped.' : w.state === 'completed' ? 'Reply to continue this completed session…' : explore ? 'Add a thought, challenge, or direction…' : running ? 'Redirect or add context — applies after the current step…' : 'Reply, redirect, or add context…'}
           disabled={w.state === 'cancelled'} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(); }} />
         <button type="button" className="work-send" onClick={send} disabled={busy || !text.trim() || w.state === 'cancelled'} aria-label="Send">→</button>

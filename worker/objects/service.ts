@@ -8,6 +8,7 @@ import {
   MAX_ATTEMPTS, BACKOFF_BASE_MS, BACKOFF_MAX_MS,
 } from './types.ts';
 import { anchorFindings, splitBlocks } from './markdown-blocks.ts';
+import { workflowKindsFor } from './workflows.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -54,6 +55,22 @@ export async function getObjectByExternal(db: Db, principal: Principal, kind: st
     'SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND external_id = ? AND deleted_at IS NULL',
     principal.workspaceId, kind, externalId);
   return row ? hydrate(row) : null;
+}
+
+/**
+ * Resolve an artifact from either identifier the product hands out: the
+ * canonical external article id, or the internal object id that artifact list
+ * links and object-API callers use. Objects created through POST /objects have
+ * no external_id, so resolving by external id alone strands every follow-up
+ * write (revisions, feedback, images, publication) on those artifacts.
+ * Kind and workspace are enforced here, so an id from another object never
+ * resolves as an artifact.
+ */
+export async function resolveArtifact(db: Db, principal: Principal, idOrExternal: string) {
+  const byExternal = await getObjectByExternal(db, principal, KINDS.artifact, idOrExternal);
+  if (byExternal) return byExternal;
+  const byId = await getObject(db, principal, idOrExternal);
+  return byId && byId.kind === KINDS.artifact ? byId : null;
 }
 
 export async function getObjectBySlug(db: Db, principal: Principal, kind: string, slug: string) {
@@ -164,20 +181,24 @@ export async function getDispatch(db: Db, principal: Principal, idOrSlug: string
 }
 
 export async function listDispatches(db: Db, principal: Principal, opts: {
-  status?: 'draft' | 'published' | 'archived'; limit?: number; offset?: number;
+  status?: 'draft' | 'published' | 'archived' | 'all'; limit?: number; offset?: number;
 } = {}) {
   const status = opts.status || 'published';
+  // 'all' is the member-facing feed view: the workspace's own drafts plus what it published.
+  // Drafts never leave the workspace; public publishing is a separate step.
+  const statuses = status === 'all' ? ['draft', 'published'] : [status];
+  const marks = statuses.map(() => '?').join(',');
   const limit = Math.min(Math.max(Number(opts.limit || 20), 1), 100);
   const offset = Math.max(Number(opts.offset || 0), 0);
   const rows = await all(db,
     `SELECT * FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND status = ? AND deleted_at IS NULL
+      WHERE workspace_id = ? AND kind = ? AND status IN (${marks}) AND deleted_at IS NULL
       ORDER BY COALESCE(json_extract(data_json, '$.published_at'), created_at) DESC, id ASC
-      LIMIT ? OFFSET ?`, principal.workspaceId, KINDS.dispatch, status, limit, offset);
+      LIMIT ? OFFSET ?`, principal.workspaceId, KINDS.dispatch, ...statuses, limit, offset);
   const total: any = await first(db,
     `SELECT COUNT(*) AS n FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND status = ? AND deleted_at IS NULL`,
-    principal.workspaceId, KINDS.dispatch, status);
+      WHERE workspace_id = ? AND kind = ? AND status IN (${marks}) AND deleted_at IS NULL`,
+    principal.workspaceId, KINDS.dispatch, ...statuses);
   const dispatches = [];
   for (const row of rows) {
     const item: any = await dispatchView(db, principal, hydrate(row), true);
@@ -641,33 +662,61 @@ export function inboxView(object: any) {
     status: outbox && ['closed', 'dismissed', 'outboxed'].includes(object.status) ? 'outbox' : object.status,
     disposition: d.disposition || null,
     source_path: d.source_path || '',
+    details: d.details && typeof d.details === 'object' ? d.details : null,
+    label: d.label || '',
+    work_id: d.work_id || null,
     outbox,
   };
+}
+
+async function findInboxByExternal(db: Db, principal: Principal, externalId: string) {
+  const row = await first(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND deleted_at IS NULL
+      AND kind IN (?, ?) AND external_id = ? LIMIT 1`,
+    principal.workspaceId, KINDS.inbox, KINDS.decision, externalId);
+  return row ? hydrate(row) : null;
 }
 
 export async function createInboxItem(db: Db, principal: Principal, input: {
   type: 'message' | 'decision'; title: string; body?: string; summary?: string; choices?: any[];
   instruction?: string | null; externalId?: string | null; source?: string;
+  details?: any; label?: string;
 }) {
   const choices = choiceRows(input.choices);
   if (input.type === 'decision' && !choices.length && !String(input.instruction || '').trim()) {
     return { error: 'decision_requires_choices_or_instruction' as const };
   }
-  const object = await createObject(db, principal, {
-    kind: input.type === 'decision' ? KINDS.decision : KINDS.inbox,
-    title: clampText(input.title, 500) || '(untitled)', externalId: input.externalId || null,
-    status: 'pending', data: {
-      body: clampText(input.body, 20000), summary: clampText(input.summary, 2000), actions: choices,
-      instruction: input.instruction == null ? null : clampText(input.instruction, 4000),
-      selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
-    },
-  });
+  // F2: retry-safe creation. A repeated externalId returns the existing card.
+  if (input.externalId) {
+    const existing = await findInboxByExternal(db, principal, input.externalId);
+    if (existing) return { item: inboxView(existing), already_exists: true };
+  }
+  let object: any;
+  try {
+    object = await createObject(db, principal, {
+      kind: input.type === 'decision' ? KINDS.decision : KINDS.inbox,
+      title: clampText(input.title, 500) || '(untitled)', externalId: input.externalId || null,
+      status: 'pending', data: {
+        body: clampText(input.body, 20000), summary: clampText(input.summary, 2000), actions: choices,
+        instruction: input.instruction == null ? null : clampText(input.instruction, 4000),
+        selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
+        details: input.details && typeof input.details === 'object' ? input.details : null,
+        label: clampText(input.label || '', 80),
+      },
+    });
+  } catch (e) {
+    if (input.externalId) {
+      const existing = await findInboxByExternal(db, principal, input.externalId);
+      if (existing) return { item: inboxView(existing), already_exists: true };
+    }
+    throw e;
+  }
   await recordEvent(db, principal, { objectId: object!.id, type: 'inbox.created', payload: { type: input.type } });
   return { item: inboxView(object) };
 }
 
 export async function updateInboxItem(db: Db, principal: Principal, id: string, patch: {
-  title?: string; summary?: string; body?: string;
+  title?: string; summary?: string; body?: string; details?: any; label?: string;
 }) {
   const object = await getInboxObject(db, principal, id);
   if (!object) return { error: 'not_found' as const };
@@ -677,6 +726,8 @@ export async function updateInboxItem(db: Db, principal: Principal, id: string, 
     ...d,
     ...(patch.summary === undefined ? {} : { summary: clampText(patch.summary, 4000) }),
     ...(patch.body === undefined ? {} : { body: clampText(patch.body, 20000) }),
+    ...(patch.details === undefined ? {} : { details: patch.details && typeof patch.details === 'object' ? patch.details : null }),
+    ...(patch.label === undefined ? {} : { label: clampText(patch.label, 80) }),
   };
   await run(db, 'UPDATE obj_objects SET title = ?, data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
     patch.title === undefined ? object.title : clampText(patch.title, 500),
@@ -745,6 +796,11 @@ export async function submitInboxDecision(db: Db, principal: Principal, id: stri
     : (object.data.selections || []);
   const instruction = input.instruction === undefined
     ? (object.data.selected_instruction || '') : clampText(input.instruction, 4000);
+  // F6: a free-text option is not a decision until the text exists.
+  const FREE_TEXT = /something else|comments|feedback|other/i;
+  if (choices.some((c: string) => FREE_TEXT.test(c)) && !instruction.trim()) {
+    return { error: 'instruction_required' as const };
+  }
   if (!choices.length && !instruction.trim()) return { error: 'empty_decision' as const };
   const actionId = existing && existing.status === 'failed'
     ? `action_inbox_${object.id}_${Date.now()}` : `action_inbox_${object.id}`;
@@ -759,7 +815,7 @@ export async function submitInboxDecision(db: Db, principal: Principal, id: stri
       actionId, principal.workspaceId, object.id, attempt,
       JSON.stringify({ choices, instruction, object_id: object.id }), at),
     stmt(db, `UPDATE obj_objects SET status = 'submitted', data_json = ?, updated_at = ?
-      WHERE id = ? AND workspace_id = ? AND status = 'pending'`,
+      WHERE id = ? AND workspace_id = ? AND status IN ('pending', 'blocked')`,
       JSON.stringify(data), at, object.id, principal.workspaceId),
     stmt(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
       VALUES (?, ?, ?, 'inbox.submitted', ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
@@ -851,7 +907,7 @@ export async function publishReview(db: Db, principal: Principal, articleId: str
   revisionId: string; workflow: string; actionId?: string | null; agent?: string;
   summary?: string; findings?: unknown; id?: string; createdAt?: string;
 }) {
-  const artifact = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const artifact = await resolveArtifact(db, principal, articleId);
   if (!artifact) return { error: 'unknown_article' as const };
   const revision: any = await first(db,
     'SELECT id, number, content FROM obj_revisions WHERE id = ? AND object_id = ?',
@@ -974,7 +1030,7 @@ export async function getReview(db: Db, principal: Principal, idOrExternal: stri
 export async function listReviews(db: Db, principal: Principal, articleId: string, opts: {
   revisionId?: string | null; limit?: number;
 } = {}) {
-  const artifact = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const artifact = await resolveArtifact(db, principal, articleId);
   if (!artifact) return null;
   const limit = Math.min(Math.max(Number(opts.limit || 50), 1), 100);
   const args: any[] = [principal.workspaceId, KINDS.review, artifact.id];
@@ -1045,7 +1101,7 @@ export async function setReviewNote(db: Db, principal: Principal, reviewId: stri
 export async function critiqueContext(db: Db, principal: Principal, articleId: string, opts: {
   revisionId?: string | null;
 } = {}) {
-  const artifact = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const artifact = await resolveArtifact(db, principal, articleId);
   if (!artifact) return null;
   const revisionId = opts.revisionId || artifact.currentRevisionId;
   const revision: any = revisionId
@@ -1054,8 +1110,10 @@ export async function critiqueContext(db: Db, principal: Principal, articleId: s
   const review = revision ? await latestReviewFor(db, principal, artifact.id, revision.id) : null;
   const messages = await all(db,
     `SELECT id, data_json, created_at FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND data_json LIKE ? ORDER BY created_at ASC`,
-    principal.workspaceId, KINDS.message, `%\"artifact_id\":\"${artifact.id}\"%`);
+      WHERE workspace_id = ? AND kind = ?
+        AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
+      ORDER BY created_at ASC`,
+    principal.workspaceId, KINDS.message, artifact.id);
   return {
     artifact: { id: articleId, title: artifact.title, objectId: artifact.id },
     revision: revision ? { id: revision.id, number: revision.number, markdown: revision.content } : null,
@@ -1070,16 +1128,19 @@ export async function critiqueContext(db: Db, principal: Principal, articleId: s
 }
 
 export async function artifactState(db: Db, principal: Principal, articleId: string) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  // Accept either the external id (canonical URL) or the object id, so both
+  // /artifacts/<slug> and /artifacts/<object-id> resolve.
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return null;
   const revisions = await all(db,
     `SELECT id, number, content_hash, source, actor, created_at, status
        FROM obj_revisions WHERE object_id = ? ORDER BY number ASC`, object.id);
   const messages = await all(db,
     `SELECT id, data_json, created_at FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND data_json LIKE ?
+      WHERE workspace_id = ? AND kind = ?
+        AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
       ORDER BY created_at ASC`,
-    principal.workspaceId, KINDS.message, `%\"artifact_id\":\"${object.id}\"%`);
+    principal.workspaceId, KINDS.message, object.id);
   const actions = await all(db,
     `SELECT * FROM obj_agent_actions WHERE workspace_id = ? AND object_id = ?
       ORDER BY created_at DESC`, principal.workspaceId, object.id);
@@ -1133,7 +1194,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
       }
       return out;
     })(),
-    workflowResultKinds: Object.fromEntries(WORKFLOWS.map((w) => [w, workflowResultKind(w)])),
+    workflowResultKinds: await workflowKindsFor(db, principal),
     masthead: (() => {
       const a = images.find((i: any) => i.role === 'masthead' && i.asset_state === 'active');
       return a ? assetView(a) : null;
@@ -1160,7 +1221,7 @@ export async function recordPublication(db: Db, principal: Principal, articleId:
   revisionId?: string | null; url?: string | null; status: string; destination?: string | null;
   at?: string; detail?: any;
 }) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return { error: 'unknown_article' as const };
   const at = input.at || nowIso();
   const data = {
@@ -1220,13 +1281,24 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   idempotencyKey: string; imageIds?: string[]; reviewId?: string;
   options?: Record<string, unknown>;
 }) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  // Artifact list URLs use the internal object id, while older/canonical URLs use
+  // the external article id. Keep writes aligned with artifactState(), which
+  // already accepts both forms.
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return { error: 'unknown_article' as const };
   if (!input.idempotencyKey) return { error: 'missing_idempotency_key' as const };
   const kind = input.kind === 'workflow' ? 'workflow' : 'feedback';
   const text = clampText(input.text, 20000);
   const workflow = kind === 'workflow' ? String(input.workflow || '') : null;
-  if (kind === 'workflow' && !WORKFLOWS.includes(workflow!)) return { error: 'unknown_workflow' as const };
+  if (kind === 'workflow' && !WORKFLOWS.includes(workflow!)) {
+    // The installed-skill catalog is workspace scoped and may contain workflows
+    // that are not part of Orbit's legacy built-in set. The selector is sourced
+    // from this same catalog, so accept an active Artifact workflow selected there.
+    const catalogWorkflow = await first(db, `SELECT skill FROM obj_workflows
+      WHERE workspace_id = ? AND skill = ? AND workflow = 'artifact' AND active = 1`,
+    principal.workspaceId, workflow);
+    if (!catalogWorkflow) return { error: 'unknown_workflow' as const };
+  }
   if (kind === 'feedback' && !text.trim()) return { error: 'empty_feedback' as const };
   if (input.baseRevisionId && input.baseRevisionId !== object.currentRevisionId) {
     return { error: 'stale_base' as const, currentRevisionId: object.currentRevisionId };
@@ -1287,7 +1359,7 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
 }
 
 export async function closeArtifact(db: Db, principal: Principal, articleId: string, closed: boolean) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return null;
   const at = closed ? nowIso() : null;
   await updateObject(db, principal, object.id, { data: { closed_at: at } });
@@ -1310,7 +1382,7 @@ export function assetView(a: any) {
 
 /** Replace the active masthead atomically: one active row per artifact, enforced by index. */
 export async function setActiveMasthead(db: Db, principal: Principal, articleId: string, assetId: string) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return { error: 'unknown_article' as const };
   const asset: any = await first(db,
     'SELECT * FROM obj_assets WHERE id = ? AND object_id = ? AND workspace_id = ?',
@@ -1338,7 +1410,7 @@ export async function addAsset(db: Db, principal: Principal, articleId: string, 
   role?: string; provider?: string; referenceAssetId?: string; assetState?: string; revisionId?: string;
   meta?: Record<string, unknown>;
 }) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return { error: 'unknown_article' as const };
   const id = input.id || uuid();
   const role = input.role === 'masthead' ? 'masthead' : 'auto';
@@ -1373,7 +1445,7 @@ export async function addAsset(db: Db, principal: Principal, articleId: string, 
 
 /** Toggle inline-image inclusion for an artifact (v1 parity with the legacy UI). */
 export async function setAssetsIncluded(db: Db, principal: Principal, articleId: string, ids: string[], include: boolean) {
-  const object = await getObjectByExternal(db, principal, KINDS.artifact, articleId);
+  const object = await resolveArtifact(db, principal, articleId);
   if (!object) return { error: 'unknown_article' as const };
   const clean = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x.length <= 128).slice(0, 100);
   for (const id of clean) {

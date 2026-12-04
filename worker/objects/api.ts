@@ -4,7 +4,7 @@
 import { resolveStorageMode } from './flags.js';
 import { handleArtifactPoc } from '../artifact-poc.js';
 import {
-  userPrincipal, ensureWorkspace, getObject, getObjectByExternal, listObjects, createObject,
+  userPrincipal, ensureWorkspace, getObject, getObjectByExternal, resolveArtifact, listObjects, createObject,
   updateObject, createRevision, listRevisions, getRevision, addRelation, listRelations,
   recordEvent, claimAction, heartbeatAction, progressAction, completeAction, failAction,
   updateInboxItem, artifactState, artifactList, artifactRevisionMarkdown, submitFeedback, closeArtifact,
@@ -23,7 +23,9 @@ import {
   backfillDispatches, reconcileDispatches, exportDispatches,
 } from './migrate.ts';
 import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText } from './types.ts';
-import { handleWorkApi } from './work.ts';
+import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
+import { handleWorkApi, moveInboxToWork } from './work.ts';
+import { handleWorkflowApi } from './workflows.ts';
 
 const API = '/api/v1';
 
@@ -96,6 +98,10 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     if (origin && origin !== url.origin) return err('bad_origin', 403);
   }
 
+  // Workflow catalog: synchronized discovery of Orbit-enabled skills.
+  const workflows = await handleWorkflowApi(request, { db, principal, agent, url, route, env });
+  if (workflows) return workflows;
+
   // Work has its own additive domain; all other routes fall through unchanged.
   const work = await handleWorkApi(request, { db, principal, agent, url, route, env });
   if (work) return work;
@@ -149,10 +155,38 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   if (!db) return err('db_not_configured', 503);
   await ensureWorkspace(db);
 
+  // ---- approvals (human-only) -------------------------------------------
+  // An agent may prepare external communication but can never approve its own.
+  if (route === '/approvals' && request.method === 'POST') {
+    if (principal.kind !== 'user') return err('human_approval_required', 403);
+    let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const action = String(body?.action || '').trim();
+    const target = String(body?.target || '').trim();
+    if (!action) return err('approval_action_required');
+    const approval = await createObject(db, principal, {
+      kind: 'orbit.approval',
+      title: `Approval — ${action}${target ? ` — ${target}` : ''}`,
+      data: {
+        status: 'approved', action, target,
+        what: clampText(body?.what || '', 4000), where: clampText(body?.where || '', 2000),
+        why: clampText(body?.why || '', 2000), content: clampText(body?.content || '', 20000),
+        content_hash: clampText(body?.contentHash || body?.content_hash || '', 200),
+        approved_by: principal.id, approved_at: new Date().toISOString(),
+      },
+    });
+    return json({ approval }, 201);
+  }
+  const approvalOne = route.match(/^\/approvals\/([^/]+)$/);
+  if (approvalOne && request.method === 'GET') {
+    const approval = await getObject(db, principal, decodeURIComponent(approvalOne[1]));
+    if (!approval || approval.kind !== 'orbit.approval') return err('not_found', 404);
+    return json({ approval });
+  }
+
   // ---- dispatches --------------------------------------------------------
   if (route === '/dispatches' && request.method === 'GET') {
     const status = String(url.searchParams.get('status') || 'published');
-    if (!['draft', 'published', 'archived'].includes(status)) return err('bad_status');
+    if (!['draft', 'published', 'archived', 'all'].includes(status)) return err('bad_status');
     return json(await listDispatches(db, principal, {
       status: status as any,
       limit: Number(url.searchParams.get('limit') || 20),
@@ -185,7 +219,21 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const dispatchPublish = route.match(/^\/dispatches\/([^/]+)\/publish$/);
   if (dispatchPublish && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { body = {}; }
-    const result: any = await publishDispatch(db, principal, decodeURIComponent(dispatchPublish[1]), {
+    const target = decodeURIComponent(dispatchPublish[1]);
+    // Dispatches are private to this Orbit workspace and have no public surface,
+    // so publishing one is an internal write: the workspace agent token may
+    // publish directly. The human-approval boundary still governs external
+    // publication (artifact publish -> /publication), not this route. A caller
+    // that does supply an approvalId still has it validated.
+    const approvalId = String(body?.approvalId || body?.approval_id || '');
+    if (principal.kind !== 'user' && approvalId) {
+      const approval = await getObject(db, principal, approvalId);
+      const d: any = approval?.data || {};
+      const scoped = d.status === 'approved' && d.action === 'dispatch.publish'
+        && (!d.target || d.target === target || d.target === '*');
+      if (!approval || approval.kind !== 'orbit.approval' || !scoped) return err('human_approval_required', 403);
+    }
+    const result: any = await publishDispatch(db, principal, target, {
       publishedAt: body.published_at || body.publishedAt, publishedFromId: body.published_from || body.publishedFromId,
     });
     if (result.error) return err(result.error, result.error === 'not_found' ? 404 : 409);
@@ -273,6 +321,7 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       choices: Array.isArray(body.choices) ? body.choices : Array.isArray(body.actions) ? body.actions : [],
       instruction: body.instruction == null ? null : String(body.instruction),
       externalId: body.externalId == null ? null : String(body.externalId), source: body.source,
+      details: body.details, label: body.label == null ? undefined : String(body.label),
     });
     return 'error' in result ? err(result.error) : json(result, 201);
   }
@@ -288,6 +337,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       title: body.title === undefined ? undefined : String(body.title),
       summary: body.summary === undefined ? undefined : String(body.summary),
       body: body.body === undefined ? undefined : String(body.body),
+      details: body.details,
+      label: body.label === undefined ? undefined : String(body.label),
     });
     if ('error' in result) return err(result.error, result.error === 'not_found' ? 404 : 409);
     return json(result);
@@ -300,6 +351,23 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       instruction: body.instruction === undefined ? undefined : String(body.instruction),
     });
     if ('error' in result) return err(result.error, result.error === 'not_found' ? 404 : 409);
+    return json(result);
+  }
+
+  const inboxMove = route.match(/^\/inbox\/([^/]+)\/move-to-work$/);
+  if (inboxMove && request.method === 'POST') {
+    // Inbox is triage; Work is where it is processed. The handoff is human-only,
+    // like submit/close: an agent may create the card, never resolve it.
+    if (agent) return err('human_only', 403);
+    let body: any; try { body = await request.json(); } catch { body = {}; }
+    const result = await moveInboxToWork(db, principal, decodeURIComponent(inboxMove[1]), {
+      choices: Array.isArray(body.choices) ? body.choices.map(String) : undefined,
+      instruction: body.instruction === undefined ? '' : String(body.instruction),
+    });
+    if ('error' in result) {
+      const code = String((result as any).error);
+      return err(code, code === 'not_found' ? 404 : code === 'not_actionable' ? 409 : 400);
+    }
     return json(result);
   }
   const inboxSubmit = route.match(/^\/inbox\/([^/]+)\/submit$/);
@@ -346,12 +414,12 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   const artRevs = route.match(/^\/artifacts\/([^/]+)\/revisions$/);
   if (artRevs && request.method === 'GET') {
-    const object = await getObjectByExternal(db, principal, KINDS.artifact, decodeURIComponent(artRevs[1]));
+    const object = await resolveArtifact(db, principal, decodeURIComponent(artRevs[1]));
     if (!object) return err('unknown_article', 404);
     return json({ revisions: await listRevisions(db, principal, object.id) });
   }
   if (artRevs && request.method === 'POST') {
-    const object = await getObjectByExternal(db, principal, KINDS.artifact, decodeURIComponent(artRevs[1]));
+    const object = await resolveArtifact(db, principal, decodeURIComponent(artRevs[1]));
     if (!object) return err('unknown_article', 404);
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
     const result = await createRevision(db, principal, object.id, {
@@ -362,7 +430,28 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     });
     if ('error' in result) return err(result.error, 409, { currentRevisionId: (result as any).currentRevisionId });
     await recordEvent(db, principal, { objectId: object.id, type: 'revision.published', payload: result.revision });
+    if (body.work_session_id) {
+      await ensureHandoffForWork(db, principal, object.id, String(body.work_session_id));
+    }
     return json({ ok: true, revision: result.revision }, 201);
+  }
+  // Explore -> artifact context handoff (generalized, not blog specific).
+  const artContext = route.match(/^\/artifacts\/([^/]+)\/context$/);
+  if (artContext && request.method === 'GET') {
+    const object = await resolveArtifact(db, principal, decodeURIComponent(artContext[1]));
+    if (!object) return err('unknown_article', 404);
+    return json({ context: await buildContextPack(db, principal, object.id) });
+  }
+  if (artContext && request.method === 'POST') {
+    if (!agent && !authed) return err('forbidden', 403);
+    const object = await resolveArtifact(db, principal, decodeURIComponent(artContext[1]));
+    if (!object) return err('unknown_article', 404);
+    let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const sessionId = String(body.session_id || '');
+    if (!sessionId) return err('session_id_required');
+    const result = await createContextHandoff(db, principal, { artifactId: object.id, sessionId });
+    if ('error' in result) return err(result.error, 404);
+    return json(result, result.duplicate ? 200 : 201);
   }
   const revOne = route.match(/^\/revisions\/([^/]+)$/);
   if (revOne && request.method === 'GET') {
@@ -595,6 +684,9 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       slug: body.slug ?? null, status: body.status, data: body.data,
     });
     await recordEvent(db, principal, { objectId: object!.id, type: 'object.created', payload: { kind: object!.kind } });
+    if (object && String(body.kind) === KINDS.artifact && body.work_session_id) {
+      await ensureHandoffForWork(db, principal, object.id, String(body.work_session_id));
+    }
     return json({ object }, 201);
   }
   const objOne = route.match(/^\/objects\/([^/]+)$/);

@@ -4,8 +4,10 @@
 
 import { first, all, run, stmt, batch, type Db } from './repo.ts';
 import { nowIso, uuid, json, clampText } from './types.ts';
-import { completeAction } from './service.ts';
+import { completeAction, addRelation, updateObject, recordEvent, getInboxItem } from './service.ts';
 import type { Principal } from './service.ts';
+import { resolveWorkflow } from './workflows.ts';
+import { buildContextPack, ensureHandoffForWork } from './context.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -34,6 +36,42 @@ function parse(value: any, fallback: any = {}) {
 
 function clean(value: any, max = 20000) {
   return clampText(String(value ?? ''), max);
+}
+
+// A structured result must never reach the conversation as raw JSON. The bridge
+// normally parses the model output before posting it, but an older adapter, a
+// repair round, or a proxy can hand us a serialised object as the reply text.
+// Unwrap it at this boundary so the human sees prose, not a payload.
+function unwrapReply(value: any): string {
+  const text = String(value ?? '').trim();
+  if (!text.startsWith('{')) return text;
+  const obj = parse(text, null);
+  if (!obj || typeof obj !== 'object') return text;
+  const innerReply = typeof obj.reply === 'string' ? obj.reply
+    : (typeof obj.markdown === 'string' ? obj.markdown : '');
+  if (!innerReply.trim()) return text;
+  return innerReply.trim();
+}
+
+// Who the agent is working with. The bridge uses this to speak to the person in
+// front of the product instead of a hard-coded name. Agent tokens resolve to the
+// workspace owner; a user principal resolves to itself. Empty means "the user".
+async function ownerName(db: Db, principal: Principal) {
+  try {
+    const self: any = principal.kind === 'user'
+      ? await first(db, 'SELECT name FROM obj_users WHERE id = ?', principal.id)
+      : null;
+    const owner: any = self?.name ? self : await first(db,
+      `SELECT u.name FROM obj_workspace_members m JOIN obj_users u ON u.id = m.user_id
+        WHERE m.workspace_id = ?
+        ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, m.created_at ASC
+        LIMIT 1`, principal.workspaceId);
+    return clean(owner?.name || '', 80).trim();
+  } catch {
+    // Identity tables are optional on legacy single-user installs. A missing name
+    // must never break reading a Work session.
+    return '';
+  }
 }
 
 function workId() {
@@ -72,6 +110,8 @@ function sessionView(row: any) {
     goal: d.goal || '',
     state: d.state || 'preparing',
     mode: d.mode === 'explore' ? 'explore' : 'guided',
+    workflow: d.workflow || null,
+    exploreWorkflow: d.explore_workflow || null,
     pendingMode: d.pending_mode === 'explore' ? 'explore' : (d.pending_mode === 'guided' ? 'guided' : null),
     briefId: d.brief_id || null,
     attention: Boolean(d.attention),
@@ -81,6 +121,8 @@ function sessionView(row: any) {
     activeActionId: d.active_action_id || null,
     feedbackPending: Boolean(d.feedback_pending),
     result: d.result || null,
+    results: Array.isArray(d.results) ? d.results : [],
+    autoCount: Number(d.auto_count || 0),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
@@ -303,15 +345,19 @@ async function actionsFor(db: Db, principal: Principal, sessionId: string) {
 }
 
 async function createAction(db: Db, principal: Principal, session: any, mode: 'plan' | 'execute' | 'explore', input: any, idem: string) {
+  // A closed session must never gain new work, including from continuation or feedback.
+  if (['completed', 'cancelled'].includes(String(session.data?.state))) return null;
   const actionId = uuid();
   const at = nowIso();
   try {
     await run(db,
       `INSERT INTO obj_agent_actions
         (id, workspace_id, object_id, agent, action, status, idempotency_key, input_json, created_at, request_kind, workflow)
-       VALUES (?, ?, ?, 'openclaw', ?, 'pending', ?, ?, ?, 'work', NULL)`,
+       VALUES (?, ?, ?, 'openclaw', ?, 'pending', ?, ?, ?, 'work', ?)`,
       actionId, principal.workspaceId, session.id, `work.${mode}`,
-      `${session.externalId}:${mode}:${idem}`, JSON.stringify({ mode, ...input }), at);
+      `${session.externalId}:${mode}:${idem}`,
+      JSON.stringify({ mode, ...input, workflow: session.data?.workflow || null }), at,
+      session.data?.workflow || null);
   } catch (error: any) {
     if (/UNIQUE|constraint/i.test(String(error?.message))) {
       const existing: any = await first(db,
@@ -331,6 +377,12 @@ async function createAction(db: Db, principal: Principal, session: any, mode: 'p
      VALUES (?, ?, ?, 'work.action', ?, ?, ?)`,
     uuid(), principal.workspaceId, session.id, principal.id,
     JSON.stringify({ action_id: actionId, mode }), at);
+  // Automatic linking: a work action that names its target artifact ties the
+  // exploration record to it. No artifact id, no link.
+  const targetArtifact = String(input?.artifact_id || input?.artifactId || '');
+  if (targetArtifact) {
+    await ensureHandoffForWork(db, principal, targetArtifact, session.externalId || session.id);
+  }
   return actionId;
 }
 
@@ -355,9 +407,18 @@ export async function createWork(db: Db, principal: Principal, input: any) {
   const at = nowIso();
   const snapshot = genesis ? clean(genesis.snapshot || genesis.content || '', 60000) : '';
   const mode = input?.mode === 'explore' ? 'explore' : 'guided';
+  // A workflow is an installed skill name; it must exist in the synchronized
+  // catalog for this workspace and match the mode's workflow type.
+  const workflowInput = clean(input?.workflow || '', 120).trim();
+  const workflowRow = workflowInput
+    ? await resolveWorkflow(db, principal, workflowInput, mode === 'explore' ? 'explore' : 'artifact')
+    : null;
+  if (workflowInput && !workflowRow) return { error: 'invalid_workflow' as const };
   const data = {
     goal: clean(input?.goal || genesis?.summary || message, 4000),
     mode,
+    workflow: workflowRow ? workflowRow.skill : null,
+    explore_workflow: mode === 'explore' && workflowRow ? workflowRow.skill : null,
     state: mode === 'explore' ? 'exploring' : 'preparing',
     genesis: genesis ? {
       type: String(genesis.type || 'note'),
@@ -442,8 +503,19 @@ export async function getWork(db: Db, principal: Principal, id: string) {
   const currentBrief = session.data.brief_id
     ? briefs.find((b) => b.objectId === session.data.brief_id || b.id === session.data.brief_id) || briefs[briefs.length - 1] || null
     : briefs[briefs.length - 1] || null;
+  // Guided continuity: if this session has an artifact handoff, expose the
+  // same budgeted context pack the revision engine uses.
+  const handoff = await first(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = 'orbit.context_handoff'
+       AND deleted_at IS NULL AND json_extract(data_json, '$.explore_session_id') = ?
+     ORDER BY created_at DESC LIMIT 1`, principal.workspaceId, row.id);
+  const handoffData = handoff ? parse(handoff.data_json, {}) : null;
+  const contextPack = handoffData?.artifact_id
+    ? await buildContextPack(db, principal, String(handoffData.artifact_id))
+    : null;
   return {
     work: sessionView(row),
+    owner: { name: await ownerName(db, principal) },
     messages,
     plans,
     currentPlan,
@@ -453,6 +525,7 @@ export async function getWork(db: Db, principal: Principal, id: string) {
     activeAction: actionView(active),
     lastAction: actionView(last),
     events: events.map((e) => ({ id: e.id, type: e.type, actor: e.actor, payload: parse(e.payload_json, {}), createdAt: e.created_at })),
+    contextPack,
   };
 }
 
@@ -463,7 +536,16 @@ export async function postWorkMessage(db: Db, principal: Principal, id: string, 
   if (session.data.state === 'cancelled') return { error: 'cancelled' as const };
   const text = clean(input?.text || '', 20000).trim();
   if (!text) return { error: 'empty_message' as const };
-  if (session.data.state === 'completed') return { error: 'work_completed' as const };
+  // A completed session is a milestone, not a locked door. Agents routinely end a turn
+  // with the ball in the human's court ("changes are uncommitted — commit when you're
+  // ready"), and a human replying to that is a decision to continue. Refusing it left a
+  // composer that accepted typing and then failed with work_completed, with no way to
+  // reopen anywhere in the UI. A stopped ('cancelled') session stays closed.
+  let reopened = false;
+  if (session.data.state === 'completed') {
+    await touch(db, session, { state: 'awaiting_feedback', attention: false, feedback_pending: false });
+    reopened = true;
+  }
   const message = await appendMessage(db, principal, session, { role: 'user', text, kind: 'feedback' });
 
   const actions = await actionsFor(db, principal, row.id);
@@ -471,17 +553,29 @@ export async function postWorkMessage(db: Db, principal: Principal, id: string, 
   if (active) {
     // Honest queueing: the running tool call is not interrupted; this applies at its boundary.
     await touch(db, session, { feedback_pending: true, attention: true });
-    return { message, queued: true, appliedAfter: active.id };
+    return { message, queued: true, appliedAfter: active.id, reopened };
   }
   if (modeOf(session) === 'explore') {
     const actionId = await createAction(db, principal, session, 'explore', { reason: 'message', feedback: text }, uuid());
-    return { message, actionId, queued: false };
+    return { message, actionId, queued: false, reopened };
   }
-  if (['awaiting_direction', 'awaiting_feedback', 'blocked', 'awaiting_authorization', 'awaiting_manual'].includes(session.data.state)) {
-    const actionId = await createAction(db, principal, session, 'execute', { reason: 'feedback', feedback: text }, uuid());
-    return { message, actionId, queued: false };
+  // 'preparing' is the first thing a session created from Inbox sits in: no plan,
+  // no action. Without it here, a human's first line was stored and then ignored —
+  // no action, no reply, no error. 'working' with no active action is the old dead
+  // state. A reply must revive either one.
+  if (['preparing', 'awaiting_direction', 'awaiting_feedback', 'blocked', 'awaiting_authorization', 'awaiting_manual', 'working'].includes(session.data.state)) {
+    // A guided session cannot execute honestly until the bridge has persisted a
+    // plan AND the human accepted it. A message against a merely proposed plan is
+    // feedback on that plan, so it re-plans instead of silently starting execution.
+    const plans = await planRows(db, principal, row.id);
+    const latestPlan = plans.length ? parse(plans[plans.length - 1].data_json, {}) : null;
+    const planAccepted = String(latestPlan?.status || '') === 'accepted';
+    const actionMode = session.data.plan_id && planAccepted ? 'execute' : 'plan';
+    const actionId = await createAction(db, principal, session, actionMode, { reason: 'feedback', feedback: text }, uuid());
+    if (!actionId) return { error: 'work_closed' as const };
+    return { message, actionId, queued: false, reopened };
   }
-  return { message, queued: false };
+  return { message, queued: false, reopened };
 }
 
 export async function acceptWorkPlan(db: Db, principal: Principal, id: string, input: any) {
@@ -514,6 +608,7 @@ export async function respondWorkInteraction(db: Db, principal: Principal, id: s
   const row = await sessionRow(db, principal, id);
   if (!row) return { error: 'not_found' as const };
   const session = hydrate(row);
+  if (['completed', 'cancelled'].includes(String(session.data.state))) return { error: 'work_closed' as const };
   const rows = await interactionRows(db, principal, row.id);
   const target = rows.find((r) => (r.external_id || r.id) === interactionId || r.id === interactionId);
   if (!target) return { error: 'interaction_not_found' as const };
@@ -553,8 +648,19 @@ export async function cancelWork(db: Db, principal: Principal, id: string) {
       WHERE workspace_id = ? AND object_id = ? AND status IN ('pending','claimed','working','needs_input')`,
     nowIso(), principal.workspaceId, row.id);
   await touch(db, session, { state: 'cancelled', active_action_id: null, attention: false, cancelled_at: nowIso() });
-  await appendMessage(db, principal, session, { role: 'system', text: 'Work stopped by Ken.', kind: 'cancelled' });
+  await appendMessage(db, principal, session, { role: 'system', text: 'Work stopped.', kind: 'cancelled' });
   return { ok: true };
+}
+
+async function supersedeOpenInteractions(db: Db, principal: Principal, sessionId: string, note: string) {
+  const rows = await interactionRows(db, principal, sessionId);
+  for (const r of rows) {
+    const d = parse(r.data_json, {});
+    if (d.state !== 'open') continue;
+    await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify({ ...d, state: 'superseded', response: { auto: true, note, at: nowIso() } }),
+      nowIso(), r.id);
+  }
 }
 
 export async function closeWork(db: Db, principal: Principal, id: string) {
@@ -568,14 +674,15 @@ export async function closeWork(db: Db, principal: Principal, id: string) {
       WHERE workspace_id = ? AND object_id = ? AND status IN ('pending','claimed','working','needs_input')`,
     nowIso(), principal.workspaceId, row.id);
   const result = session.data.result || {
-    summary: 'Closed by Ken — the work is done; no further action is needed.',
+    summary: 'Closed — the work is done; no further action is needed.',
     links: [], verified: [], remaining: '',
   };
   await touch(db, session, {
     state: 'completed', active_action_id: null, attention: false, feedback_pending: false,
     closed_at: nowIso(), result,
   });
-  await appendMessage(db, principal, session, { role: 'system', text: 'Closed by Ken.', kind: 'closed' });
+  await supersedeOpenInteractions(db, principal, row.id, 'work closed');
+  await appendMessage(db, principal, session, { role: 'system', text: 'Closed.', kind: 'closed' });
   await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
     VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`, uuid(), principal.workspaceId, row.id, principal.id, nowIso());
   return { ok: true };
@@ -595,6 +702,11 @@ async function applyMode(db: Db, principal: Principal, session: any, target: 'gu
   await touch(db, session, {
     mode: target, pending_mode: null, pending_mode_at: null, active_action_id: null,
     mode_updated_at: nowIso(), mode_idem: opts.idem || null, attention: false,
+    // Guided always runs Default planning; keep the originate Explore workflow
+    // for context and history, but never keep invoking an explore-only skill.
+    ...(target === 'guided'
+      ? { workflow: null, explore_workflow: session.data?.workflow || session.data?.explore_workflow || null }
+      : {}),
   });
   await appendMessage(db, principal, session, {
     role: 'system', text: `Switched to ${label}.`, kind: 'mode_changed',
@@ -655,6 +767,37 @@ export async function switchWorkMode(db: Db, principal: Principal, id: string, i
   return { ok: true, mode: target };
 }
 
+export async function setWorkWorkflow(db: Db, principal: Principal, id: string, input: any) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return { error: 'not_found' as const };
+  const session = hydrate(row);
+  if (['completed', 'cancelled'].includes(String(session.data.state))) return { error: 'work_closed' as const };
+  if (modeOf(session) !== 'explore') return { error: 'workflow_only_in_explore' as const };
+
+  const skill = clean(input?.workflow || '', 120).trim();
+  if (!skill) {
+    if (!session.data.workflow) return { ok: true, workflow: null, duplicate: true };
+    await touch(db, session, { workflow: null, attention: false });
+    await appendMessage(db, principal, session, {
+      role: 'system', text: 'Workflow set to Default.', kind: 'workflow_changed',
+    });
+    return { ok: true, workflow: null };
+  }
+  if (session.data.workflow === skill) return { ok: true, workflow: skill, duplicate: true };
+  const found = await resolveWorkflow(db, principal, skill, 'explore');
+  if (!found) return { error: 'invalid_workflow' as const };
+
+  await touch(db, session, { workflow: skill, explore_workflow: skill, attention: false });
+  await appendMessage(db, principal, session, {
+    role: 'system', text: `Workflow set to ${found.label}.`, kind: 'workflow_changed',
+  });
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.workflow_changed', ?, ?, ?)`,
+    uuid(), principal.workspaceId, session.id, principal.id,
+    JSON.stringify({ workflow: skill, label: found.label }), nowIso());
+  return { ok: true, workflow: skill, label: found.label };
+}
+
 // The bridge is the only caller. It has already parsed/validated the model output.
 export async function applyAgentResult(db: Db, principal: Principal, id: string, input: any) {
   const row = await sessionRow(db, principal, id);
@@ -665,11 +808,20 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     ? await first(db, 'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', actionId, principal.workspaceId)
     : null;
   if (action && action.object_id !== row.id) return { error: 'action_mismatch' as const };
+  // Retries are normal at a network boundary. A completed action must not write again.
+  if (action && String(action.status) === 'completed') return { ok: true, duplicate: true };
+  // Fence stale workers before they can append messages or mutate session state.
+  // completeAction validates this too, but doing it after persistence lets an
+  // expired/reclaimed claim publish a result and even close newer work.
+  if (action && !ACTIVE_ACTION.includes(String(action.status))) return { error: 'stale_action' as const };
+  if (action?.claim_token && action.claim_token !== String(input?.token || '')) {
+    return { error: 'claim_lost' as const };
+  }
   if (['cancelled', 'completed'].includes(String(session.data.state))) return { error: 'work_closed' as const };
 
   const actionInput = action ? parse(action.input_json, {}) : {};
   const actionMode = actionInput.mode === 'explore' ? 'explore' : 'guided';
-  const reply = clean(input?.reply || '', 40000).trim();
+  const reply = clean(unwrapReply(input?.reply), 40000).trim();
 
   if (actionMode === 'explore') {
     const hadFeedback = Boolean(session.data.feedback_pending);
@@ -766,6 +918,19 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
         VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, iid, row.id, at),
     ]);
     interactionId = iid;
+
+    // A newer card supersedes an older open card with the same ask. Stale deploy
+    // and citation cards were surviving every retry and stacking up in the UI.
+    const priorInteractions = await interactionRows(db, principal, row.id);
+    for (const r of priorInteractions) {
+      if (r.id === iid) continue;
+      const d = parse(r.data_json, {});
+      if (d.state !== 'open' || String(d.type) !== type) continue;
+      if (String(d.prompt || '') !== clean(interaction.prompt, 4000)) continue;
+      await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+        JSON.stringify({ ...d, state: 'superseded', response: { auto: true, note: 'superseded by a newer card', at: nowIso() } }),
+        nowIso(), r.id);
+    }
   }
 
   const patch: any = { plan_id: planId, active_action_id: actionId || null };
@@ -779,26 +944,61 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     patch.state = 'awaiting_direction';
     patch.attention = true;
   } else {
-    patch.state = 'working';
-    patch.attention = false;
+    // Never leave a session in 'working' without an action. The default result is
+    // an honest pause: the agent reported, and the ball is back with Ken.
+    patch.state = 'awaiting_feedback';
+    patch.attention = true;
   }
-  if (['completed', 'cancelled'].includes(String(patch.state))) patch.feedback_pending = false;
-  if (result) patch.result = {
-    summary: clean(result.summary || '', 6000),
-    links: Array.isArray(result.links) ? result.links.slice(0, 20) : [],
-    artifactId: result.artifactId || null,
-    commit: result.commit || null,
-    verified: Array.isArray(result.verified) ? result.verified.slice(0, 20) : [],
-    remaining: clean(result.remaining || '', 4000),
-    at: nowIso(),
-  };
+  if (['completed', 'cancelled'].includes(String(patch.state))) {
+    patch.feedback_pending = false;
+    await supersedeOpenInteractions(db, principal, row.id, 'work is terminal');
+  }
+
+  // Explicitly resolved cards stop being actionable.
+  const resolvedIds = Array.isArray(input?.resolvedInteractionIds)
+    ? input.resolvedInteractionIds.map((x: any) => String(x)).filter(Boolean).slice(0, 20) : [];
+  if (resolvedIds.length) {
+    const rows = await interactionRows(db, principal, row.id);
+    for (const r of rows) {
+      const rid = r.external_id || r.id;
+      if (!resolvedIds.includes(rid) && !resolvedIds.includes(r.id)) continue;
+      const d = parse(r.data_json, {});
+      if (d.state !== 'open') continue;
+      await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+        JSON.stringify({ ...d, state: 'answered', response: { auto: true, note: 'resolved by agent result', at: nowIso() } }),
+        nowIso(), r.id);
+    }
+  }
+
+  if (result) {
+    const resultRow = {
+      actionId: actionId || null,
+      summary: clean(result.summary || '', 6000),
+      links: Array.isArray(result.links) ? result.links.slice(0, 20) : [],
+      artifactId: result.artifactId || null,
+      commit: result.commit || null,
+      verified: Array.isArray(result.verified) ? result.verified.slice(0, 20) : [],
+      remaining: clean(result.remaining || '', 4000),
+      at: nowIso(),
+    };
+    const prior = Array.isArray(session.data.results) ? session.data.results : [];
+    patch.results = [...prior, resultRow].slice(-50);
+    patch.result = resultRow; // backward-compatible latest
+  }
   await touch(db, session, patch);
 
   // Apply queued feedback only at a safe boundary: after this run completes.
+  // A plan boundary is one of them: a message typed while the plan was building
+  // must re-plan with her words, not sit unconsumed in feedback_pending for ever.
   const fresh = hydrate(await sessionRow(db, principal, row.id));
-  if (!fresh.data.pending_mode && fresh.data.feedback_pending && ['working', 'awaiting_feedback', 'blocked'].includes(String(fresh.data.state)) && !interactionId) {
+  if (!fresh.data.pending_mode && fresh.data.feedback_pending && ['working', 'awaiting_feedback', 'blocked', 'awaiting_direction'].includes(String(fresh.data.state)) && !interactionId) {
+    const boundaryPlans = await planRows(db, principal, row.id);
+    const boundaryPlan = boundaryPlans.length ? parse(boundaryPlans[boundaryPlans.length - 1].data_json, {}) : null;
+    const boundaryAccepted = String(boundaryPlan?.status || '') === 'accepted';
     await touch(db, fresh, { feedback_pending: false });
-    await createAction(db, principal, fresh, 'execute', { reason: 'queued_feedback' }, uuid());
+    await createAction(db, principal, fresh,
+      String(fresh.data.state) === 'awaiting_direction' && !boundaryAccepted ? 'plan' : 'execute',
+      { reason: 'queued_feedback' }, uuid());
   }
 
   if (actionId) {
@@ -810,6 +1010,32 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     if (!done.ok && done.reason !== 'not_found') {
       // Result rows are already persisted; surface the claim issue instead of hiding it.
       return { ok: true, warning: done.reason || 'complete_rejected', interactionId, planId };
+    }
+  }
+
+  // Explicit continuation: the agent can take the next turn without a human nudge.
+  // Bounded, and never against a closed session, queued feedback, or an open decision.
+  if (input?.continue === true && !interactionId) {
+    const live = hydrate(await sessionRow(db, principal, row.id));
+    const acts = await actionsFor(db, principal, row.id);
+    const hasActive = acts.some((a) => ACTIVE_ACTION.includes(String(a.status)));
+    const autoCount = Number(live.data.auto_count || 0);
+    if (!hasActive && !live.data.pending_mode && !live.data.feedback_pending
+        && !['completed', 'cancelled'].includes(String(live.data.state)) && autoCount < 6) {
+      await touch(db, live, { auto_count: autoCount + 1 });
+      await createAction(db, principal, live, 'execute', { reason: 'continue', auto: true }, uuid());
+    }
+  }
+  // A turn can end by reporting state 'working' and asking for no continuation.
+  // Then nobody is working, no action exists, and the UI spins "WORKING" for ever —
+  // the human is never told the ball is with them. Same rule as the default patch
+  // above: no action means the work is waiting on the person.
+  const settled = hydrate(await sessionRow(db, principal, row.id));
+  if (String(settled.data.state) === 'working'
+      && !settled.data.pending_mode && !settled.data.feedback_pending) {
+    const live = await actionsFor(db, principal, row.id);
+    if (!live.some((a) => ACTIVE_ACTION.includes(String(a.status)))) {
+      await touch(db, settled, { state: 'awaiting_feedback', attention: true });
     }
   }
   await resolvePendingMode(db, principal, row.id);
@@ -859,6 +1085,14 @@ export async function handleWorkApi(
     return ok(result);
   }
 
+  const workflowRoute = route.match(/^\/work\/([^/]+)\/workflow$/);
+  if (workflowRoute && request.method === 'POST') {
+    let body: any; try { body = await request.json(); } catch { body = {}; }
+    const result = await setWorkWorkflow(db, principal, decodeURIComponent(workflowRoute[1]), body);
+    if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 409);
+    return ok(result);
+  }
+
   const accept = route.match(/^\/work\/([^/]+)\/plan\/accept$/);
   if (accept && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { body = {}; }
@@ -899,4 +1133,102 @@ export async function handleWorkApi(
   }
 
   return null;
+}
+
+// ------------------------------------------------- inbox → work handoff ---
+// The Inbox is a triage queue; Work is where an item is processed. This is the
+// single seam between them: it turns an Inbox item (plus any selected option and
+// custom instruction) into one Guided Work session, then closes the Inbox item.
+// Human-only at the API boundary. Idempotent per Inbox object.
+// The human's turn is their own words. Selection-only moves carry no message at
+// all (createWork records a system genesis note), because the choices and the
+// item body are already in the model-facing source.
+function interactionLine(instruction: string) {
+  return instruction ? instruction : '';
+}
+
+export async function moveInboxToWork(db: Db, principal: Principal, id: string, input: {
+  choices?: string[]; instruction?: string;
+}) {
+  const item: any = await getInboxItem(db, principal, id);
+  if (!item) return { error: 'not_found' as const };
+  // Retry after a partial success: reuse the Work session already created.
+  if (item.work_id) return { ok: true, workId: item.work_id, reused: true };
+  if (item.outbox || ['closed', 'dismissed', 'outboxed', 'outbox'].includes(item.status)) {
+    return { error: 'not_actionable' as const };
+  }
+
+  const allowed = new Set((item.actions || []).map((a: any) => String(a.label || '')).filter(Boolean));
+  const choices = Array.isArray(input.choices)
+    ? [...new Set(input.choices.filter((c) => typeof c === 'string' && allowed.has(c)))]
+    : [];
+  const instruction = clampText(input.instruction || '', 4000).trim();
+  const FREE_TEXT = /something else|comments|feedback|other/i;
+  if (choices.some((c) => FREE_TEXT.test(c)) && !instruction) return { error: 'instruction_required' as const };
+
+  const det = item.details && typeof item.details === 'object' ? item.details : {};
+  const nextSteps: string[] = Array.isArray(det.next_steps)
+    ? det.next_steps.map((s: any) => String(s)).filter(Boolean)
+    : String(det.next_steps || '').split(/\n/).map((s) => s.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean);
+
+  const lines: string[] = [
+    `# Inbox → Work: ${item.title}`,
+    '',
+    `Source Inbox item: ${item.orbit_id}`,
+    `Type: ${item.type}${item.label ? ` · ${item.label}` : ''}`,
+    item.summary ? `\nSummary: ${item.summary}` : '',
+    item.body ? `\n## Original item\n${item.body}` : '',
+    det.why ? `\n## Why it matters\n${det.why}` : '',
+    det.goal ? `\n## Goal\n${det.goal}` : '',
+    det.effort ? `\n## Effort\n${det.effort}` : '',
+    det.expected ? `\n## Expected outcome\n${det.expected}` : '',
+    nextSteps.length ? `\n## Suggested next steps\n${nextSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '',
+    allowed.size ? `\n## Available options\n${[...allowed].map((c) => `- ${c}`).join('\n')}` : '',
+    choices.length ? `\n## Selected option(s)\n${choices.map((c) => `- ${c}`).join('\n')}` : '',
+    instruction ? `\n## Instruction from the user\n${instruction}` : '',
+    '',
+    '## Working agreement',
+    'This is a collaborative request. Understand the goal, inspect the real state, and propose a plan.',
+    'Publishing, sending messages, opening third-party PRs, or any other external action still requires',
+    'explicit human approval at the normal checkpoint. Do not treat the Inbox action as blanket authorization.',
+    '',
+    '## First response',
+    'Open with one or two sentences explaining that Work is where you and the user investigate and finish',
+    'this together, then state your plan. Do not restate this context document or describe it as a handoff.',
+  ].filter(Boolean);
+  const context = lines.join('\n').slice(0, 20000);
+
+  // The context document is model-facing, not conversation. It travels as the
+  // genesis snapshot (buildWorkPrompt renders it as <<<SOURCE>>>), so the human
+  // sees the item and the agent's first response — never the prompt that governs
+  // the agent. Only the human's own words become a message.
+  const created: any = await createWork(db, principal, {
+    title: item.title,
+    goal: det.goal || item.summary || item.title,
+    message: interactionLine(instruction),
+    mode: 'guided',
+    genesis: {
+      type: 'inbox', ref: item.orbit_id, title: item.title,
+      url: `https://orbit.notesfromtheloop.com/inbox/`,
+      snapshot: context, summary: item.summary || item.title,
+    },
+    idempotencyKey: `inbox:${item.object_id}`,
+  });
+  if (created?.error) return { error: String(created.error) };
+  const work = created.work;
+  const workId = work?.id;
+  const workObjectId = work?.objectId;
+  if (!workId || !workObjectId) return { error: 'work_create_failed' as const };
+
+  if (!created.duplicate) {
+    await addRelation(db, principal, item.object_id, { toObjectId: workObjectId, relation: 'moved_to' });
+  }
+  if (item.status !== 'closed') {
+    await updateObject(db, principal, item.object_id, {
+      status: 'closed',
+      data: { outbox: true, completed_at: nowIso(), disposition: `Moved to Work ${workId}`, work_id: workId },
+    });
+    await recordEvent(db, principal, { objectId: item.object_id, type: 'inbox.moved', payload: { work_id: workId } });
+  }
+  return { ok: true, workId, reused: Boolean(created.duplicate) };
 }

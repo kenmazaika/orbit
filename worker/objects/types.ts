@@ -13,6 +13,7 @@ export const KINDS = Object.freeze({
   review: 'orbit.review',
   result: 'orbit.result',
   publication: 'orbit.publication',
+  contextHandoff: 'orbit.context_handoff',
 });
 
 // What a workflow is expected to produce. The declaration fixes the output
@@ -24,6 +25,7 @@ export const WORKFLOW_DEFINITIONS = Object.freeze([
   // Blog author first: it is the default selection in the composer.
   { id: 'blog-author', label: 'Blog author', resultKind: 'revision' },
   { id: 'blog-critic', label: 'Blog critic', resultKind: 'review' },
+  { id: 'editorial-critic', label: 'Editorial critic', resultKind: 'review' },
   { id: 'seo-retrofit', label: 'SEO retrofit', resultKind: 'revision' },
   { id: 'signup-retrofit', label: 'Sign-up retrofit', resultKind: 'revision' },
   {
@@ -80,6 +82,14 @@ export const ACTION_TO_LEGACY = Object.freeze({
 });
 
 export const WORKFLOWS = Object.freeze(WORKFLOW_DEFINITIONS.map((w) => w.id));
+
+// D5 (onboarding v2): this list is one person's publication set. It used to be
+// served to every workspace as the artifact workflow picker, which taught every
+// new user that Orbit is a blogging tool. It survives only as the fallback for
+// the personal workspace until that workspace's own catalog is synced.
+export const LEGACY_PERSONAL_WORKFLOW_KINDS = Object.freeze(
+  Object.fromEntries(WORKFLOW_DEFINITIONS.map((w) => [w.id, w.resultKind])),
+);
 export const MAX_TEXT = 20_000;
 export const MAX_IMAGE_BYTES = 2_500_000;
 export const IMAGE_MIMES = Object.freeze(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -124,7 +134,3 @@ export function json(value, fallback = {}) {
     return fallback;
   }
 }
-
-// shared upstream sync probe 2026-11-21
-
-// public sync probe 2026-11-21T18:35Z

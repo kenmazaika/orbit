@@ -1,16 +1,18 @@
 import React from 'react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import content from '../generated/content.json';
 import { api } from '../api';
+import { feedRows, sortFeed, provenanceBadge, isExternal } from '../feed-provenance';
 import { startWorkFromSource } from './Work';
 import { Markdown, fmtDate, useSaved } from '../lib';
+import '../feed.css';
 
-const notes: any[] = (content as any).notes || [];
-const reports: any[] = (content as any).reports || [];
+// No publication content is imported here. The Feed, Archive and Saved surfaces read the
+// workspace-scoped dispatch API only — a bundle-baked note or daily report would show one
+// workspace's private content to every other user (defect D6).
 
 type DispatchRow = {
-  slug: string; title: string; summary?: string; tags?: string[];
+  slug: string; title: string; status?: string; summary?: string; tags?: string[];
   published_at?: string | null; created_at?: string; minutes?: number;
 };
 
@@ -20,7 +22,7 @@ function useDispatches() {
   const [list, setList] = React.useState<DispatchRow[] | null>(null);
   React.useEffect(() => {
     let alive = true;
-    fetch('/api/v1/dispatches?limit=100', { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+    fetch('/api/v1/dispatches?status=all&limit=100', { headers: { accept: 'application/json' }, credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => { if (alive) setList(Array.isArray(d.dispatches) ? d.dispatches : []); })
       .catch(() => { if (alive) setList([]); });
@@ -31,62 +33,65 @@ function useDispatches() {
 
 export default function Feed() {
   const dispatches = useDispatches();
-  const rows: any[] = [
-    ...reports.map((r) => ({ ...r, kind: 'report', pubDate: r.pubDate })),
-    ...notes.map((n) => ({ ...n, kind: 'note', pubDate: n.pubDate })),
-    ...(dispatches || []).map((d) => ({
-      slug: d.slug,
-      title: d.title,
-      description: d.summary || '',
-      summary: d.summary || '',
-      category: (Array.isArray(d.tags) && d.tags[0]) || 'Dispatch',
-      pubDate: d.published_at || d.created_at || '',
-      minutes: Number(d.minutes || 1),
-      kind: 'dispatch',
-    })),
-  ];
-  // Dispatch rows win over a markdown note with the same slug (same content, DB is canonical).
-  const bySlug = new Map<string, any>();
-  for (const r of rows) {
-    const prev = bySlug.get(r.slug);
-    if (!prev || r.kind === 'dispatch' || prev.kind !== 'dispatch') bySlug.set(r.slug, r);
-  }
-  const items = [...bySlug.values()].sort((a, b) => +new Date(b.pubDate) - +new Date(a.pubDate));
-  return <div className="wrap"><section className="intro"><h1>Your Orbit</h1><p className="intro-sub">A quiet stream of things worth reading.</p></section>
-    <div className="feed">{items.map((n) => (
-      <Link className="feed-item" key={n.slug} to={n.kind === 'report' ? `/report/${n.slug}` : `/notes/${n.slug}`}>
-        <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category || 'Note'}</span></div>
-        <h2 className="feed-title">{n.title}</h2><p className="feed-excerpt">{n.description || n.summary || ''}</p>
-        <span className="read-time">{n.minutes} min read</span>
-      </Link>))}</div></div>;
+  const items = sortFeed(feedRows(dispatches || []));
+  const loading = dispatches === null;
+  return (
+    <div className="fd-wrap">
+      <header className="fd-head">
+        <h1>Feed</h1>
+        <p>Reports and updates your agent has dispatched to this workspace.</p>
+        <span className="fd-accent" aria-hidden="true" />
+      </header>
+      <div className="fd-list">
+        {loading ? <p className="empty">Loading…</p> : null}
+        {!loading && items.length === 0 ? (
+          <p className="empty">
+            Nothing here yet. Your agent puts reports, findings and updates here as it finishes
+            work — ask it for one any time.
+          </p>
+        ) : null}
+        {items.map((n: any) => {
+          const badge = provenanceBadge(n);
+          return (
+            <Link className="fd-item" key={n.slug} to={`/notes/${n.slug}`}>
+              <p className="fd-meta">
+                <span>{n.category || 'Update'}</span>
+                <em>{fmtDate(n.pubDate)}</em>
+                {badge ? <span className={`fd-src${isExternal(n) ? ' is-external' : ''}`}>{badge}</span> : null}
+              </p>
+              <h2 className="fd-title">{n.title}</h2>
+              {(n.description || n.summary) ? <p className="fd-excerpt">{n.description || n.summary}</p> : null}
+              {n.minutes ? <span className="fd-time">{n.minutes} min read</span> : null}
+            </Link>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function Archive() {
+  const dispatches = useDispatches();
+  const rows = sortFeed(feedRows(dispatches || []));
   return <div className="wrap"><section className="intro compact"><h1>Archive</h1></section><div className="feed">
-    {notes.map((n) => <Link className="feed-item" key={n.slug} to={`/notes/${n.slug}`}>
-      <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category}</span></div>
-      <h2 className="feed-title">{n.title}</h2></Link>)}</div></div>;
+    {rows.length === 0 ? <p className="empty">Nothing archived yet. Everything your agent dispatches to this workspace stays here.</p> :
+      rows.map((n: any) => <Link className="feed-item" key={n.slug} to={`/notes/${n.slug}`}>
+        <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category}</span></div>
+        <h2 className="feed-title">{n.title}</h2></Link>)}
+  </div></div>;
 }
 
 export function Saved() {
   const { saved, toggle } = useSaved();
   const dispatches = useDispatches();
-  const bySlug = new Map<string, any>();
-  for (const n of notes) bySlug.set(n.slug, { ...n, kind: 'note' });
-  for (const d of dispatches || []) {
-    bySlug.set(d.slug, {
-      slug: d.slug, title: d.title, description: d.summary || '', category: (Array.isArray(d.tags) && d.tags[0]) || 'Dispatch',
-      pubDate: d.published_at || d.created_at || '', minutes: Number(d.minutes || 1), kind: 'dispatch',
-    });
-  }
-  const rows = [...bySlug.values()].filter((n) => saved.has(n.slug))
-    .sort((a, b) => +new Date(b.pubDate) - +new Date(a.pubDate));
+  const rows = sortFeed(feedRows(dispatches || [])).filter((n: any) => saved.has(n.slug));
   return <div className="wrap"><section className="intro compact"><h1>Saved</h1></section><div className="feed">
     {rows.length === 0 ? <p className="empty">Nothing saved yet. Open a note and choose Save for later.</p> :
-      rows.map((n) => <div className="feed-item" key={n.slug}>
+      rows.map((n: any) => <div className="feed-item" key={n.slug}>
         <Link to={`/notes/${n.slug}`}><h2 className="feed-title">{n.title}</h2>
           <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category || 'Note'}</span></div></Link>
-        <button className="save-btn is-saved" onClick={() => toggle(n.slug)}>Remove</button></div>)}</div></div>;
+        <button className="save-btn is-saved" onClick={() => toggle(n.slug)}>Remove</button></div>)}
+  </div></div>;
 }
 
 
@@ -161,16 +166,36 @@ function NoteFeedback({ slug }: { slug: string }) {
   );
 }
 
+
+function ArticleHeader({ type, date, title, summary, body, metaRight }: {
+  type: string; date: string; title: string; summary?: string; body?: string; metaRight: string;
+}) {
+  const mins = Math.max(1, Math.round(String(body || '').split(/\s+/).filter(Boolean).length / 220));
+  return (
+    <>
+      <Link className="fd-back" to="/">← Back to Feed</Link>
+      <p className="fd-kicker"><span>{type}</span><em>{date}</em></p>
+      <h1 className="fd-title detail">{title}</h1>
+      {summary ? <p className="fd-summary">{summary}</p> : null}
+      <span className="fd-accent" aria-hidden="true" />
+      <p className="fd-readmeta">
+        <span aria-hidden="true">◷</span><span>{mins} min read</span><i />
+        <span aria-hidden="true">✦</span><span>{metaRight}</span>
+      </p>
+      <hr className="fd-rule" />
+    </>
+  );
+}
+
 export function NotePage() {
   const { slug } = useParams();
   const nav = useNavigate();
   const [working, setWorking] = useState(false);
   const [workErr, setWorkErr] = useState('');
-  const local = notes.find((n) => n.slug === slug);
   const [remote, setRemote] = React.useState<any>(null);
   const [failed, setFailed] = React.useState(false);
   React.useEffect(() => {
-    if (local || !slug) return;
+    if (!slug) return;
     let alive = true;
     setRemote(null); setFailed(false);
     fetch(`/api/v1/dispatches/${encodeURIComponent(slug)}`, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
@@ -178,12 +203,12 @@ export function NotePage() {
       .then((d) => { if (alive) setRemote(d.dispatch || null); })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [slug, local]);
-  const note = local || (remote ? {
+  }, [slug]);
+  const note = remote ? {
     slug: remote.slug, title: remote.title, description: remote.summary,
     category: (Array.isArray(remote.tags) && remote.tags[0]) || 'Dispatch',
     pubDate: remote.published_at || remote.created_at, body: remote.content || '', minutes: remote.minutes,
-  } : null);
+  } : null;
   const { saved, toggle } = useSaved();
   const workOnThis = async () => {
     if (!note || working) return;
@@ -191,7 +216,7 @@ export function NotePage() {
     try {
       const id = await startWorkFromSource({
         type: 'note', ref: note.slug, title: note.title,
-        url: `${window.location.origin}/notes/${note.slug}`,
+        url: `https://orbit.notesfromtheloop.com/notes/${note.slug}`,
         snapshot: `${note.description || ''}\n\n${note.body || ''}`,
         summary: note.description || '',
       });
@@ -199,23 +224,52 @@ export function NotePage() {
     } catch (e: any) { setWorkErr(e.message); } finally { setWorking(false); }
   };
   if (!note) return <div className="wrap"><p className="empty">{failed ? 'Dispatch not found.' : 'Loading dispatch…'}</p></div>;
-  return <article className="wrap article"><Link className="back" to="/"><span>←</span> Back to Orbit</Link>
-    <div className="article-meta"><span className="cat-pill">{note.category}</span><span>{fmtDate(note.pubDate)}</span></div>
-    <h1 className="article-title">{note.title}</h1>{note.description && <p className="dek">{note.description}</p>}
-    <Markdown body={note.body} />
-    <div className="article-foot"><button className={`save-btn${saved.has(note.slug) ? ' is-saved' : ''}`} aria-pressed={saved.has(note.slug)} onClick={() => toggle(note.slug)}>{saved.has(note.slug) ? 'Saved' : 'Save for later'}</button>
-      <button className="work-on" type="button" onClick={workOnThis} disabled={working}>{working ? 'Starting…' : 'Work on this →'}</button>
-      {workErr && <span className="work-err">{workErr}</span>}</div>
-    <NoteFeedback slug={note.slug} />
-  </article>;
+  return (
+    <article className="fd-wrap fd-article">
+      <ArticleHeader
+        type={note.category || 'Dispatch'} date={fmtDate(note.pubDate)} title={note.title}
+        summary={note.description} body={note.body} metaRight={note.category || 'Note'}
+      />
+      <Markdown body={note.body} className="fd-body" />
+      <div className="article-foot">
+        <button className={`save-btn${saved.has(note.slug) ? ' is-saved' : ''}`} aria-pressed={saved.has(note.slug)} onClick={() => toggle(note.slug)}>{saved.has(note.slug) ? 'Saved' : 'Save for later'}</button>
+        <button className="work-on" type="button" onClick={workOnThis} disabled={working}>{working ? 'Starting…' : 'Work on this →'}</button>
+        {workErr && <span className="work-err">{workErr}</span>}
+      </div>
+      <NoteFeedback slug={note.slug} />
+    </article>
+  );
 }
 
 export function ReportPage() {
   const { slug } = useParams();
-  // content.json is built in directory order (oldest first); /report/ must open the newest.
-  const newest = [...reports].sort((a, b) => +new Date(b.pubDate) - +new Date(a.pubDate))[0];
-  const report = slug ? reports.find((r) => r.slug === slug) : newest;
-  if (!report) return <div className="wrap"><p className="empty">Report not found.</p></div>;
-  return <article className="wrap article"><Link className="back" to="/"><span>←</span> Back to Orbit</Link>
-    <h1 className="article-title">{report.title}</h1><Markdown body={report.body} /></article>;
+  // Reports are dispatches too: same workspace-scoped read, same not-found honesty.
+  const [remote, setRemote] = React.useState<any>(null);
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    if (!slug) return;
+    let alive = true;
+    setRemote(null); setFailed(false);
+    fetch(`/api/v1/dispatches/${encodeURIComponent(slug)}`, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+      .then((d) => { if (alive) setRemote(d.dispatch || null); })
+      .catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [slug]);
+  if (!slug) return <div className="wrap"><p className="empty">Open a report from the Feed.</p></div>;
+  if (!remote) return <div className="wrap"><p className="empty">{failed ? 'Report not found.' : 'Loading report…'}</p></div>;
+  const report = {
+    title: remote.title, description: remote.summary, body: remote.content || '',
+    pubDate: remote.published_at || remote.created_at,
+  };
+  return (
+    <article className="fd-wrap fd-article">
+      <ArticleHeader
+        type="Daily Report" date={fmtDate(report.pubDate)} title={report.title}
+        summary={report.description || ''}
+        body={report.body} metaRight="Daily summary"
+      />
+      <Markdown body={report.body} className="fd-body" />
+    </article>
+  );
 }

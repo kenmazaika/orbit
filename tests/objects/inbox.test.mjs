@@ -29,6 +29,23 @@ test('message and decision use the inbox domain and preserve list ordering', asy
   assert.deepEqual(new Set(list.active.map((x) => x.type)), new Set(['message', 'decision']));
 });
 
+test('a repeated create with the same external id returns the existing item', async () => {
+  const db = await fresh();
+  const first = await createInboxItem(db, principal, {
+    type: 'decision', title: 'Starter finding', body: 'A specific observation',
+    choices: ['Fix now'], externalId: 'setup-starter-observation',
+  });
+  const second = await createInboxItem(db, principal, {
+    type: 'decision', title: 'A second attempt', body: 'A different observation',
+    choices: ['Fix now'], externalId: 'setup-starter-observation',
+  });
+  assert.equal(second.already_exists, true);
+  assert.equal(second.item.id, first.item.id);
+  assert.equal(second.item.title, 'Starter finding');
+  const list = await listInbox(db, principal);
+  assert.equal(list.active.length, 1, 'a retry must not create a duplicate starter item');
+});
+
 test('selections are drafts; submit creates exactly one idempotent agent action', async () => {
   const db = await fresh();
   const made = await createInboxItem(db, principal, {

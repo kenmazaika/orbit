@@ -466,12 +466,12 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       expectedRevisionId: body.expectedRevisionId === undefined ? object.currentRevisionId : body.expectedRevisionId,
       id: agent && body.id ? String(body.id) : undefined,
     });
-    if ('error' in result) return err(result.error, 409, { currentRevisionId: (result as any).currentRevisionId });
+    if ('error' in result) return err(result.error, result.error === 'empty_content' ? 400 : 409, { currentRevisionId: (result as any).currentRevisionId });
     await recordEvent(db, principal, { objectId: object.id, type: 'revision.published', payload: result.revision });
     if (body.work_session_id) {
       await ensureHandoffForWork(db, principal, object.id, String(body.work_session_id));
     }
-    return json({ ok: true, revision: result.revision }, 201);
+    return json({ ok: true, duplicate: result.duplicate === true, revision: result.revision }, 201);
   }
   // Explore -> artifact context handoff (generalized, not blog specific).
   const artContext = route.match(/^\/artifacts\/([^/]+)\/context$/);
@@ -798,12 +798,16 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     const result = await createRevision(db, principal, decodeURIComponent(objRevs[1]), {
       content: String(body.content || ''), source: body.source, actor: principal.id,
       expectedRevisionId: body.expectedRevisionId,
+      // A caller-supplied id is an idempotency key: a retried completion (same
+      // action, same revision) resolves to the revision it already wrote instead of
+      // appending a second version to the history.
+      id: body.id ? String(body.id) : undefined,
     });
-    if ('error' in result) return err(result.error, 409, { currentRevisionId: (result as any).currentRevisionId });
+    if ('error' in result) return err(result.error, result.error === 'empty_content' ? 400 : 409, { currentRevisionId: (result as any).currentRevisionId });
     if (body.work_session_id) {
       await ensureHandoffForWork(db, principal, decodeURIComponent(objRevs[1]), String(body.work_session_id));
     }
-    return json({ revision: result.revision }, 201);
+    return json({ duplicate: result.duplicate === true, revision: result.revision }, 201);
   }
   const objRels = route.match(/^\/objects\/([^/]+)\/relations$/);
   if (objRels && request.method === 'GET') {

@@ -86,9 +86,43 @@ export default function Welcome() {
         ? 'Your agent has stopped checking in.'
         : 'Your agent is connected.';
 
+  const supervisor = r?.installDetail?.supervisor;
   const restart = r?.install === 'service'
-    ? 'sudo systemctl restart orbit-bridge'
+    ? supervisor === 'systemd-user'
+      ? 'systemctl --user restart orbit-bridge'
+      : supervisor === 'launchd'
+        ? 'launchctl kickstart -k gui/$(id -u)/orbit-bridge'
+        : 'sudo systemctl restart orbit-bridge'
     : 'the same command you used to start it';
+
+  // Installation evidence is separate from liveness and from the round trip. A service
+  // unit is not automatically durable: a per-user unit without lingering stops at
+  // logout, and no machine is called reboot-verified until a boot start was observed.
+  const installNote = (() => {
+    if (r?.durability === 'verified') {
+      return { kind: 'ok', text: 'Installed as a managed service and verified to start at boot.' };
+    }
+    if (r?.durability === 'no_linger') {
+      const who = r?.installDetail?.supervisor === 'systemd-user' ? 'This per-user service' : 'This service';
+      return {
+        kind: 'warn',
+        text: `${who} will stop when you log out and is not configured to start at boot. Run loginctl enable-linger (it may need administrator approval), then reinstall.`,
+      };
+    }
+    if (r?.durability === 'not_verified') {
+      return {
+        kind: 'note',
+        text: 'Installed as a managed service, so it restarts if it crashes. Survival across a reboot has not been verified yet.',
+      };
+    }
+    if (r?.durability === 'manual') {
+      return {
+        kind: 'warn',
+        text: 'This bridge is not running as a managed service. It works now, but it may not come back if the machine restarts. Install it as a service to keep the connection.',
+      };
+    }
+    return null;
+  })();
 
   return <div className="wel-wrap">
     <div className="wel-card">
@@ -121,7 +155,9 @@ export default function Welcome() {
           {r?.checkedAt && <p className="wel-note">Checked {ago(r.checkedAt)}.</p>}
           {state === 'unverified' && <p className="wel-note">This bridge has not reported a round-trip check, so Orbit can see it checking in but cannot confirm your agent answers.</p>}
           {state === 'partial' && <p className="wel-note">No Orbit workflows are published yet, so the workflow picker will be empty until they are.</p>}
-          {r?.durable === false && <p className="wel-warn">This bridge is not running as a managed service. It works now, but it may not come back if the machine restarts. Install it as a service to keep the connection.</p>}
+          {installNote?.kind === 'warn' && <p className="wel-warn">{installNote.text}</p>}
+          {installNote?.kind === 'note' && <p className="wel-note">{installNote.text}</p>}
+          {installNote?.kind === 'ok' && <p className="wel-note">{installNote.text}</p>}
           <p className="wel-note wel-starter">A welcome note in Feed — and an Inbox item, when setup found something worth a decision — is optional starter content. It is separate from the connection above.</p>
         </>}
 

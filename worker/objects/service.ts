@@ -343,6 +343,13 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
       }, duplicate: true,
     };
   }
+  // A revision is a document body, not a transport slot. An empty or whitespace-only
+  // body (a dropped file payload, an unresolved reference, a truncated response) is a
+  // failed publication, not a new version: refusing it here keeps the previous
+  // revision current and makes the failure visible. There is deliberately no minimum
+  // length — a one-line revision is legitimate.
+  const content = typeof input.content === 'string' ? input.content : '';
+  if (!content.trim()) return { error: 'empty_content' as const };
   if (input.expectedRevisionId !== undefined && input.expectedRevisionId !== object.currentRevisionId) {
     return { error: 'conflict' as const, currentRevisionId: object.currentRevisionId };
   }
@@ -351,7 +358,7 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
   const number = (latest?.number || 0) + 1;
   const id = input.id || uuid();
   const at = input.createdAt || nowIso();
-  const hash = await sha256(input.content);
+  const hash = await sha256(content);
   const source = input.source || 'feedback';
   const actor = input.actor || principal.id;
   const status = input.status || 'published';
@@ -359,7 +366,7 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
     stmt(db, `INSERT INTO obj_revisions
         (id, object_id, number, content, content_hash, source, actor, created_at, legacy_id, base_revision_id, status)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, objectId, number, input.content, hash, source, actor, at,
+      id, objectId, number, content, hash, source, actor, at,
       input.id || null, object.currentRevisionId || null, status),
     stmt(db, `UPDATE obj_objects SET current_revision_id = ?, revision_count = ?, updated_at = ?
               WHERE id = ? AND workspace_id = ?`,

@@ -142,3 +142,38 @@ test('export back to legacy preserves object-model revisions and actions', async
   const row = db.raw.prepare('SELECT markdown FROM poc_revisions WHERE number = 3').get();
   assert.equal(row.markdown, '# V3 object');
 });
+
+// The incident behind this guard: a substantive 19 KB revision became current, then a
+// second publisher posted a 20-byte transport value and it became current instead.
+// An empty body is the general class (a dropped --file payload, an unresolved
+// reference, a truncated response); refusing it keeps the real revision current.
+test('an empty revision is refused and the current revision survives', async () => {
+  const { db } = await seeded();
+  const object = await getObjectByExternal(db, principal, 'orbit.artifact', 'obsidian-value');
+  const before = await artifactState(db, principal, 'obsidian-value');
+
+  for (const content of ['', '   \n\t  ']) {
+    const res = await createRevision(db, principal, object.id, {
+      content, source: 'agent', expectedRevisionId: before.currentRevisionId,
+    });
+    assert.deepEqual(res, { error: 'empty_content' }, 'an empty body must be a typed failure');
+  }
+
+  const after = await artifactState(db, principal, 'obsidian-value');
+  assert.equal(after.currentRevisionId, before.currentRevisionId, 'a failed publication moved the current revision');
+  assert.equal(after.currentNumber, 2);
+  assert.equal(after.revisions.length, 2, 'a failed publication appended a revision');
+});
+
+test('a legitimate short revision is accepted (no arbitrary minimum length)', async () => {
+  const { db } = await seeded();
+  const object = await getObjectByExternal(db, principal, 'orbit.artifact', 'obsidian-value');
+  const state = await artifactState(db, principal, 'obsidian-value');
+  const rev = await createRevision(db, principal, object.id, {
+    content: 'Done — tightened section 2.', source: 'agent', expectedRevisionId: state.currentRevisionId,
+  });
+  assert.ok(rev.revision, JSON.stringify(rev));
+  assert.equal(rev.revision.number, 3);
+  const after = await artifactState(db, principal, 'obsidian-value');
+  assert.equal(after.currentRevisionId, rev.revision.id);
+});

@@ -616,16 +616,18 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
   position: fixed; right: 16px;
   bottom: calc(72px + env(safe-area-inset-bottom)); z-index: 30;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%;
+  width: auto; height: 46px; padding: 0 16px; border: 0; border-radius: 999px;
   background: #6D35C5; color: #fff; font: inherit; font-size: .92rem; font-weight: 600;
   box-shadow: 0 8px 22px rgba(109,53,197,.28); touch-action: manipulation;
 }
 .convo-fab svg { width: 21px; height: 21px; }
 .convo-fab:active { transform: scale(.96); }
-.convo-fab-label { display: none; }
+/* The label is the only affordance naming this control on mobile, so it is
+   always visible. It was previously desktop-only, which left the entry point
+   to artifact collaboration as an unlabeled icon on phones. */
+.convo-fab-label { display: inline; white-space: nowrap; }
 @media (min-width: 720px) {
-  .convo-fab { right: 24px; width: auto; height: auto; padding: 11px 18px; border-radius: 999px; }
-  .convo-fab .convo-fab-label { display: inline; }
+  .convo-fab { right: 24px; }
 }
 
 .convo-scrim {

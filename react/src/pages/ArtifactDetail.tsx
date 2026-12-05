@@ -498,9 +498,9 @@ export default function ArtifactDetail() {
     </main>
 
     {!convoOpen && (
-      <button className="convo-fab" type="button" onClick={() => setConvoOpen(true)} aria-label="Open conversation">
+      <button className="convo-fab" type="button" onClick={() => setConvoOpen(true)} aria-label="Open chat to give feedback or start a workflow">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6.5h16v10H9l-4 4v-4H4z"/></svg>
-        <span className="convo-fab-label">Conversation{(s.events || []).length ? ` · ${(s.events || []).length}` : ''}</span>
+        <span className="convo-fab-label">Chat{(s.events || []).length ? ` · ${(s.events || []).length}` : ''}</span>
       </button>
     )}
 

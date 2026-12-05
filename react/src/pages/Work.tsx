@@ -562,13 +562,19 @@ export default function WorkThread() {
 export async function startWorkFromSource(input: {
   type: string; ref: string; title: string; url: string; snapshot: string; summary?: string; mode?: WorkMode;
 }): Promise<string> {
+  const artifactId = input.type === 'artifact' ? input.ref : '';
   const res: any = await api('/work', {
     method: 'POST',
     body: JSON.stringify({
       title: input.title,
       goal: input.summary || input.title,
       mode: input.mode || 'guided',
-      genesis: { type: input.type, ref: input.ref, title: input.title, url: input.url, snapshot: input.snapshot, summary: input.summary || '' },
+      ...(artifactId ? { artifact_id: artifactId } : {}),
+      genesis: {
+        type: input.type, ref: input.ref, title: input.title, url: input.url,
+        snapshot: input.snapshot, summary: input.summary || '',
+        ...(artifactId ? { artifact_id: artifactId } : {}),
+      },
       idempotencyKey: crypto.randomUUID(),
     }),
   });

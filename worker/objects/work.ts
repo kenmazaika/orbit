@@ -4,7 +4,7 @@
 
 import { first, all, run, stmt, batch, type Db } from './repo.ts';
 import { nowIso, uuid, json, clampText } from './types.ts';
-import { completeAction, addRelation, updateObject, recordEvent, getInboxItem } from './service.ts';
+import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, resolveArtifact } from './service.ts';
 import type { Principal } from './service.ts';
 import { resolveWorkflow } from './workflows.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
@@ -388,6 +388,53 @@ async function createAction(db: Db, principal: Principal, session: any, mode: 'p
 
 // ---------------------------------------------------------------- services ---
 
+// ----------------------------------------------------- artifact identity ---
+// A Work session may start from an artifact ("Work on this"). In that case the
+// deliverable belongs to the source artifact unless the caller explicitly asks
+// for a separate one. These two reads are the single source of truth used by the
+// object-write routes, so identity does not depend on the model remembering to
+// revise instead of create.
+export async function resolveWorkGenesisArtifact(db: Db, principal: Principal, sessionRef: string) {
+  const ref = String(sessionRef || '').trim();
+  if (!ref) return null;
+  const row: any = await first(db,
+    `SELECT * FROM obj_objects
+      WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+        AND (id = ? OR external_id = ? OR slug = ?) LIMIT 1`,
+    principal.workspaceId, WORK_KINDS.session, ref, ref, ref);
+  if (!row) return null;
+  const data = parse(row.data_json, {});
+  const genesis = data.genesis && typeof data.genesis === 'object' ? data.genesis : null;
+  if (!genesis || String(genesis.type || '') !== 'artifact') return null;
+  const hint = String(genesis.artifact_id || genesis.ref || '').trim();
+  if (!hint) return null;
+  const artifact = await resolveArtifact(db, principal, hint);
+  if (!artifact) return null;
+  return { session: hydrate(row), artifact };
+}
+
+// The revision endpoints are the last gate. A client that skipped the create
+// contract must not attach a Work turn's document to a sibling artifact: it may
+// write to the genesis artifact, or to an artifact it explicitly created as a
+// separate deliverable (marked at creation).
+export async function workArtifactIdentityConflict(
+  db: Db, principal: Principal, sessionRef: string, artifactRef: string,
+) {
+  const genesis = await resolveWorkGenesisArtifact(db, principal, sessionRef);
+  if (!genesis) return null;
+  const target = await resolveArtifact(db, principal, String(artifactRef || ''));
+  if (!target) return null;
+  const sameObject = target.id === genesis.artifact.id;
+  const sameExternal = Boolean(target.externalId && genesis.artifact.externalId
+    && target.externalId === genesis.artifact.externalId);
+  if (sameObject || sameExternal) return null;
+  if (target.data && target.data.separate === true) return null;
+  return {
+    artifactId: genesis.artifact.id,
+    currentRevisionId: genesis.artifact.currentRevisionId || null,
+  };
+}
+
 export async function createWork(db: Db, principal: Principal, input: any) {
   const genesis = input?.genesis && typeof input.genesis === 'object' ? input.genesis : null;
   const message = clean(input?.message || '', 20000).trim();
@@ -414,6 +461,13 @@ export async function createWork(db: Db, principal: Principal, input: any) {
     ? await resolveWorkflow(db, principal, workflowInput, mode === 'explore' ? 'explore' : 'artifact')
     : null;
   if (workflowInput && !workflowRow) return { error: 'invalid_workflow' as const };
+  // Resolve the genesis artifact at session creation. This records a stable
+  // target id and the revision the session started from, so later writes do not
+  // depend on the caller re-sending the right reference.
+  const genesisRef = String(genesis?.artifact_id || input?.artifact_id || genesis?.ref || genesis?.slug || '').trim();
+  const genesisArtifact = genesis && String(genesis.type || '') === 'artifact' && genesisRef
+    ? await resolveArtifact(db, principal, genesisRef)
+    : null;
   const data = {
     goal: clean(input?.goal || genesis?.summary || message, 4000),
     mode,
@@ -428,6 +482,10 @@ export async function createWork(db: Db, principal: Principal, input: any) {
       snapshot,
       snapshot_hash: await sha256Hex(snapshot),
       captured_at: at,
+      ...(genesisArtifact ? {
+        artifact_id: genesisArtifact.id,
+        base_revision_id: genesisArtifact.currentRevisionId || null,
+      } : {}),
     } : { type: 'blank', ref: '', title, url: '', snapshot: message, snapshot_hash: await sha256Hex(message), captured_at: at },
     plan_id: null,
     active_action_id: null,
@@ -456,8 +514,8 @@ export async function createWork(db: Db, principal: Principal, input: any) {
       kind: 'genesis',
     });
   }
-  if (mode === 'explore') await createAction(db, principal, session, 'explore', { reason: 'genesis' }, idem || uuid());
-  else await createAction(db, principal, session, 'plan', { reason: 'genesis' }, idem || uuid());
+  if (mode === 'explore') await createAction(db, principal, session, 'explore', { reason: 'genesis', artifact_id: genesisArtifact?.id || undefined }, idem || uuid());
+  else await createAction(db, principal, session, 'plan', { reason: 'genesis', artifact_id: genesisArtifact?.id || undefined }, idem || uuid());
   if (idem) await run(db, 'INSERT OR REPLACE INTO obj_meta (k, v) VALUES (?, ?)', `work_create:${principal.workspaceId}:${idem}`, externalId);
   const fresh = await sessionRow(db, principal, externalId);
   return { work: sessionView(fresh) };

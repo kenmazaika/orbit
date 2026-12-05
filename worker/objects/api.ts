@@ -24,7 +24,7 @@ import {
 } from './migrate.ts';
 import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
-import { handleWorkApi, moveInboxToWork } from './work.ts';
+import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
 
 const API = '/api/v1';
@@ -422,6 +422,10 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     const object = await resolveArtifact(db, principal, decodeURIComponent(artRevs[1]));
     if (!object) return err('unknown_article', 404);
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    if (body.work_session_id) {
+      const conflict = await workArtifactIdentityConflict(db, principal, String(body.work_session_id), object.id);
+      if (conflict) return err('artifact_identity_conflict', 409, conflict);
+    }
     const result = await createRevision(db, principal, object.id, {
       content: String(body.markdown || body.content || ''),
       source: body.source || 'agent', actor: principal.id,
@@ -679,15 +683,54 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   if (route === '/objects' && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
     if (!body.kind || !body.title) return err('invalid_input');
+    const workSessionId = String(body.work_session_id || '').trim();
+    const intent = String(body.intent || body.artifact_intent || '').trim().toLowerCase();
+    // Work-genesis artifact identity. A Work session that started from an
+    // artifact writes into that artifact by default. A caller may create a
+    // separate deliverable only by declaring the intent explicitly; otherwise
+    // the create is answered with the source artifact, so the next revision
+    // lands on it. This is the contract, not a prompt convention.
+    const genesis = String(body.kind) === KINDS.artifact && workSessionId
+      ? await resolveWorkGenesisArtifact(db, principal, workSessionId)
+      : null;
+    if (genesis && intent !== 'separate') {
+      await recordEvent(db, principal, {
+        objectId: genesis.artifact.id, type: 'artifact.genesis_revision',
+        payload: { work_session_id: workSessionId, requested_title: String(body.title), intent: 'revise' },
+      });
+      // Preserve Explore-to-Artifact propagation on this path too: the source is
+      // already the artifact being revised, but the session's exploration history
+      // should still be available to the revision engine.
+      await ensureHandoffForWork(db, principal, genesis.artifact.id, workSessionId);
+      return json({
+        object: genesis.artifact,
+        revised: true,
+        artifact_id: genesis.artifact.id,
+        current_revision_id: genesis.artifact.currentRevisionId || null,
+        work_session_id: workSessionId,
+        contract: 'work-genesis-artifact',
+      });
+    }
     const object = await createObject(db, principal, {
       kind: String(body.kind), title: String(body.title), externalId: body.externalId ?? null,
       slug: body.slug ?? null, status: body.status, data: body.data,
     });
     await recordEvent(db, principal, { objectId: object!.id, type: 'object.created', payload: { kind: object!.kind } });
-    if (object && String(body.kind) === KINDS.artifact && body.work_session_id) {
-      await ensureHandoffForWork(db, principal, object.id, String(body.work_session_id));
+    if (object && String(body.kind) === KINDS.artifact && workSessionId) {
+      if (genesis) {
+        // Case 3: an explicitly separate deliverable. Keep the link to the
+        // source so lineage is visible without turning it into a revision.
+        await updateObject(db, principal, object.id, {
+          data: { work_session_id: workSessionId, genesis_artifact_id: genesis.artifact.id, separate: true },
+        });
+        await addRelation(db, principal, object.id, { toObjectId: genesis.artifact.id, relation: 'derived_from' });
+      }
+      await ensureHandoffForWork(db, principal, object.id, workSessionId);
     }
-    return json({ object }, 201);
+    return json({
+      object, revised: false,
+      ...(genesis ? { artifact_id: genesis.artifact.id, separate: true } : {}),
+    }, 201);
   }
   const objOne = route.match(/^\/objects\/([^/]+)$/);
   if (objOne && request.method === 'GET') {
@@ -708,11 +751,18 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   if (objRevs && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    if (body.work_session_id) {
+      const conflict = await workArtifactIdentityConflict(db, principal, String(body.work_session_id), decodeURIComponent(objRevs[1]));
+      if (conflict) return err('artifact_identity_conflict', 409, conflict);
+    }
     const result = await createRevision(db, principal, decodeURIComponent(objRevs[1]), {
       content: String(body.content || ''), source: body.source, actor: principal.id,
       expectedRevisionId: body.expectedRevisionId,
     });
     if ('error' in result) return err(result.error, 409, { currentRevisionId: (result as any).currentRevisionId });
+    if (body.work_session_id) {
+      await ensureHandoffForWork(db, principal, decodeURIComponent(objRevs[1]), String(body.work_session_id));
+    }
     return json({ revision: result.revision }, 201);
   }
   const objRels = route.match(/^\/objects\/([^/]+)\/relations$/);

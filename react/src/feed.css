@@ -48,3 +48,25 @@
   .fd-title.detail{font-size:1.72rem}
   .fd-summary{font-size:1.04rem}
 }
+
+/* Return state on the landing surface. Reads the Work index the Work list
+   already renders; each session appears in exactly one bucket. */
+.fd-work{margin:22px 0 6px;padding:14px 16px;border:1px solid #ece6e1;border-radius:12px;background:#fcfaf8}
+.fd-work-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.fd-work-head h2{margin:0;font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.12em;text-transform:uppercase;color:#6b6472}
+.fd-work-head a{font-size:.76rem;color:var(--purple,#6D35C5)}
+.fd-work-counts{margin:6px 0 2px;font-family:'IBM Plex Mono',monospace;font-size:.58rem;letter-spacing:.08em;text-transform:uppercase;color:#8b8394}
+.fd-work-list{list-style:none;margin:6px 0 0;padding:0}
+.fd-work-row{display:flex;align-items:baseline;gap:10px;padding:9px 0;border-top:1px solid #efe9e4}
+.fd-work-row:first-child{border-top:0}
+.fd-work-main{display:block;flex:1;min-width:0;color:inherit;text-decoration:none}
+.fd-work-main:hover .fd-work-title{color:var(--purple,#6D35C5)}
+.fd-work-state{display:inline-block;margin-right:7px;padding:2px 6px;border-radius:999px;border:1px solid #e2dced;background:#f7f3fe;color:#5b4a7e;font-family:'IBM Plex Mono',monospace;font-size:.54rem;letter-spacing:.1em;text-transform:uppercase;vertical-align:1px}
+.fd-work-row.stalled .fd-work-state{color:#8A2C2C;border-color:#EBC6C6;background:#FBEEEE}
+.fd-work-row.running .fd-work-state{color:#2f7d63;border-color:#b9e3d4;background:#f2fbf7}
+.fd-work-row.finished .fd-work-state{color:#3F4A44;border-color:#e2ddd9;background:#f5f2ef}
+.fd-work-title{font-family:var(--serif,Georgia,serif);font-size:.98rem;font-weight:600;line-height:1.35}
+.fd-work-detail{display:-webkit-box;margin:3px 0 0;overflow:hidden;color:#6b6472;font-size:.8rem;line-height:1.45;overflow-wrap:anywhere;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.fd-work-time{white-space:nowrap;color:#a49daa;font-family:'IBM Plex Mono',monospace;font-size:.56rem;letter-spacing:.06em}
+.fd-work-art{white-space:nowrap;color:var(--purple,#6D35C5);font-family:'IBM Plex Mono',monospace;font-size:.56rem;letter-spacing:.08em;text-transform:uppercase}
+.fd-work-more{display:inline-block;margin-top:8px;font-size:.76rem;color:var(--purple,#6D35C5)}

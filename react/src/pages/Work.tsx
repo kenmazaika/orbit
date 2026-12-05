@@ -1,9 +1,12 @@
 import React from 'react';
-import { Link, NavLink, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readManual, readDecision } from '../lib';
+import { useWorkIndex, type WorkIndexRow, WORK_STATE_LABEL as STATE_LABEL } from '../work-index';
 import NavMenu from '../components/NavMenu';
+import Dock from '../components/Dock';
+import { MastheadNav } from '../components/PrimaryNav';
 
 type WorkMode = 'guided' | 'explore';
 export type WorkflowOption = { skill: string; label: string; description?: string; workflow: 'explore' | 'artifact' };
@@ -15,11 +18,7 @@ export function useWorkflowCatalog(type: 'explore' | 'artifact') {
   });
   return data?.workflows || [];
 }
-type WorkRow = {
-  id: string; title: string; goal?: string; state: string; attention?: boolean;
-  mode?: WorkMode; workflow?: string | null; exploreWorkflow?: string | null;
-  pendingMode?: WorkMode | null; briefId?: string | null;
-  lastActivity?: string; lastLine?: string; updatedAt?: string; createdAt?: string;
+type WorkRow = WorkIndexRow & {
   genesis?: { type?: string; ref?: string; title?: string; url?: string } | null;
 };
 type WorkBrief = {
@@ -54,11 +53,6 @@ type WorkState = {
   lastAction?: { id: string; status: string; reply?: string; error?: string; attempts?: number; maxAttempts?: number; nextAttemptAt?: string | null } | null;
 };
 
-const STATE_LABEL: Record<string, string> = {
-  preparing: 'Preparing', awaiting_direction: 'Plan ready', working: 'Working', exploring: 'Exploring',
-  awaiting_feedback: 'Needs your input', awaiting_authorization: 'Authorization needed',
-  awaiting_manual: 'Manual step', blocked: 'Blocked', completed: 'Completed', cancelled: 'Stopped',
-};
 const TERMINAL = ['completed', 'cancelled'];
 
 // Deterministic one-line description for the index: the brief when it says
@@ -79,7 +73,7 @@ export function WorkList() {
   const [mode, setMode] = React.useState<WorkMode>('guided');
   const [workflow, setWorkflow] = React.useState('');
   const exploreWfs = useWorkflowCatalog('explore');
-  const { data, isLoading } = useQuery({ queryKey: ['work'], queryFn: () => api('/work') as Promise<{ work: WorkRow[] }> });
+  const { data, isLoading } = useWorkIndex();
 
   const start = async () => {
     if (!text.trim() || busy) return;
@@ -179,12 +173,12 @@ function BriefCard({ brief }: { brief: WorkBrief }) {
   </details>;
 }
 
-function PlanCard({ plan, onAccept, onChange, busy, canAccept }: {
-  plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean;
+function PlanCard({ plan, onAccept, onChange, busy, canAccept, statusLabel }: {
+  plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean; statusLabel?: string;
 }) {
-  return <section className="wplan" aria-label="Proposed plan">
+  return <section className="wplan" aria-label="Plan">
     <div className="wplan-head"><span className="wplan-kicker">Plan · rev {plan.revision}</span>
-      <span className={`wplan-status ${plan.status}`}>{plan.status}</span></div>
+      {statusLabel ? <span className={`wplan-status ${statusLabel}`}>{statusLabel}</span> : null}</div>
     {plan.goal && <h2 className="wplan-goal">{plan.goal}</h2>}
     <ol className="wplan-steps">{plan.steps.map((s, i) => <li key={s.id || i} className="wstep">
       <span className="wstep-dot" aria-hidden="true" />
@@ -247,7 +241,12 @@ function ResultBlock({ result, title, prose, older }: { result: any; title: stri
   const summary = normalizeContent(r.summary || r.outcome || '');
   const dedupe = summary.trim().toLowerCase() === String(title || '').trim().toLowerCase();
   const changes: any[] = Array.isArray(r.changes) ? r.changes : [];
-  const evidence: any[] = [...(r.verified || []), ...((r.links || []).map((l: any) => l && (l.label || l.url)) || [])].filter(Boolean);
+  // Keep structured links intact: reducing {label,url} to its label turned the
+  // artifact a result changed into dead text (the bridge only supplies the URL).
+  const evidence: any[] = [
+    ...(Array.isArray(r.verified) ? r.verified : []),
+    ...(Array.isArray(r.links) ? r.links : []),
+  ].filter(Boolean);
   const remaining: any[] = Array.isArray(r.remaining) ? r.remaining : (r.remaining ? [r.remaining] : []);
   return <section className="wresult">
     <div className="wresult-head">
@@ -255,6 +254,9 @@ function ResultBlock({ result, title, prose, older }: { result: any; title: stri
       {r.at && <span className="wresult-time">{fmtDateTime(r.at)}</span>}
     </div>
     {summary && !dedupe && <Markdown body={summary} className="wresult-outcome" />}
+    {r.artifactId && <p className="wresult-art">
+      <Link to={`/artifacts/${r.artifactId}`}>Open the artifact this changed →</Link>
+    </p>}
     {prose && prose.trim() && prose.trim() !== summary.trim() && <details className="wresult-prose">
       <summary>Agent note</summary><Markdown body={prose} />
     </details>}
@@ -477,10 +479,33 @@ export default function WorkThread() {
   const otherMode: WorkMode = explore ? 'guided' : 'explore';
   const openInteractions = s.interactions.filter((i) => i.state === 'open' && !TERMINAL.includes(w.state));
   const lastPlanMessage = s.messages.filter((m) => m.kind === 'plan').at(-1)?.id;
-  const results = Array.isArray(s.work.results) ? s.work.results : [];
-  const resultsByAction = new Map(results.filter((r: any) => r && r.actionId).map((r: any) => [r.actionId, r]));
-  const latestResultAction = results.length ? results[results.length - 1].actionId : null;
+  // Stored results are the record of what the agent actually did. A result is
+  // attached to every turn that shares its actionId — not only to turns whose
+  // kind happened to be 'result'. A plan turn that also reported a result (the
+  // shape in the audit) stored the result and rendered nothing.
+  const results = (Array.isArray(s.work.results) ? s.work.results : []).filter(Boolean);
+  const allResults = results.length ? results : (s.work.result ? [s.work.result] : []);
+  const resultsByAction = new Map(allResults.filter((r: any) => r && r.actionId).map((r: any) => [r.actionId, r]));
+  const latestResult = allResults.length ? allResults[allResults.length - 1] : null;
+  const isLatestResult = (r: any) => Boolean(r) && r === latestResult;
   const canAccept = !explore && w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
+  // A plan may only claim "proposed" while approval is actually possible. A plan
+  // that was executed is persisted as applied; older rows that still say
+  // proposed are rendered without an approval claim instead of advertising a
+  // button that cannot exist.
+  const currentPlanStatus = String(s.currentPlan?.status || '');
+  const planStatusLabel = currentPlanStatus === 'accepted' || currentPlanStatus === 'applied'
+    ? currentPlanStatus
+    : (canAccept ? 'proposed' : '');
+  const lastActionFailure = !running && !queued && !retrying && s.lastAction && (
+    s.lastAction.status === 'failed'
+    || (s.lastAction.status === 'stale' && (s.lastAction.attempts ?? 0) >= (s.lastAction.maxAttempts ?? 3))
+  );
+  // The settled failure path already writes a system message explaining the
+  // outcome. Only add the notice when no such message exists (older rows).
+  const failureExplained = s.messages.some((m) => m.kind === 'action_failed');
+  const orphanResults = allResults.filter((r: any) => !r.actionId || !s.messages.some((m) => m.actionId === r.actionId));
+  const renderedResultActions = new Set<string>();
 
   return <div className="work-page">
     <header className="work-top"><div className="work-top-in">
@@ -508,7 +533,9 @@ export default function WorkThread() {
         title="Mark this work as closed — stops any queued actions">Close</button>}
       {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
       <NavMenu />
-    </div></header>
+    </div>
+    <div className="work-top-nav"><MastheadNav /></div>
+    </header>
 
     <div className="work-scroll" ref={scroller} onScroll={onScroll}>
       <main className="work-main">
@@ -522,24 +549,36 @@ export default function WorkThread() {
           {m.role === 'user' ? <div className={`wmsg user${(() => { const t = normalizeContent(m.text); return t.length > 600 || /^#{1,6}\s/m.test(t) ? ' doc' : ''; })()}`}><Markdown className="wmsg-body" body={m.text} /></div>
             : m.role === 'system' ? <div className="wmsg system">{m.text}</div>
               : (() => {
-                  const r = m.kind === 'result' ? resultsByAction.get(m.actionId) : null;
+                  const attached = m.actionId ? resultsByAction.get(m.actionId) : null;
+                  const r = attached && !renderedResultActions.has(String(m.actionId)) ? attached : null;
+                  if (r) renderedResultActions.add(String(m.actionId));
                   if (!r) return <article className={`wmsg agent ${m.kind || ''}`}><Markdown body={m.text} /></article>;
-                  const older = r.actionId !== latestResultAction;
+                  const older = !isLatestResult(r);
                   const block = <ResultBlock result={r} title={w.title} prose={m.text} older={older} />;
                   return older
                     ? <details className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
                     : block;
                 })()}
-          {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} />}
+          {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} statusLabel={planStatusLabel} />}
         </React.Fragment>)}
-        {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} />}
+        {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} statusLabel={planStatusLabel} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <div className="work-working"><span className="work-spinner" />{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</div>}
         {queued && <div className="work-pending">Queued — waiting for the agent to pick this up.</div>}
         {retrying && <div className="work-pending">The agent was interrupted. Orbit will retry automatically.</div>}
+        {lastActionFailure && !failureExplained && <div className="work-failed" role="status">
+          The last step failed{s.lastAction?.error ? ` — ${s.lastAction.error}` : ''}. Nothing is running; reply below to start a new step.
+        </div>}
         {!running && !queued && w.state === 'blocked' && <div className="work-pending">Nothing is running. Reply below to start the next step.</div>}
         {w.pendingMode && <div className="work-pending">Switching to {w.pendingMode === 'explore' ? 'Explore' : 'Guided'} after the current step.</div>}
-        {!results.some((r: any) => r.actionId && s.messages.some((m) => m.actionId === r.actionId)) && w.result && <ResultBlock result={w.result} title={w.title} />}
+        {orphanResults.map((r: any, i: number) => {
+          const older = !isLatestResult(r);
+          const key = r.actionId || r.at || `orphan-result-${i}`;
+          const block = <ResultBlock result={r} title={w.title} older={older} />;
+          return older
+            ? <details key={key} className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
+            : <React.Fragment key={key}>{block}</React.Fragment>;
+        })}
         <div className="work-end" />
       </main>
     </div>
@@ -563,12 +602,7 @@ export default function WorkThread() {
       </div>
     </div>
 
-    <nav className="dock work-dock" aria-label="Orbit"><div className="dock-in">
-      <NavLink to="/" end><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-4.5v-6h-5v6H5a1 1 0 0 1-1-1z"/></svg><span>Feed</span></NavLink>
-      <NavLink to="/inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 6.5h16v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><path d="M4 13h4l1.5 2h5L16 13h4"/></svg><span>Inbox</span></NavLink>
-      <NavLink to="/artifacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg><span>Artifacts</span></NavLink>
-      <NavLink to="/work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M5 7h14M5 12h9M5 17h11"/><circle cx="3" cy="7" r=".8"/><circle cx="3" cy="12" r=".8"/><circle cx="3" cy="17" r=".8"/></svg><span>Work</span></NavLink>
-    </div></nav>
+    <Dock className="work-dock" />
   </div>;
 }
 

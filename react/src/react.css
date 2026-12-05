@@ -782,3 +782,50 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 .convo .prose th, .convo .prose td { padding: 5px 6px; }
 .convo .prose hr { margin: .8em 0; }
 .convo-input textarea { padding: 9px 13px; border-radius: 18px; min-height: 38px; }
+
+/* ------------------------------------------- primary nav + return state --- */
+/* Accessible-only text: keeps icon/count affordances named without adding
+   visual noise to the editorial layout. */
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Count of sessions waiting on a person, next to the existing Work destination.
+   It is derived from the server's `attention` flag and clears on the same
+   transitions that clear the Work list dot — never on a page visit. */
+.nav-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4px; margin-left: 5px;
+  border-radius: 999px; background: var(--lav, #EDE7F9); color: var(--violet, #6D35C5);
+  font-family: var(--mono, monospace); font-size: .56rem; font-weight: 600;
+  line-height: 1; letter-spacing: 0; vertical-align: middle;
+}
+
+/* The masthead already right-aligns the hamburger; the nav takes the free
+   space so the two sit together on the right. */
+.masthead-in .masthead-nav a { text-decoration: none; white-space: nowrap; }
+@media (min-width: 760px) {
+  .masthead-in .navmenu { margin-left: 0; }
+}
+
+/* Work detail: same four destinations as the mobile dock, shown as a compact
+   strip under the session header once the dock is hidden. It is the same
+   component, not a fifth surface, so it cannot drift out of date. */
+.work-top-nav { display: none; }
+@media (min-width: 760px) {
+  .work-top-nav {
+    display: block; max-width: 760px; margin: 0 auto; padding: 0 16px 8px;
+  }
+  .work-top-nav .masthead-nav { display: flex; margin: 0; gap: 18px; font-size: .78rem; }
+}
+
+/* A terminal failure that predates the settled failure message. The settled
+   path writes its own system line, so this only fills the historical gap. */
+.work-failed {
+  max-width: 760px; margin: 0 0 14px; padding: 9px 11px;
+  border: 1px solid #EBC6C6; border-radius: 9px;
+  background: #FBEEEE; color: #8A2C2C; font-size: .82rem; line-height: 1.45;
+}
+
+.wplan-status.applied { color: #2f8f74; }

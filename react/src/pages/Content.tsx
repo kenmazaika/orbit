@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { feedRows, sortFeed, provenanceBadge, isExternal } from '../feed-provenance';
 import { startWorkFromSource } from './Work';
+import WorkStatus from '../components/WorkStatus';
 import { Markdown, fmtDate, useSaved } from '../lib';
 import '../feed.css';
 
@@ -42,6 +43,7 @@ export default function Feed() {
         <p>Reports and updates your agent has dispatched to this workspace.</p>
         <span className="fd-accent" aria-hidden="true" />
       </header>
+      <WorkStatus />
       <div className="fd-list">
         {loading ? <p className="empty">Loading…</p> : null}
         {!loading && items.length === 0 ? (

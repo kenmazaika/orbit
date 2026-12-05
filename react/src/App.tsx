@@ -9,6 +9,7 @@ import WorkThread, { WorkList } from './pages/Work';
 import Settings from './pages/Settings';
 import Welcome from './pages/Welcome';
 import Dock from './components/Dock';
+import { MastheadNav } from './components/PrimaryNav';
 import NavMenu from './components/NavMenu';
 
 function Layout({ children }: { children: React.ReactNode }) {
@@ -25,6 +26,7 @@ function Layout({ children }: { children: React.ReactNode }) {
           </svg>
           <span className="brand-word">Orbit</span>
         </Link>
+        <MastheadNav />
         <NavMenu />
         <span className="private-pill">Private</span>
       </div></header>

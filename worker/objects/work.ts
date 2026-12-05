@@ -1180,6 +1180,21 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     const prior = Array.isArray(session.data.results) ? session.data.results : [];
     patch.results = [...prior, resultRow].slice(-50);
     patch.result = resultRow; // backward-compatible latest
+    // A plan that produced a result has been executed, whether or not anyone
+    // pressed "Sounds good" — but only when this turn is not still asking for
+    // approval. A plan that ends the turn in awaiting_direction is genuinely
+    // proposed and keeps its accept control. Accepted plans keep accepted.
+    if (planId && patch.state !== 'awaiting_direction') {
+      const planRow = (await planRows(db, principal, row.id))
+        .find((p) => (p.external_id || p.id) === planId);
+      if (planRow) {
+        const planData = parse(planRow.data_json, {});
+        if (planData.status === 'proposed') {
+          await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+            JSON.stringify({ ...planData, status: 'applied', applied_at: nowIso() }), nowIso(), planRow.id);
+        }
+      }
+    }
   }
   await touch(db, session, patch);
 

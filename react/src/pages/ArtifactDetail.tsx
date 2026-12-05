@@ -5,6 +5,7 @@ import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
 import { Markdown, fmtDateTime, fmtDate, esc } from '../lib';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import NavMenu from '../components/NavMenu';
+import { WorkBadge } from '../components/PrimaryNav';
 
 const TERMINAL = ['completed', 'failed', 'stale', 'cancelled'];
 // Labels for revisions created before the workspace catalog existed. Rendering is
@@ -604,7 +605,7 @@ export default function ArtifactDetail() {
       <NavLink to="/" end><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 10.5 12 4l8 6.5V20H14v-6h-4v6H4z"/></svg>Feed</NavLink>
       <NavLink to="/inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 6.5h16v11H4z"/><path d="M4 13h4l1.5 2h5L16 13h4"/></svg>Inbox</NavLink>
       <NavLink to="/artifacts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>Artifacts</NavLink>
-      <NavLink to="/work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M5 7h14M5 12h9M5 17h11"/><circle cx="3" cy="7" r=".8"/><circle cx="3" cy="12" r=".8"/><circle cx="3" cy="17" r=".8"/></svg>Work</NavLink>
+      <NavLink to="/work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M5 7h14M5 12h9M5 17h11"/><circle cx="3" cy="7" r=".8"/><circle cx="3" cy="12" r=".8"/><circle cx="3" cy="17" r=".8"/></svg>Work<WorkBadge /></NavLink>
     </nav>
   </div>;
 }

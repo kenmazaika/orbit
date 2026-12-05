@@ -26,6 +26,7 @@ import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText } from './type
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
 import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
+import { saveReadiness, onboardingPayload, setWorkspaceSettings, touchRunnerActivity } from './readiness.ts';
 
 const API = '/api/v1';
 
@@ -53,17 +54,17 @@ async function agentPrincipal(request: Request, env: any): Promise<Principal | n
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   if (!token) return null;
   if (env.ORBIT_ARTIFACT_BRIDGE_TOKEN && same(token, env.ORBIT_ARTIFACT_BRIDGE_TOKEN)) {
-    return { kind: 'agent', id: 'openclaw', workspaceId: 'ws_ken', scopes: ['agent', 'artifacts'] };
+    return { kind: 'agent', id: 'openclaw', workspaceId: 'ws_ken', scopes: ['agent', 'artifacts'], name: 'Orbit bridge' } as Principal & { name: string };
   }
   if (env.ORBIT_INBOX_TOKEN && same(token, env.ORBIT_INBOX_TOKEN)) {
-    return { kind: 'agent', id: 'inbox-sync', workspaceId: 'ws_ken', scopes: ['agent', 'inbox'] };
+    return { kind: 'agent', id: 'inbox-sync', workspaceId: 'ws_ken', scopes: ['agent', 'inbox'], name: 'Inbox sync' } as Principal & { name: string };
   }
   if (env.ORBIT_OBJECTS_DB) {
     const hash = await hashToken(token);
     const row = await env.ORBIT_OBJECTS_DB.prepare(
-      'SELECT id, workspace_id, scopes FROM obj_api_tokens WHERE token_hash = ? AND revoked_at IS NULL',
+      'SELECT id, workspace_id, scopes, name FROM obj_api_tokens WHERE token_hash = ? AND revoked_at IS NULL',
     ).bind(hash).first();
-    if (row) return { kind: 'agent', id: row.id, workspaceId: row.workspace_id, scopes: String(row.scopes).split(',') };
+    if (row) return { kind: 'agent', id: row.id, workspaceId: row.workspace_id, scopes: String(row.scopes).split(','), name: row.name } as Principal & { name: string };
   }
   return null;
 }
@@ -91,6 +92,14 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const principal = agent || ctx.principal || userPrincipal('ws_ken');
   const db = env.ORBIT_OBJECTS_DB;
   const route = url.pathname.slice(API.length).replace(/\/+$/, '') || '/';
+
+  // An agent that just authenticated is live evidence. Record it for the welcome
+  // surface on editions where the credential has no obj_api_tokens row to stamp
+  // (a self-hosted bridge uses ORBIT_ARTIFACT_BRIDGE_TOKEN). The hosted worker keeps
+  // liveness in obj_api_tokens.last_used_at and does not migrate this table, so skip
+  // there rather than attempting a write against a table it does not have.
+  const hostedEdition = env.ORBIT_ENV === 'cloud' || env.ORBIT_ENV === 'staging';
+  if (agent && db && !hostedEdition) await touchRunnerActivity(db, agent, (agent as any).name);
 
   // CSRF: cookie-authenticated writes must come from the same origin.
   if (!agent && request.method !== 'GET') {
@@ -154,6 +163,31 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
 
   if (!db) return err('db_not_configured', 503);
   await ensureWorkspace(db);
+
+  // ---- connection readiness (shared by both editions) --------------------
+  // The bridge reports what its startup self-check actually proved. Only an agent
+  // credential may report, and only for itself: the principal id is the storage
+  // key, so one connection's report can never be written over another's. The hosted
+  // overlay keeps its runner-kind check and calls the same saveReadiness.
+  if (route === '/connections/readiness' && request.method === 'POST') {
+    if (!agent) return err('runner_required', 403);
+    let body: any; try { body = await request.json(); } catch { body = {}; }
+    const saved = await saveReadiness(db, principal.workspaceId, principal.id, body);
+    if ('error' in saved) return err(saved.error, 400);
+    return json({ ok: true, at: saved.at, state: saved.state });
+  }
+
+  // The single answer the welcome surface needs. Read-only and human-scoped:
+  // readiness is evidence about the person's own connection, not a shared object.
+  if (route === '/onboarding' && request.method === 'GET') {
+    if (principal.kind !== 'user') return err('human_only', 403);
+    return json(await onboardingPayload(db, principal.workspaceId));
+  }
+  if (route === '/onboarding/skip' && request.method === 'POST') {
+    if (principal.kind !== 'user') return err('human_only', 403);
+    await setWorkspaceSettings(db, principal.workspaceId, { onboarding: 'skipped' });
+    return json({ ok: true, state: 'skipped' });
+  }
 
   // ---- approvals (human-only) -------------------------------------------
   // An agent may prepare external communication but can never approve its own.

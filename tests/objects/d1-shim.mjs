@@ -6,6 +6,7 @@ const MIGRATIONS = [
   '0001_objects_core.sql', '0002_artifacts.sql', '0003_inbox.sql', '0004_dispatches.sql',
   '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
   '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
+  '0021_runner_activity.sql',
 ];
 
 export function makeDb() {

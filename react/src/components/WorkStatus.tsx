@@ -2,8 +2,8 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { plainSummary } from '../lib';
 import {
-  BUCKET_LABEL, BUCKET_ORDER, WORK_STATE_LABEL,
-  bucketOf, resultArtifactId, returnDetail, useWorkIndex,
+  BUCKET_LABEL, BUCKET_ORDER,
+  bucketOf, resultArtifactId, returnDetail, useWorkIndex, workStateLabel,
   type WorkBucket, type WorkIndexRow,
 } from '../work-index';
 
@@ -33,7 +33,9 @@ function rowDetail(w: WorkIndexRow, bucket: WorkBucket): string {
 }
 
 function chipLabel(w: WorkIndexRow, bucket: WorkBucket): string {
-  if (bucket === 'needs') return WORK_STATE_LABEL[w.state] || BUCKET_LABEL.needs;
+  // A waiting-on-a-person row says what is actually being waited on; a delivered
+  // result says "Ready to review" rather than borrowing "Needs your input".
+  if (bucket === 'needs' || bucket === 'review') return workStateLabel(w);
   return BUCKET_LABEL[bucket];
 }
 
@@ -49,11 +51,12 @@ export default function WorkStatus() {
 
   const shown = rows.slice(0, 4);
   const more = rows.length - shown.length;
-  const counts: Record<WorkBucket, number> = { stalled: 0, needs: 0, running: 0, finished: 0 };
+  const counts: Record<WorkBucket, number> = { stalled: 0, needs: 0, review: 0, running: 0, finished: 0 };
   for (const r of rows) counts[r.bucket] += 1;
   const needYou = counts.stalled + counts.needs;
   const summary = [
     needYou ? `${needYou} need you` : '',
+    counts.review ? `${counts.review} ready for review` : '',
     counts.running ? `${counts.running} running` : '',
     counts.finished ? `${counts.finished} finished` : '',
   ].filter(Boolean).join(' · ');

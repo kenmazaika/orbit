@@ -206,6 +206,7 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .work-state { font-family: var(--mono); font-size: .58rem; letter-spacing: .1em; text-transform: uppercase; color: #2f8f74;
   border: 1px solid #b9e3d4; background: #f2fbf7; border-radius: 999px; padding: 4px 8px; }
 .work-state.awaiting_direction, .work-state.awaiting_feedback, .work-state.awaiting_authorization, .work-state.awaiting_manual { color: var(--violet); border-color: #d8ccef; background: #f7f3fe; }
+.work-state.review { color: #1f6f57; border-color: #a9dcc9; background: #eefaf4; }
 .work-state.blocked, .work-state.cancelled { color: var(--red); border-color: #efcaca; background: #fdf2f2; }
 .work-stop { all: unset; cursor: pointer; font-family: var(--mono); font-size: .58rem; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); padding: 4px 6px; }
 .work-live { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: .58rem; color: var(--muted); }

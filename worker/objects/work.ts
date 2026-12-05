@@ -103,11 +103,12 @@ function hydrate(row: any) {
   };
 }
 
-function sessionView(row: any) {
+function sessionView(row: any, awaitingReview = false) {
   const s = hydrate(row);
   if (!s) return null;
   const d = s.data;
   return {
+    awaitingReview,
     id: s.externalId,
     objectId: s.id,
     title: s.title,
@@ -199,6 +200,55 @@ async function interactionRows(db: Db, principal: Principal, sessionId: string) 
       ORDER BY i.created_at ASC`,
     principal.workspaceId, WORK_KINDS.interaction, sessionId);
 }
+
+/** Sessions in this workspace with an open interaction, in one read. The index
+ *  needs it to tell a delivered result from a genuine decision without a query
+ *  per row. */
+async function sessionsWithOpenInteraction(db: Db, principal: Principal) {
+  const rows = await all(db,
+    `SELECT DISTINCT r.to_object_id AS session_id
+       FROM obj_objects i
+       JOIN obj_relationships r ON r.from_object_id = i.id AND r.relation = 'belongs_to'
+      WHERE i.workspace_id = ? AND i.kind = ? AND i.deleted_at IS NULL
+        AND json_extract(i.data_json, '$.state') = 'open'`,
+    principal.workspaceId, WORK_KINDS.interaction);
+  return new Set(rows.map((r: any) => String(r.session_id)));
+}
+
+/** Delivered work vs. a required decision.
+ *
+ *  'awaiting_feedback' is the ordinary ending of a turn, and it covers two
+ *  different situations: the agent handed over a result the person has not read
+ *  yet, or it asked something only they can answer. The state alone cannot tell
+ *  them apart — and labelling both "Needs your input" turned finished
+ *  deliverables into obligations. The result and the interactions are already
+ *  stored, so the distinction is derived on read rather than persisted:
+ *
+ *    - the session is awaiting feedback,
+ *    - the latest turn stored a result (it is newer than every message, so no
+ *      later turn has said anything else), and
+ *    - no interaction is open (an open card is a real ask).
+ *
+ *  A genuine question always has an open interaction or a later message, so it
+ *  keeps "Needs your input". Nothing is written: replying, resolving the card or
+ *  delivering a newer turn flips this with no migration. */
+function reviewReady(data: any, msgs: any[], hasOpenInteraction: boolean) {
+  if (String(data?.state) !== 'awaiting_feedback') return false;
+  if (hasOpenInteraction) return false;
+  const result = data?.result;
+  if (!result || typeof result !== 'object') return false;
+  const at = Date.parse(String(result.at || ''));
+  if (!Number.isFinite(at)) return false;
+  for (const m of msgs || []) {
+    const t = Date.parse(String(m?.createdAt || m?.created_at || ''));
+    if (!Number.isFinite(t)) continue;
+    // The person has spoken since this result, or a later turn said something
+    // else: the delivered result is no longer the last word.
+    if (m.role === 'user' ? t >= at : t > at) return false;
+  }
+  return true;
+}
+
 
 function modeOf(session: any) {
   return session?.data?.mode === 'explore' ? 'explore' : 'guided';
@@ -643,6 +693,9 @@ export async function listWork(db: Db, principal: Principal) {
   const rows = await all(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
       ORDER BY updated_at DESC LIMIT 100`, principal.workspaceId, WORK_KINDS.session);
+  // One read for the whole index: a session with an open interaction is waiting
+  // on a decision, whatever its stored result says.
+  const openInteractions = await sessionsWithOpenInteraction(db, principal);
   const out = [];
   for (const original of rows) {
     let row = original;
@@ -653,8 +706,11 @@ export async function listWork(db: Db, principal: Principal) {
       if (settled) row = { ...row, data_json: JSON.stringify(settled), updated_at: settled.last_activity };
     }
     const view: any = sessionView(row);
-    const msgs = await messageRows(db, principal, row.id);
-    const last = msgs.length ? messageView(msgs[msgs.length - 1]) : null;
+    const msgs = (await messageRows(db, principal, row.id)).map(messageView);
+    // Derived on read, never stored: the same session is delivered work here and
+    // a required decision there, depending on what actually happened last.
+    view.awaitingReview = reviewReady(view, msgs, openInteractions.has(String(row.id)));
+    const last = msgs.length ? msgs[msgs.length - 1] : null;
     out.push({ ...view, lastLine: last ? String(last.text).replace(/\s+/g, ' ').slice(0, 180) : '' });
   }
   return { work: out };
@@ -671,6 +727,9 @@ export async function getWork(db: Db, principal: Principal, id: string) {
   const messages = (await messageRows(db, principal, row.id)).map(messageView);
   const plans = (await planRows(db, principal, row.id)).map(planView);
   const interactions = (await interactionRows(db, principal, row.id)).map(interactionView);
+  // The detail and the index must agree about delivered work vs. a required
+  // decision, so both derive it from the same stored result and open cards.
+  const awaitingReview = reviewReady(session.data, messages, interactions.some((i) => i.state === 'open'));
   const actions = await actionsFor(db, principal, row.id);
   const active = actions.find((a) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
   const last = actions.find((a) => TERMINAL_ACTION.includes(String(a.status))) || null;
@@ -696,7 +755,7 @@ export async function getWork(db: Db, principal: Principal, id: string) {
     ? await buildContextPack(db, principal, String(handoffData.artifact_id))
     : null;
   return {
-    work: sessionView(row),
+    work: sessionView(row, awaitingReview),
     owner: { name: await ownerName(db, principal) },
     messages,
     plans,

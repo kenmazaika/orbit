@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readManual, readDecision } from '../lib';
-import { useWorkIndex, type WorkIndexRow, WORK_STATE_LABEL as STATE_LABEL } from '../work-index';
+import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import NavMenu from '../components/NavMenu';
 import Dock from '../components/Dock';
 import { MastheadNav } from '../components/PrimaryNav';
@@ -126,8 +126,8 @@ export function WorkList() {
     <div className="feed work-feed">
       {isLoading ? <p className="empty">Loading…</p> : visible.length === 0 ? <p className="empty">{closed.length ? 'No open sessions. Use “Show completed” to see closed ones.' : 'No sessions yet. Start one above, or press “Work on this” on a note.'}</p> :
         visible.map((w) => <Link className="feed-item work-item" key={w.id} to={`/work/${w.id}`}>
-          <div className="feed-meta"><span>{fmtDate(w.lastActivity || w.updatedAt)} <span className="sep">·</span> {STATE_LABEL[w.state] || w.state}</span>
-            {w.attention && <span className="work-dot" aria-label="Needs attention" />}</div>
+          <div className="feed-meta"><span>{fmtDate(w.lastActivity || w.updatedAt)} <span className="sep">·</span> {workStateLabel(w)}</span>
+            {w.attention && <span className="work-dot" aria-label={w.awaitingReview ? 'Ready for review' : 'Needs attention'} />}</div>
           <h2 className="feed-title">{w.title}</h2>
           {summaryOf(w) && <p className="feed-excerpt">{summaryOf(w)}</p>}
         </Link>)}
@@ -528,7 +528,7 @@ export default function WorkThread() {
         {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
       </select>}
       {running && <span className="work-live"><i />{elapsed}s</span>}
-      <span className={`work-state ${w.state}`}>{STATE_LABEL[w.state] || w.state}</span>
+      <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
       {!TERMINAL.includes(w.state) && <button className="work-close" type="button" onClick={closeWork} disabled={busy}
         title="Mark this work as closed — stops any queued actions">Close</button>}
       {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}

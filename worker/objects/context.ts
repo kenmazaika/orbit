@@ -1,19 +1,21 @@
-// Context continuity between Explore and the artifact/revision engine.
+// Context continuity between a Work session and the artifact/revision engine.
 //
-// The problem: an Explore session produces a valuable deliberative record, but the
-// artifact and every later revision only see the current markdown plus the latest
-// feedback. This module turns the exploration into a durable, addressable handoff
+// The problem: a Work session produces a valuable deliberative record — and the
+// original request that stated the deliverable's constraints — but the artifact
+// and every later revision only see the current markdown plus the latest
+// feedback. This module turns that record into a durable, addressable handoff
 // and assembles a budgeted context pack for the executing workflow.
 //
 // Design:
-// - One `orbit.context_handoff` object per (artifact, explore session), holding
+// - One `orbit.context_handoff` object per (artifact, Work session), holding
 //   stable references to the messages (ids + hash), the final brief, and a
 //   distilled view of the decisions. Conversation text is not duplicated.
 // - Relationships: handoff -> derived_from -> session, handoff -> context_for -> artifact.
 // - Event: context.handoff (audit).
-// - `buildContextPack` returns explore context, revision history, feedback and
-//   dispositions, trimmed to a character budget. It is injected into the bridge
-//   action payload so the actual model prompt receives it.
+// - `buildContextPack` returns session context (including the original request),
+//   revision history, feedback and dispositions, trimmed to a character budget.
+//   It is injected into the bridge action payload so the actual model prompt
+//   receives it.
 
 import { all, first, run, type Db } from './repo.ts';
 import { uuid, nowIso, sha256, clampText } from './types.ts';
@@ -103,6 +105,7 @@ export async function createContextHandoff(
 
   const distilled = {
     original_intent: sdata.goal || sdata.genesis?.summary || '',
+    session_mode: sdata.mode || 'guided',
     agreed_direction: briefContent,
     latest_user_direction: lastUser ? textOf(lastUser) : '',
     established_decisions: decisions.established,
@@ -200,6 +203,7 @@ export async function buildContextPack(
     explore.push({
       sessionId: data.explore_session_id,
       sessionExternalId: data.explore_session_external_id || null,
+      mode: data.distilled?.session_mode || 'explore',
       handoffAt: data.handoff_at,
       messageCount: transcript.length,
       transcriptChars: chars,
@@ -292,6 +296,12 @@ export async function ensureHandoffForWork(
   const hasExplore = data.mode === 'explore'
     || data.pending_mode === 'explore'
     || messages.some((m) => parse(m.data_json, {}).kind === 'explore');
-  if (!hasExplore) return null;
+  // The original request is context too, not only the exploration record. A
+  // Guided session that asked for a deliverable carries the deliverable's
+  // constraints in its opening user turn; without this link those constraints
+  // vanish the moment the artifact is revised with feedback that does not
+  // restate them. A bare session (no request) still links nothing.
+  const hasUserRequest = messages.some((m) => parse(m.data_json, {}).role === 'user');
+  if (!hasExplore && !hasUserRequest) return null;
   return createContextHandoff(db, principal, { artifactId, sessionId: session.id });
 }

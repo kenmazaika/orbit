@@ -3,6 +3,20 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 
+type Check = { ok: boolean; label: string; detail: string };
+
+function ago(iso?: string | null) {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return '';
+  const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
 export default function Welcome() {
   const nav = useNavigate();
   const [agent, setAgent] = React.useState<'OpenClaw' | 'Hermes'>('OpenClaw');
@@ -19,6 +33,8 @@ export default function Welcome() {
     retry: 1,
   });
   const connected = !!ob.data?.connected;
+  const r = ob.data?.readiness;
+  const state: string = r?.state || (connected ? 'unverified' : 'none');
 
   const generate = async () => {
     setBusy(true); setErr(''); setCopied(false);
@@ -36,15 +52,79 @@ export default function Welcome() {
     nav('/');
   };
 
+  // Each row exists only because its check actually ran. A failed check is shown
+  // as a failure, never as a claim that succeeded.
+  const checks: Check[] = [];
+  if (r?.ran?.connected) checks.push({
+    ok: !!r.claims.connected,
+    label: 'Bridge connected',
+    detail: r.claims.connected
+      ? `${r.runner?.name || 'Your agent'} is signed in to this workspace.`
+      : 'The bridge could not reach Orbit’s work queue.',
+  });
+  if (r?.ran?.communication) checks.push({
+    ok: !!r.claims.communication,
+    label: 'Two-way communication',
+    detail: r.claims.communication
+      ? 'Your agent answered a test message from Orbit.'
+      : 'Your agent did not answer the test message.',
+  });
+  if (r?.ran?.capabilities) checks.push({
+    ok: !!r.claims.capabilities,
+    label: 'Orbit tools',
+    detail: r.claims.capabilities
+      ? `${r.workflows} workflow${r.workflows === 1 ? '' : 's'} available to your agent.`
+      : 'No workflows are published yet.',
+  });
+
+  const queueUnreachable = state === 'attention' && !r?.claims?.connected;
+  const headline = queueUnreachable
+    ? 'Your agent is signed in, but the connection is incomplete.'
+    : state === 'attention'
+      ? 'Your agent reached Orbit, but it isn’t answering yet.'
+      : state === 'offline'
+        ? 'Your agent has stopped checking in.'
+        : 'Your agent is connected.';
+
+  const restart = r?.install === 'service'
+    ? 'sudo systemctl restart orbit-bridge'
+    : 'the same command you used to start it';
+
   return <div className="wel-wrap">
     <div className="wel-card">
       <p className="wel-kicker">Orbit Cloud</p>
-      <h1>{connected ? 'Your agent is connected.' : 'Welcome to Orbit.'}</h1>
+      <h1>{connected ? headline : 'Welcome to Orbit.'}</h1>
       {connected ? <>
-        <p className="wel-sub">Orbit is a shared workspace where you and your AI agent plan, write, and finish work together.</p>
-        <ul className="wel-list">
-          {(ob.data?.runners || []).map((r: any) => <li key={r.id}><b>{r.name}</b><span>{r.lastUsedAt ? `last active ${new Date(r.lastUsedAt).toLocaleString()}` : 'connected'}</span></li>)}
-        </ul>
+
+        {state === 'attention' ? <>
+          <p className="wel-sub">{queueUnreachable
+            ? 'The bridge is signed in, but it could not read Orbit’s work queue, so work would not reach your agent.'
+            : 'The bridge on your machine is signed in and talking to Orbit. The agent behind it did not answer a test message, so work would sit here unanswered.'}</p>
+          {checks.length > 0 && <ul className="wel-checks" aria-label="Connection checks">
+            {checks.map((c) => <li key={c.label} className={c.ok ? 'ok' : 'bad'}>
+              <span className="wel-check-mark" aria-hidden="true">{c.ok ? '✓' : '!'}</span>
+              <span><b>{c.label}</b><span>{c.detail}</span></span>
+            </li>)}
+          </ul>}
+          <p className="wel-note">On the machine running the bridge, <code>cat ~/.cache/orbit-bridge/selfcheck.json</code> names the cause. Fix that, then restart with <code>{restart}</code>. This page updates when the check passes.</p>
+        </> : state === 'offline' ? <>
+          <p className="wel-sub">Orbit has not heard from your agent since {ago(r?.lastUsedAt) || 'earlier'}. Nothing is lost — this page updates when it checks in again.</p>
+          <p className="wel-note">Start the bridge again on the machine where your agent runs.</p>
+        </> : <>
+          <p className="wel-sub">Orbit is a shared workspace where you and your AI agent plan, write, and finish work together.</p>
+          {checks.length > 0 && <ul className="wel-checks" aria-label="Connection checks">
+            {checks.map((c) => <li key={c.label} className={c.ok ? 'ok' : 'bad'}>
+              <span className="wel-check-mark" aria-hidden="true">{c.ok ? '✓' : '!'}</span>
+              <span><b>{c.label}</b><span>{c.detail}</span></span>
+            </li>)}
+          </ul>}
+          {r?.checkedAt && <p className="wel-note">Checked {ago(r.checkedAt)}.</p>}
+          {state === 'unverified' && <p className="wel-note">This bridge has not reported a round-trip check, so Orbit can see it checking in but cannot confirm your agent answers.</p>}
+          {state === 'partial' && <p className="wel-note">No Orbit workflows are published yet, so the workflow picker will be empty until they are.</p>}
+          {r?.durable === false && <p className="wel-warn">This bridge is not running as a managed service. It works now, but it may not come back if the machine restarts. Install it as a service to keep the connection.</p>}
+          <p className="wel-note wel-starter">A welcome note in Feed — and an Inbox item, when setup found something worth a decision — is optional starter content. It is separate from the connection above.</p>
+        </>}
+
         <button className="wel-btn" type="button" onClick={() => nav('/')}>Enter Orbit</button>
       </> : <>
         <p className="wel-sub">Your personal workspace is ready. Connect your agent once, then start working.</p>

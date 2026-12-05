@@ -606,6 +606,20 @@ body.artifact-body { overflow-x: clip; }
 .wel-list li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); font-size: .9rem; }
 .wel-list span { color: var(--muted); font-size: .78rem; }
 .wel-err { color: var(--red); font-size: .82rem; margin: 10px 0 0; }
+.wel-checks { list-style: none; padding: 0; margin: 2px 0 14px; }
+.wel-checks li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--line); }
+.wel-checks li:last-child { border-bottom: 1px solid var(--line); }
+.wel-check-mark { flex: 0 0 auto; width: 18px; height: 18px; margin-top: 1px; display: grid; place-items: center;
+  border-radius: 50%; font-size: .62rem; font-weight: 700; line-height: 1; }
+.wel-checks .ok .wel-check-mark { background: #e3f3ec; color: var(--mint); }
+.wel-checks .bad .wel-check-mark { background: #f8e8e8; color: var(--red); }
+.wel-checks b { display: block; font-size: .88rem; font-weight: 600; }
+.wel-checks span span { display: block; font-size: .78rem; color: var(--muted); line-height: 1.45; }
+.wel-warn { font-size: .82rem; line-height: 1.5; color: #7a4d14; background: #fdf6e9;
+  border: 1px solid #f0dfc0; border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
+.wel-card code { font-family: var(--mono); font-size: .78em; background: #fff;
+  border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px; }
+.wel-starter { margin-bottom: 16px; }
 .wel-skip { display: block; margin: 22px 0 0; background: none; border: 0; padding: 0; font: inherit; font-size: .82rem; color: var(--dim); text-decoration: underline; cursor: pointer; }
 
 /* ── Artifact detail: two intentional modes (2026-11-24) ───────────────── */

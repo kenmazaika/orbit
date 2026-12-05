@@ -11,6 +11,6 @@ for f in migrations/objects/0001_objects_core.sql migrations/objects/0002_artifa
          migrations/objects/0005_image_roles.sql migrations/objects/0006_action_lifecycle.sql \
          migrations/objects/0007_masthead_publication.sql schema.sql; do
   echo "--- $f -> $DB"
-  npx wrangler d1 execute "$DB" --remote --file="$f"
+  npx wrangler d1 execute "$DB" --remote --config wrangler.staging.json --file="$f"
 done
 echo "staging migrations complete."

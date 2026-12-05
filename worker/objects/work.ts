@@ -3,7 +3,7 @@
 // obj_objects rows, execution is obj_agent_actions, and the bridge is the only consumer.
 
 import { first, all, run, stmt, batch, type Db } from './repo.ts';
-import { nowIso, uuid, json, clampText } from './types.ts';
+import { nowIso, uuid, json, clampText, LEASE_MS, MAX_ATTEMPTS } from './types.ts';
 import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, resolveArtifact } from './service.ts';
 import type { Principal } from './service.ts';
 import { resolveWorkflow } from './workflows.ts';
@@ -24,6 +24,10 @@ export const WORK_STATES = Object.freeze([
 
 const ACTIVE_ACTION = ['pending', 'claimed', 'working', 'needs_input'];
 const TERMINAL_ACTION = ['completed', 'failed', 'stale', 'cancelled'];
+// A session may only claim to be live while some action can still make progress.
+// These are the session states that assert exactly that.
+const LIVE_WORK_STATES = ['preparing', 'working', 'exploring'];
+const IN_FLIGHT_ACTION = ['claimed', 'working', 'needs_input'];
 
 const ok = (data: any, status = 200) => new Response(JSON.stringify(data), {
   status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -335,13 +339,14 @@ function actionView(row: any) {
     mode: input.mode || null, reply: row.reply || '', error: row.error || null,
     createdAt: row.created_at, claimedAt: row.started_at || null, completedAt: row.completed_at || null,
     attempts: Number(row.attempts || 0), maxAttempts: Number(row.max_attempts || 3),
+    nextAttemptAt: row.next_attempt_at || null,
   };
 }
 
 async function actionsFor(db: Db, principal: Principal, sessionId: string) {
   return all(db,
     `SELECT * FROM obj_agent_actions WHERE workspace_id = ? AND object_id = ?
-      ORDER BY created_at DESC`, principal.workspaceId, sessionId);
+      ORDER BY created_at DESC, rowid DESC`, principal.workspaceId, sessionId);
 }
 
 async function createAction(db: Db, principal: Principal, session: any, mode: 'plan' | 'execute' | 'explore', input: any, idem: string) {
@@ -526,12 +531,127 @@ async function sha256Hex(text: string) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ------------------------------------------------------- reconciliation ------
+// A Work session is only honest while an action can still make progress: it is
+// queued, a live lease says an agent is running it, or a retry is scheduled.
+// When none of those hold, the newest action already explains what happened and
+// the session must say so instead of showing "Working" for ever. This is derived
+// entirely from existing state (session data + action rows/leases/tokens); it
+// never invents a result, never records success, and never retries on its own.
+
+/** True while a lease is recent enough that a slow heartbeat is still plausible. */
+function claimIsLive(action: any, at = Date.now()) {
+  const lease = Date.parse(String(action?.lease_expires_at || ''));
+  return Number.isFinite(lease) && lease + LEASE_MS > at;
+}
+
+function actionViable(action: any, at = Date.now()) {
+  const status = String(action?.status || '');
+  if (status === 'pending') return true;
+  if (IN_FLIGHT_ACTION.includes(status)) return claimIsLive(action, at);
+  if (status === 'stale') {
+    // A stale action below the attempt cap has a retry coming. Above the cap it
+    // can never be claimed again, so it is terminal in effect.
+    return Number(action?.attempts || 0) < Number(action?.max_attempts || MAX_ATTEMPTS);
+  }
+  return false;
+}
+
+/** Compare-and-set on the session's state string, so concurrent readers settle once. */
+async function casSessionState(db: Db, id: string, expectedState: string, data: any) {
+  const res = await run(db,
+    `UPDATE obj_objects SET data_json = ?, updated_at = ?
+      WHERE id = ? AND json_extract(data_json, '$.state') = ?`,
+    JSON.stringify(data), nowIso(), id, expectedState);
+  return Number(res?.meta?.changes ?? res?.changes ?? 0) > 0;
+}
+
+// One reconciliation rule for every read surface and every terminal action path.
+// Returns the settled session data when it moved the session, otherwise null.
+export async function settleWorkSession(db: Db, principal: Principal, sessionId: string) {
+  const row = await sessionRow(db, principal, sessionId);
+  if (!row) return null;
+  const session = hydrate(row);
+  const state = String(session.data.state || '');
+  if (!LIVE_WORK_STATES.includes(state)) return null;
+
+  const actions = await actionsFor(db, principal, row.id);
+  if (!actions.length) return null;              // session still being created
+  const at = Date.now();
+  if (actions.some((a) => actionViable(a, at))) return null;
+
+  const newest = actions[0];
+  const status = String(newest.status || '');
+  const attempts = Number(newest.attempts || 0);
+  const maxAttempts = Number(newest.max_attempts || MAX_ATTEMPTS);
+  const running = IN_FLIGHT_ACTION.includes(status);   // dead claim: no result, no live lease
+  const exhausted = status === 'stale' && attempts >= maxAttempts;
+
+  // Cancellation is owned by cancel/close/mode-switch, which write the session
+  // themselves. Never reinterpret a cancelled action as a failure.
+  if (status === 'cancelled') return null;
+
+  if (status === 'completed') {
+    // The agent reported and its result was applied, but nothing was scheduled
+    // next. Only a guided run can be stranded like that; explore and preparing
+    // have their own steady state. Same rule as the successful-result handler:
+    // no action means the ball is back with the person.
+    if (state !== 'working') return null;
+    const settled = {
+      ...session.data, state: 'awaiting_feedback', attention: true,
+      active_action_id: null, last_activity: nowIso(),
+    };
+    return (await casSessionState(db, row.id, state, settled)) ? settled : null;
+  }
+
+  // Anything else that cannot progress: an outright failure, a retry that has
+  // exhausted its attempts, or a worker that vanished mid-step.
+  if (status !== 'failed' && !exhausted && !running) return null;
+
+  const queuedMode = Boolean(session.data.pending_mode);
+  const queuedFeedback = Boolean(session.data.feedback_pending);
+  const reason = String(newest.error || '').trim();
+  const lead = running
+    ? 'Orbit lost contact with the agent after this step started'
+    : 'The agent stopped before reporting a result';
+  const text = `${lead} (${newest.action || 'work'}, attempt ${attempts || 1} of ${maxAttempts}). `
+    + 'Orbit cannot confirm whether that step completed, so it will not retry automatically. '
+    + 'Check the current state, then reply here to start a new step.'
+    + (queuedMode ? '\n\nThe queued mode switch was not applied.' : '')
+    + (queuedFeedback ? '\n\nYour queued message was not applied; send it again when you are ready.' : '')
+    + (reason ? `\n\nLast error: ${reason}` : '');
+
+  const settled: any = {
+    ...session.data, state: 'blocked', attention: true, active_action_id: null,
+    feedback_pending: false, last_activity: nowIso(),
+  };
+  if (settled.pending_mode) { settled.pending_mode = null; settled.pending_mode_at = null; }
+  if (!(await casSessionState(db, row.id, state, settled))) return null;  // another reader got there first
+
+  await appendMessage(db, principal, session, { role: 'system', kind: 'action_failed', text });
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.action_failed', ?, ?, ?)`,
+    uuid(), principal.workspaceId, session.id, principal.id,
+    JSON.stringify({
+      action_id: newest.id, action: newest.action || null, status,
+      attempts, max_attempts: maxAttempts, outcome: 'unknown',
+    }), nowIso());
+  return settled;
+}
+
 export async function listWork(db: Db, principal: Principal) {
   const rows = await all(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
       ORDER BY updated_at DESC LIMIT 100`, principal.workspaceId, WORK_KINDS.session);
   const out = [];
-  for (const row of rows) {
+  for (const original of rows) {
+    let row = original;
+    // Self-heal the index: a stranded session must show its real state here, not
+    // only after somebody opens it. Terminal/awaiting rows need no work.
+    if (LIVE_WORK_STATES.includes(String(parse(row.data_json, {}).state || ''))) {
+      const settled = await settleWorkSession(db, principal, row.id);
+      if (settled) row = { ...row, data_json: JSON.stringify(settled), updated_at: settled.last_activity };
+    }
     const view: any = sessionView(row);
     const msgs = await messageRows(db, principal, row.id);
     const last = msgs.length ? messageView(msgs[msgs.length - 1]) : null;
@@ -541,14 +661,18 @@ export async function listWork(db: Db, principal: Principal) {
 }
 
 export async function getWork(db: Db, principal: Principal, id: string) {
-  const row = await sessionRow(db, principal, id);
+  let row = await sessionRow(db, principal, id);
   if (!row) return null;
+  // Reconcile before the view is built, so this response already tells the truth
+  // instead of showing "Working" for one more poll.
+  const settled = await settleWorkSession(db, principal, row.id);
+  if (settled) row = { ...row, data_json: JSON.stringify(settled), updated_at: settled.last_activity };
   const session = hydrate(row);
   const messages = (await messageRows(db, principal, row.id)).map(messageView);
   const plans = (await planRows(db, principal, row.id)).map(planView);
   const interactions = (await interactionRows(db, principal, row.id)).map(interactionView);
   const actions = await actionsFor(db, principal, row.id);
-  const active = actions.find((a) => ACTIVE_ACTION.includes(String(a.status))) || null;
+  const active = actions.find((a) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
   const last = actions.find((a) => TERMINAL_ACTION.includes(String(a.status))) || null;
   const events = await all(db,
     `SELECT id, type, actor, payload_json, created_at FROM obj_events
@@ -607,7 +731,11 @@ export async function postWorkMessage(db: Db, principal: Principal, id: string, 
   const message = await appendMessage(db, principal, session, { role: 'user', text, kind: 'feedback' });
 
   const actions = await actionsFor(db, principal, row.id);
-  const active = actions.find((a) => ACTIVE_ACTION.includes(String(a.status))) || null;
+  // Only a live claim (or a retry that will actually run) counts as "busy". A
+  // worker that stopped renewing its lease is not going to consume this message.
+  const active = actions.find((a) =>
+    (ACTIVE_ACTION.includes(String(a.status)) && actionViable(a))
+    || (String(a.status) === 'stale' && actionViable(a))) || null;
   if (active) {
     // Honest queueing: the running tool call is not interrupted; this applies at its boundary.
     await touch(db, session, { feedback_pending: true, attention: true });
@@ -702,7 +830,8 @@ export async function cancelWork(db: Db, principal: Principal, id: string) {
   const session = hydrate(row);
   if (session.data.state === 'cancelled') return { ok: true, duplicate: true };
   await run(db,
-    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?
+    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
+            claim_token = NULL, next_attempt_at = NULL
       WHERE workspace_id = ? AND object_id = ? AND status IN ('pending','claimed','working','needs_input')`,
     nowIso(), principal.workspaceId, row.id);
   await touch(db, session, { state: 'cancelled', active_action_id: null, attention: false, cancelled_at: nowIso() });
@@ -728,7 +857,8 @@ export async function closeWork(db: Db, principal: Principal, id: string) {
   if (session.data.state === 'completed') return { ok: true, duplicate: true };
   if (session.data.state === 'cancelled') return { error: 'cancelled' as const };
   await run(db,
-    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?
+    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
+            claim_token = NULL, next_attempt_at = NULL
       WHERE workspace_id = ? AND object_id = ? AND status IN ('pending','claimed','working','needs_input')`,
     nowIso(), principal.workspaceId, row.id);
   const result = session.data.result || {
@@ -750,7 +880,8 @@ export async function closeWork(db: Db, principal: Principal, id: string) {
 
 async function cancelPendingWorkActions(db: Db, principal: Principal, sessionId: string) {
   await run(db,
-    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?
+    `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
+            claim_token = NULL, next_attempt_at = NULL
       WHERE workspace_id = ? AND object_id = ? AND status = 'pending'`,
     nowIso(), principal.workspaceId, sessionId);
 }
@@ -862,6 +993,13 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   if (!row) return { error: 'not_found' as const };
   const session = hydrate(row);
   const actionId = String(input?.actionId || '');
+  if (!actionId) {
+    // Fencing (status, claim token, action↔session binding) is keyed by the action
+    // id. A result without one cannot prove it belongs to this session, so once a
+    // session has actions it is refused rather than allowed to publish unfenced.
+    const existing = await actionsFor(db, principal, row.id);
+    if (existing.length) return { error: 'action_required' as const };
+  }
   const action: any = actionId
     ? await first(db, 'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', actionId, principal.workspaceId)
     : null;

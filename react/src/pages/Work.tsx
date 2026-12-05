@@ -51,7 +51,7 @@ type WorkState = {
   brief?: WorkBrief | null;
   briefRevision?: number;
   activeAction?: { id: string; status: string; mode?: string; createdAt?: string } | null;
-  lastAction?: { id: string; status: string; reply?: string; error?: string } | null;
+  lastAction?: { id: string; status: string; reply?: string; error?: string; attempts?: number; maxAttempts?: number; nextAttemptAt?: string | null } | null;
 };
 
 const STATE_LABEL: Record<string, string> = {
@@ -328,12 +328,18 @@ export default function WorkThread() {
     queryFn: () => api(`/work/${encodeURIComponent(id)}`) as Promise<WorkState>,
     refetchInterval: (q) => {
       const s = q.state.data?.work?.state || '';
-      return TERMINAL.includes(s) ? false : 1600;
+      if (TERMINAL.includes(s)) return false;
+      // Blocked is settled, not running: slow the poll down but keep it alive so a
+      // late agent result (the step may have finished after contact was lost) still
+      // lands without a manual refresh.
+      return s === 'blocked' ? 5000 : 1600;
     },
   });
   const s = state.data;
-  const running = !!s?.activeAction && !['completed', 'failed', 'stale', 'cancelled'].includes(s.activeAction.status);
-  const elapsed = s?.activeAction ? Math.max(0, Math.round((now - +new Date(s.activeAction.createdAt || now)) / 1000)) : 0;
+  const activeStatus = s?.activeAction?.status || '';
+  const running = ['claimed', 'working', 'needs_input'].includes(activeStatus);
+  const queued = activeStatus === 'pending';
+  const elapsed = running && s?.activeAction ? Math.max(0, Math.round((now - +new Date(s.activeAction.createdAt || now)) / 1000)) : 0;
 
   React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
   const jumpToBottom = React.useCallback(() => {
@@ -464,6 +470,10 @@ export default function WorkThread() {
 
   const w = s.work;
   const explore = w.mode === 'explore';
+  // A retry is genuinely scheduled when the last action is stale below its cap;
+  // that is different from a settled failure, which the thread explains in words.
+  const retrying = !running && !queued && s.lastAction?.status === 'stale'
+    && (s.lastAction.attempts ?? 0) < (s.lastAction.maxAttempts ?? 3);
   const otherMode: WorkMode = explore ? 'guided' : 'explore';
   const openInteractions = s.interactions.filter((i) => i.state === 'open' && !TERMINAL.includes(w.state));
   const lastPlanMessage = s.messages.filter((m) => m.kind === 'plan').at(-1)?.id;
@@ -525,6 +535,9 @@ export default function WorkThread() {
         {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <div className="work-working"><span className="work-spinner" />{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</div>}
+        {queued && <div className="work-pending">Queued — waiting for the agent to pick this up.</div>}
+        {retrying && <div className="work-pending">The agent was interrupted. Orbit will retry automatically.</div>}
+        {!running && !queued && w.state === 'blocked' && <div className="work-pending">Nothing is running. Reply below to start the next step.</div>}
         {w.pendingMode && <div className="work-pending">Switching to {w.pendingMode === 'explore' ? 'Explore' : 'Guided'} after the current step.</div>}
         {!results.some((r: any) => r.actionId && s.messages.some((m) => m.actionId === r.actionId)) && w.result && <ResultBlock result={w.result} title={w.title} />}
         <div className="work-end" />

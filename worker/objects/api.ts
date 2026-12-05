@@ -24,7 +24,7 @@ import {
 } from './migrate.ts';
 import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
-import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict } from './work.ts';
+import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
 
 const API = '/api/v1';
@@ -656,6 +656,12 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     }
     if (agentAct[2] === 'fail') {
       const result: any = await failAction(db, principal, id, String(body.error || 'failed'), body.retryable !== false, token);
+      // Reconcile at the failure seam. The action just became terminal; without
+      // this the owning Work session would keep reporting "Working" with nothing
+      // running until somebody happened to read it.
+      if (result.ok && String(result.action || '').startsWith('work.') && result.objectId) {
+        await settleWorkSession(db, principal, String(result.objectId));
+      }
       return result.ok ? json(result) : err(result.reason || 'fail_rejected', 409, result);
     }
     if (agentAct[2] === 'complete') {

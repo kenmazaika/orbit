@@ -3,10 +3,11 @@
 
 import { first, all, run, batch, stmt, type Db } from './repo.ts';
 import {
-  KINDS, LEGACY_ACTION_STATUS, ACTION_TO_LEGACY, nowIso, json, sha256, workflowResultKind,
+  KINDS, LEGACY_ACTION_STATUS, ACTION_TO_LEGACY, nowIso, json, sha256, workflowResultKind, MAX_ATTEMPTS,
 } from './types.ts';
 import type { Principal } from './service.ts';
 import { buildContextPack } from './context.ts';
+import { settleWorkSession } from './work.ts';
 import {
   ensureWorkspace, createDispatchDraft, publishDispatch, getDispatch, listDispatches,
   latestReviewFor, getReview,
@@ -347,13 +348,52 @@ export async function exportLegacy(db: Db, principal: Principal) {
 }
 
 export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
-  await run(db, `UPDATE obj_agent_actions SET status = 'stale', lease_expires_at = NULL, claim_token = NULL
-    WHERE workspace_id = ? AND status IN ('claimed', 'working', 'needs_input')
-      AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`, principal.workspaceId, nowIso());
+  const at = nowIso();
+  // Sweep expired claims. A dead worker is only re-queued when re-running it is
+  // safe: an action that never reported progress, or one below its attempt cap.
+  // A Work step that already started may have performed external side effects,
+  // so it terminates as "outcome unknown" and its session is reconciled below.
+  const expired = await all(db,
+    `SELECT id, object_id, action, status, attempts, COALESCE(max_attempts, ?) AS max_attempts
+       FROM obj_agent_actions
+      WHERE workspace_id = ? AND status IN ('claimed','working','needs_input')
+        AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
+    MAX_ATTEMPTS, principal.workspaceId, at);
+  const reconcile = new Set<string>();
+  for (const a of expired) {
+    const attempts = Number(a.attempts || 0);
+    const maxAttempts = Number(a.max_attempts || MAX_ATTEMPTS);
+    const started = ['working', 'needs_input'].includes(String(a.status));
+    const unsafe = String(a.action || '').startsWith('work.') && started;
+    if (attempts >= maxAttempts || unsafe) {
+      await run(db,
+        `UPDATE obj_agent_actions
+            SET status = 'failed', completed_at = ?, lease_expires_at = NULL, claim_token = NULL,
+                error = ?
+          WHERE id = ? AND status IN ('claimed','working','needs_input')`,
+        at, unsafe
+          ? 'Orbit lost contact with the agent after this step started; the outcome is unknown'
+          : 'The agent lease expired before this step reported a result',
+        a.id);
+    } else {
+      // Never started, or a non-Work action: safe to hand to a worker again.
+      await run(db,
+        `UPDATE obj_agent_actions
+            SET status = 'stale', lease_expires_at = NULL, claim_token = NULL, next_attempt_at = NULL,
+                error = 'The agent was interrupted before this step started'
+          WHERE id = ? AND status IN ('claimed','working','needs_input')`,
+        a.id);
+    }
+    if (String(a.action || '').startsWith('work.') && a.object_id) reconcile.add(String(a.object_id));
+  }
+  // Reconciled here as well as on read, so the session shows attention and an
+  // accurate state even if nobody opens it before the next result is posted.
+  for (const sessionId of reconcile) await settleWorkSession(db, principal, sessionId);
   const rows = await all(db, `SELECT * FROM obj_agent_actions
     WHERE workspace_id = ? AND status IN ('pending', 'stale')
+      AND attempts < COALESCE(max_attempts, ?)
       AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-    ORDER BY created_at ASC LIMIT ?`, principal.workspaceId, nowIso(), Math.min(Math.max(limit, 1), 20));
+    ORDER BY created_at ASC LIMIT ?`, principal.workspaceId, MAX_ATTEMPTS, at, Math.min(Math.max(limit, 1), 20));
   const out = [];
   for (const a of rows) {
     const input = json(a.input_json);

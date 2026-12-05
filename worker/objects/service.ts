@@ -572,10 +572,21 @@ export async function failAction(db: Db, principal: Principal, id: string, error
   if (row.claim_token && token !== undefined && row.claim_token !== token) {
     return { ok: false, reason: 'claim_lost' };
   }
-  if (row.status === 'completed') return { ok: false, reason: 'invalid_transition', status: row.status };
+  // Only a live claim or a pending retry can fail. A terminal row (completed,
+  // failed, cancelled) must never be moved back into the queue: a late report
+  // after Stop or after a lease sweep was already adjudicated elsewhere.
+  if (!['claimed', 'working', 'needs_input', 'stale'].includes(String(row.status))) {
+    return { ok: false, reason: 'invalid_transition', status: row.status };
+  }
   const attempts = Number(row.attempts || 0);
   const maxAttempts = Number(row.max_attempts || MAX_ATTEMPTS);
-  const canRetry = Boolean(retryable) && attempts < maxAttempts;
+  // A Work step that already reported progress may have performed external side
+  // effects before it failed. Re-running it automatically could duplicate them,
+  // so it ends here and the human decides what to do. An action that never
+  // reported progress (still `claimed`) is safe to retry.
+  const sideEffectRisk = String(row.action || '').startsWith('work.')
+    && ['working', 'needs_input'].includes(String(row.status));
+  const canRetry = Boolean(retryable) && attempts < maxAttempts && !sideEffectRisk;
   // Exponential backoff with jitter: 30s, 60s, 120s … capped. Never an instant re-run.
   let next = null;
   if (canRetry) {
@@ -588,7 +599,7 @@ export async function failAction(db: Db, principal: Principal, id: string, error
     `UPDATE obj_agent_actions
         SET status = ?, error = ?, lease_expires_at = NULL, claim_token = NULL,
             next_attempt_at = ?, completed_at = ?
-      WHERE id = ? AND workspace_id = ? AND status <> 'completed'
+      WHERE id = ? AND workspace_id = ? AND status IN ('claimed','working','needs_input','stale')
         AND (claim_token IS NULL OR claim_token = ?)`,
     canRetry ? 'stale' : 'failed', clampText(error, 800), next, canRetry ? null : at,
     id, principal.workspaceId, token || null);
@@ -601,7 +612,11 @@ export async function failAction(db: Db, principal: Principal, id: string, error
       status: canRetry ? 'submitted' : 'blocked', data: { action_error: clampText(error, 800) },
     });
   }
-  return { ok: true, status: canRetry ? 'stale' : 'failed', attempts, maxAttempts, nextAttemptAt: next };
+  return {
+    ok: true, status: canRetry ? 'stale' : 'failed', attempts, maxAttempts, nextAttemptAt: next,
+    // The owning object lets the API reconcile a Work session at the failure seam.
+    action: row.action || null, objectId: row.object_id || null,
+  };
 }
 
 // ------------------------------------------------------------ inbox views ---

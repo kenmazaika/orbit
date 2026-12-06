@@ -58,9 +58,10 @@ export default function Workflows() {
           <div className="wf-row-top">
             <h3 className="wf-name"><Link to={`/workflows/manage/${inst.id}`}>{inst.label}</Link></h3>
             <StatusChip status={inst.status} label={inst.status === 'pending' ? inst.statusLabel : undefined} />
+            {inst.mode === 'adopted' && <span className="wf-chip added">Your schedule</span>}
           </div>
           <p className="wf-meta">
-            <span>{scheduleLine(inst.schedule)}</span>
+            <span>{inst.mode === 'adopted' ? (inst.schedule?.label || 'Your own schedule') : scheduleLine(inst.schedule)}</span>
             <span className="dot">·</span>
             <span>{destinationLabel(inst.destination)}</span>
           </p>
@@ -68,9 +69,11 @@ export default function Workflows() {
             {inst.status === 'active' && inst.nextRunAt
               ? `Next run ${fmtWhen(inst.nextRunAt)}. ${lastRunLine(inst)}`
               : inst.status === 'paused'
-                ? 'Paused. Your agent will not run it until you resume.'
+                ? 'Paused through Orbit. Your own schedule is disabled until you resume.'
                 : inst.status === 'pending'
-                  ? 'Waiting for your agent to confirm the skill and native schedule.'
+                  ? (inst.mode === 'adopted'
+                    ? 'Waiting for your agent to confirm your schedule is still there.'
+                    : 'Waiting for your agent to confirm the skill and native schedule.')
                   : (inst.reasons || []).map((r: any) => r.message).join(' ')}
           </p>
           <p className="wf-meta" style={{ marginTop: 8 }}>
@@ -95,7 +98,8 @@ export default function Workflows() {
         <div className="wf-row-main">
           <div className="wf-row-top">
             <h3 className="wf-name">{d.label}</h3>
-            {d.installed?.length > 0 && <span className="wf-chip added">Added</span>}
+            {d.adoptedOn?.length > 0 && <span className="wf-chip added">Registered</span>}
+            {d.installed?.length > 0 && d.adoptedOn?.length === 0 && <span className="wf-chip added">Added</span>}
           </div>
           <p className="wf-desc">{d.summary}</p>
           <p className="wf-meta">
@@ -107,8 +111,8 @@ export default function Workflows() {
         </div>
         <div className="wf-row-side">
           <div className="wf-actions">
-            {d.installed?.length > 0
-              ? <Link className="wf-btn quiet small" to={`/workflows/manage/${d.installed[0].id}`}>Manage</Link>
+            {(d.installed?.length > 0 || d.adoptedOn?.length > 0)
+              ? <Link className="wf-btn quiet small" to={`/workflows/manage/${(d.installed?.[0] || d.adoptedOn?.[0]).id}`}>Manage</Link>
               : <Link className="wf-btn quiet small" to={`/workflows/setup/${d.definitionId}`}>Set up</Link>}
           </div>
         </div>

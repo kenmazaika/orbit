@@ -91,7 +91,11 @@ export default function WorkflowManage() {
   const remove = () => run('remove', async () => {
     await api(`/workflow-installations/${id}`, { method: 'DELETE' });
     setConfirmRemove(false);
-    return { message: 'Removal requested. Orbit will show it removed after your agent confirms the native job is gone. Other schedules are not touched.' };
+    return {
+      message: adopted
+        ? 'Unregister requested. Your own schedule keeps running; Orbit will stop tracking it once your agent confirms.'
+        : 'Removal requested. Orbit will show it removed after your agent confirms the native job is gone. Other schedules are not touched.',
+    };
   });
 
   if (q.isLoading) return <div className="wf-wrap"><p className="wf-lede">Loading…</p></div>;
@@ -105,12 +109,17 @@ export default function WorkflowManage() {
   }
 
   const removed = inst.desired.removed;
+  const adopted = inst.mode === 'adopted';
   const statusLine = inst.status === 'active'
     ? (inst.nextRunAt ? <>Next run <b>{fmtWhen(inst.nextRunAt)}</b>. {lastRunLine(inst)}</> : lastRunLine(inst))
     : inst.status === 'paused'
-      ? 'Paused. The native schedule is disabled.'
+      ? (adopted
+        ? 'Paused through Orbit. Your own schedule is disabled until you resume.'
+        : 'Paused. The native schedule is disabled.')
       : inst.status === 'pending'
-        ? 'Waiting for your agent to confirm the current configuration.'
+        ? (adopted
+          ? 'Waiting for your agent to confirm your schedule is still there.'
+          : 'Waiting for your agent to confirm the current configuration.')
         : inst.status === 'failed'
           ? 'Your agent reported a failure. The details are below.'
           : 'Your agent’s native schedule does not match what you set. The details are below.';
@@ -143,9 +152,10 @@ export default function WorkflowManage() {
     </section>
 
     <section className="wf-block" aria-labelledby="wf-schedule">
-      <h2 id="wf-schedule">Schedule</h2>
+      <h2 id="wf-schedule">{adopted ? 'Your schedule' : 'Schedule'}</h2>
       <dl className="wf-dl">
-        <dt>Orbit expects</dt><dd>{scheduleLine(inst.schedule)}</dd>
+        <dt>{adopted ? 'Registered schedule' : 'Orbit expects'}</dt>
+        <dd>{adopted ? (inst.schedule?.label || 'Your own schedule') : scheduleLine(inst.schedule)}</dd>
         <dt>Agent reports</dt><dd>
           {inst.observed
             ? inst.observed.schedulePresent
@@ -155,12 +165,17 @@ export default function WorkflowManage() {
         </dd>
         <dt>Next run</dt><dd>{inst.nextRunAt ? `${fmtWhen(inst.nextRunAt)} (reported)` : inst.desired.paused ? 'None — paused' : 'Reported by your agent after it confirms'}</dd>
         <dt>Findings</dt><dd>{destinationLabel(inst.destination)}</dd>
-        <dt>Focus</dt><dd>{inst.desired.focus || 'None — the workflow chooses.'}</dd>
+        {!adopted && <dt>Focus</dt>}
+        {!adopted && <dd>{inst.desired.focus || 'None — the workflow chooses.'}</dd>}
       </dl>
 
-      {!removed && !editing && <div className="wf-actions" style={{ marginTop: 12 }}>
+      {!removed && !editing && !adopted && <div className="wf-actions" style={{ marginTop: 12 }}>
         <button className="wf-btn quiet small" type="button" onClick={() => setEditing(true)}>Edit schedule</button>
       </div>}
+      {adopted && <p className="wf-note" style={{ marginTop: 12 }}>
+        This schedule is yours. Orbit registered it and never edits it; to change the time or the job itself,
+        edit it where you created it, then re-register it here.
+      </p>}
 
       {editing && <div style={{ marginTop: 14 }}>
         <div className="wf-field">
@@ -206,7 +221,11 @@ export default function WorkflowManage() {
       <dl className="wf-dl">
         <dt>Agent</dt><dd>{inst.runnerName} ({inst.runnerKind}){inst.runnerConnected ? '' : ' — not checking in'}</dd>
         <dt>Native job</dt><dd>{inst.runtimeJobId ? <code>{inst.runtimeJobId}</code> : 'Not reported'}</dd>
-        <dt>Skill</dt><dd>{inst.skillVersion ? `${inst.skillVersion} · ` : ''}{inst.skillContentHash || 'No content hash reported'}</dd>
+        <dt>Skill</dt><dd>{adopted
+          ? (inst.skillVersion ? `${inst.skillVersion} · ${inst.skillContentHash}` : 'Your own job — no Orbit skill package required')
+          : <>{inst.skillVersion ? `${inst.skillVersion} · ` : ''}{inst.skillContentHash || 'No content hash reported'}</>}</dd>
+        {adopted && <dt>Registered fingerprint</dt>}
+        {adopted && <dd>{inst.adoption?.fingerprint ? <code>{inst.adoption.fingerprint}</code> : '—'}</dd>}
         <dt>Authorized</dt><dd>{inst.desired.authorizedAt ? fmtDate(inst.desired.authorizedAt) : '—'}</dd>
       </dl>
     </section>
@@ -228,23 +247,33 @@ export default function WorkflowManage() {
           {busy === 'run' ? 'Requesting…' : 'Run now'}
         </button>
       </div>
-      <p className="wf-hint">Pause and resume change the real native schedule. Run now asks the agent for one extra execution without changing the schedule.</p>
+      <p className="wf-hint">{adopted
+        ? 'Pause and resume change whether your own schedule runs. Run now asks the agent for one extra execution without changing the schedule. Orbit never edits the schedule itself.'
+        : 'Pause and resume change the real native schedule. Run now asks the agent for one extra execution without changing the schedule.'}</p>
     </section>}
 
     <section className="wf-danger-zone">
-      <h2>{removed ? 'Removal' : 'Remove this workflow'}</h2>
+      <h2>{adopted ? (removed ? 'Registration' : 'Unregister from Orbit') : (removed ? 'Removal' : 'Remove this workflow')}</h2>
       {removed ? <p className="wf-desc">
-        {inst.status === 'removed'
-          ? 'Removed. The native schedule was confirmed gone; the skill package may remain for other workflows.'
-          : `Removal requested ${inst.statusLabel.toLowerCase()}. Orbit is waiting for your agent to confirm the native job is gone.`}
+        {adopted
+          ? (inst.status === 'removed'
+            ? 'Unregistered. Your own schedule was not touched and keeps running; Orbit no longer tracks it.'
+            : `Unregistration requested ${inst.statusLabel.toLowerCase()}. Your own schedule keeps running while Orbit waits for confirmation.`)
+          : (inst.status === 'removed'
+            ? 'Removed. The native schedule was confirmed gone; the skill package may remain for other workflows.'
+            : `Removal requested ${inst.statusLabel.toLowerCase()}. Orbit is waiting for your agent to confirm the native job is gone.`)}
       </p> : !confirmRemove ? <>
-        <p className="wf-desc">Stops the recurring work by removing the native schedule this workflow installed. Other schedules and the skill package are left alone.</p>
-        <button className="wf-btn danger" type="button" onClick={() => setConfirmRemove(true)}>Remove workflow</button>
+        <p className="wf-desc">{adopted
+          ? 'Removes this workflow from Orbit only. Your own schedule keeps running exactly as it does now, and you can still manage it where you created it.'
+          : 'Stops the recurring work by removing the native schedule this workflow installed. Other schedules and the skill package are left alone.'}</p>
+        <button className="wf-btn danger" type="button" onClick={() => setConfirmRemove(true)}>{adopted ? 'Unregister' : 'Remove workflow'}</button>
       </> : <div className="wf-confirm">
-        <p>Remove <b>{inst.label}</b> from {inst.runnerName}? Your agent will stop running it. This does not delete other scheduled jobs.</p>
+        <p>{adopted
+          ? <>Stop showing <b>{inst.label}</b> in Orbit? Your own schedule on {inst.runnerName} keeps running. This does not pause or delete it.</>
+          : <>Remove <b>{inst.label}</b> from {inst.runnerName}? Your agent will stop running it. This does not delete other scheduled jobs.</>}</p>
         <div className="wf-actions">
-          <button className="wf-btn danger" type="button" onClick={remove} disabled={busy === 'remove'}>{busy === 'remove' ? 'Removing…' : 'Yes, remove it'}</button>
-          <button className="wf-btn quiet" type="button" onClick={() => setConfirmRemove(false)} disabled={busy === 'remove'}>Keep it</button>
+          <button className="wf-btn danger" type="button" onClick={remove} disabled={busy === 'remove'}>{busy === 'remove' ? (adopted ? 'Unregistering…' : 'Removing…') : (adopted ? 'Yes, unregister it' : 'Yes, remove it')}</button>
+          <button className="wf-btn quiet" type="button" onClick={() => setConfirmRemove(false)} disabled={busy === 'remove'}>{adopted ? 'Keep tracking it' : 'Keep it'}</button>
         </div>
       </div>}
     </section>

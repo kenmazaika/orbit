@@ -253,6 +253,14 @@ function sanitizeObserved(raw: any, runnerId: string): any {
     schedule_enabled: Boolean(b.scheduleEnabled ?? b.schedule_enabled),
     schedule_cron: clean(b.scheduleCron || b.schedule_cron, 80) || null,
     schedule_timezone: clean(b.scheduleTimezone || b.schedule_timezone, 64) || null,
+    // Tri-state proof from the runtime that a live scheduler will fire the job.
+    // Omitted by adapters that cannot prove it (OpenClaw today); an absent key
+    // means "not reported", which never gates anything.
+    scheduler_ready: (() => {
+      const v = Object.prototype.hasOwnProperty.call(b, 'schedulerReady') ? b.schedulerReady : b.scheduler_ready;
+      return v === true || v === false ? v : null;
+    })(),
+    scheduler_evidence: clean(b.schedulerEvidence || b.scheduler_evidence, 240) || null,
     runtime_job_id: clean(b.runtimeJobId || b.runtime_job_id, 120) || null,
     next_run_at: iso(b.nextRunAt || b.next_run_at, true),
     last_run_at: iso(b.lastRunAt || b.last_run_at),
@@ -399,6 +407,16 @@ export function deriveInstallationState(input: {
     else if (observed.schedule_timezone !== desired.timezone) add('timezone_mismatch', `Your agent’s scheduler uses ${observed.schedule_timezone}, not ${desired.timezone}.`);
   }
   if (reasons.length) return { ...base, status: 'diverged', statusLabel: 'Needs attention', reasons };
+
+  // A native job row is not a firing schedule. When the adapter can prove that
+  // nothing serves the profile (Hermes: no gateway lock, no fresh ticker
+  // heartbeat), the workflow is not active yet: hold it at "confirming" and
+  // say why. An unreported value (older evidence, adapters that cannot prove
+  // it) never gates.
+  if (observed.scheduler_ready === false) {
+    add('scheduler_not_running', 'Your agent’s scheduler is not running, so this schedule will not fire yet. Start your agent’s gateway, then check again.');
+    return { ...base, status: 'pending', statusLabel: 'Confirming', reasons };
+  }
 
   if (observed.last_status === 'error') {
     add('last_run_failed', observed.last_error || 'The last execution failed.');

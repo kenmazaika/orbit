@@ -152,6 +152,16 @@ const TABLE = [
     expect: ['delivery_failed'],
   },
   {
+    status: 'pending', label: 'Confirming', evidence: 'a native job exists but no live scheduler will fire it',
+    run: () => state({ obs: observed({ scheduler_ready: false }) }),
+    expect: ['scheduler_not_running'],
+  },
+  {
+    status: 'active', label: 'Active', evidence: 'fresh evidence and a scheduler proven live by the runtime',
+    run: () => state({ obs: observed({ scheduler_ready: true }) }),
+    expect: [],
+  },
+  {
     status: 'active', label: 'Active', evidence: 'fresh evidence, skill present, enabled schedule matching desired',
     run: () => state(),
     expect: [],
@@ -301,4 +311,39 @@ test('a described divergence is stored and surfaced with its reason', async () =
   assert.ok(res.body.installation.reasons.some((r) => r.code === 'schedule_mismatch'));
   assert.match(res.body.installation.reasons.find((r) => r.code === 'schedule_mismatch').message, /every day at 7:30 AM/);
   assert.equal(res.body.installation.lastResult, 'abstained');
+});
+
+test('a fresh-root install with no live scheduler is confirmed-pending, not active', async () => {
+  const db = makeDb();
+  const inst = await createInstallation(db);
+  const body = {
+    evidenceAt: new Date().toISOString(), runtimeKind: 'hermes', adapterVersion: '2',
+    transport: { ok: true }, skillPresent: true, skillVersion: '1.0.0',
+    schedulePresent: true, scheduleEnabled: true,
+    scheduleCron: '0 9 * * *', scheduleTimezone: 'America/Los_Angeles',
+    runtimeJobId: 'hjob_fresh', nextRunAt: new Date(Date.now() + 3600_000).toISOString(),
+    lastStatus: 'none', lastResult: null, lastDelivery: null,
+    // The bridge reports the runtime's own proof. A fresh root has none.
+    schedulerReady: false,
+    schedulerEvidence: 'no gateway serves this profile and no fresh ticker heartbeat',
+  };
+  const res = await json(await request(db, `/workflow-installations/${inst.id}/verify`, {
+    method: 'POST', token: BRIDGE, body,
+  }));
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'pending', 'a job row the scheduler will not fire is not active');
+  assert.equal(res.body.installation.statusLabel, 'Confirming');
+  assert.ok(res.body.installation.reasons.some((r) => r.code === 'scheduler_not_running'));
+  const stored = JSON.parse(db.raw.prepare('SELECT observed_json FROM obj_workflow_installations WHERE id = ?').get(inst.id).observed_json);
+  assert.equal(stored.scheduler_ready, false);
+  assert.match(stored.scheduler_evidence, /ticker heartbeat/);
+
+  // The same evidence with a live scheduler is active: the gate is the proof,
+  // not the label.
+  const live = await json(await request(db, `/workflow-installations/${inst.id}/verify`, {
+    method: 'POST', token: BRIDGE,
+    body: { ...body, evidenceAt: new Date().toISOString(), schedulerReady: true, schedulerEvidence: 'ticker heartbeat 4s ago (writer pid 42 alive)' },
+  }));
+  assert.equal(live.body.status, 'active', JSON.stringify(live.body.installation.reasons));
+  assert.deepEqual(live.body.installation.reasons, []);
 });

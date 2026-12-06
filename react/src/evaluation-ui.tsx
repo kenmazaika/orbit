@@ -13,7 +13,7 @@ import './evaluation.css';
 
 export type EvaluationBatchSummary = {
   batch_id: string;
-  name?: string;
+  start_here?: boolean;
   pending: number;
   completed: number;
   total: number;
@@ -156,6 +156,9 @@ export function EvaluationView({ batches, completed, onGraded }: {
   const pairs = pending.data?.pairs || [];
   const totalPending = items.length + pairs.length;
   const selected = batches.find((batch) => batch.batch_id === batchId);
+  // The server declares the head of the queue (`start_here`); fall back to the first
+  // batch only for an older payload that predates the flag.
+  const head = batches.find((batch) => batch.start_here) || batches[0];
   const target = items[0] || pairs[0];
 
   const truncatedNote = (omitted: number) => (
@@ -201,18 +204,33 @@ export function EvaluationView({ batches, completed, onGraded }: {
             </span>
           </p>
         </div>
-        {batches.length > 1 ? (
-          <label className="ev-batch">
-            <span>Set</span>
-            <select value={batchId} onChange={(e) => { setBatchId(e.target.value); resetDraft(); }}>
-              {batches.map((batch, index) => (
-                <option key={batch.batch_id} value={batch.batch_id}>
-                  {`Set ${index + 1} · ${batch.pending} pending`}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
+        <div className="ev-head-actions">
+          {head && head.pending > 0 ? (
+            head.batch_id === batchId ? (
+              <span className="ev-start">Start here · {head.pending} pending</span>
+            ) : (
+              <button
+                type="button"
+                className="ev-start ev-start-go"
+                onClick={() => { setBatchId(head.batch_id); resetDraft(); }}
+              >
+                {`Start here · ${head.pending} pending`}
+              </button>
+            )
+          ) : null}
+          {batches.length > 1 ? (
+            <label className="ev-batch">
+              <span>Set</span>
+              <select value={batchId} onChange={(e) => { setBatchId(e.target.value); resetDraft(); }}>
+                {batches.map((batch, index) => (
+                  <option key={batch.batch_id} value={batch.batch_id}>
+                    {`Set ${index + 1} · ${batch.pending} pending${batch.start_here && batch.pending > 0 ? ' · Start here' : ''}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
       </header>
 
       {saved ? <p className="ev-saved" role="status">Saved.</p> : null}

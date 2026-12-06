@@ -150,6 +150,7 @@ export async function handleEvaluationApi(
       holdoutLocked: bodyOf(body, 'holdoutLocked', 'holdout_locked') === true,
       blind: body.blind !== false,
       datasetClassification: bodyOf(body, 'datasetClassification', 'dataset_classification'),
+      priority: body.priority ?? bodyOf(body, 'presentationPriority', 'presentation_priority') ?? null,
     });
     if (result.error) return fail(result);
     return ok({

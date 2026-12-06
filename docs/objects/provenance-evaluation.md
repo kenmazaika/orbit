@@ -148,7 +148,7 @@ the authenticated principal, never from the request body.
 
 | Route | Method | Who | Purpose |
 | --- | --- | --- | --- |
-| `/evaluation/status` | GET | human | Gate state + per-batch pending/completed counts. Works while the gate is off (returns `enabled:false`). |
+| `/evaluation/status` | GET | human | Gate state + per-batch pending/completed counts, in declared queue order (head flagged `start_here`). Works while the gate is off (returns `enabled:false`). |
 | `/evaluation/enabled` | PUT/POST | human with `evaluation:admin` | Turn the workspace gate on or off. |
 | `/evaluation/tags` | GET | human | Stable machine tag ids for the optional tag picker. |
 | `/evaluation/batches` | POST | ingest | Create a batch (`client_batch_id` is idempotent). |
@@ -181,6 +181,24 @@ importer that lost its local bookkeeping can skip exactly what is already there.
 mapping and `order_token` never leave the server for the grading projection. Display
 order is persisted when the pair is submitted, so reloading/refetching cannot
 re-randomize it. `pending` and `completed` are both human-only.
+
+**Queue order.** `evaluationSummary` presents batches in a declared order, not by
+insertion time (it used to be `created_at DESC`, which made the head of the queue
+whichever batch was imported last):
+
+1. a batch with work left ranks before a batch that is finished — a completed set is
+   history and sits at the back, never in the middle of the outstanding work;
+2. a batch whose data carries `presentation.priority` (a number, lower first) ranks
+   before one without, so an importer can pin a set at the head explicitly;
+3. an undeclared batch falls back to its own size, smallest first. Size is fixed at
+   import, so the head cannot move while a person is grading; a *remaining* count
+   would re-sort the queue underfoot with every judgment;
+4. `created_at DESC`, then `id` keep the remaining ties deterministic.
+
+The head is returned with `start_here: true` and the grading UI marks it "Start here"
+with its pending count (and offers it as a one-click jump when the person is on a
+different set). Every input to the ordering is a number or a timestamp, and the
+summary carries no batch name, experiment id or arm identity at all.
 
 **Held-out protection.** Items with `split = holdout` are excluded from `pending`
 and from a default (human-preference) export. Moving a group out of holdout is refused

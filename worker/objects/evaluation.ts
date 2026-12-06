@@ -154,7 +154,7 @@ async function objectFor(db: Db, principal: Principal, objectId: string) {
 export async function createEvaluationBatch(db: Db, principal: Principal, input: {
   clientBatchId: string; experimentId?: string | null; name?: string;
   origin?: string; splitStrategy?: string; holdoutLocked?: boolean; blind?: boolean;
-  datasetClassification?: any;
+  datasetClassification?: any; priority?: number | string | null;
 }) {
   if (!canGrade(principal)) return { error: 'human_only' as const };
   const clientBatchId = String(input.clientBatchId || '').trim();
@@ -172,10 +172,14 @@ export async function createEvaluationBatch(db: Db, principal: Principal, input:
     label_kind: 'unknown',
   }, { provenanceCompleteness: 'partial' });
   const at = nowIso();
+  // A declared queue position is stored with the batch so the presentation order
+  // survives a restart without reading anything about the batch's content.
+  const priority = declaredPriority({ presentation: { priority: input.priority } });
   const data = {
     client_batch_id: clientBatchId,
     experiment_id: input.experimentId || null,
     name: String(input.name || clientBatchId).slice(0, 200),
+    ...(priority === null ? {} : { presentation: { priority } }),
     dataset_classification: classification,
     split_strategy: String(input.splitStrategy || 'explicit'),
     holdout_locked: input.holdoutLocked === true,
@@ -763,17 +767,72 @@ export async function listCompletedEvaluation(db: Db, principal: Principal, opts
 }
 
 /**
+ * A batch may declare where it belongs in the grading queue with a number at
+ * `presentation.priority` (lower = earlier). It is a declaration, not content:
+ * nothing about what the batch holds is read or returned.
+ */
+function declaredPriority(data: any): number | null {
+  const raw = data?.presentation?.priority;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
+type QueueEntry = {
+  row: any;
+  data: any;
+  progress: { total: number; completed: number; pending: number };
+  finished: boolean;
+  source: 'declared' | 'size';
+  priority: number;
+};
+
+/**
+ * The presentation order of the grading queue — a declared rule, not an accident
+ * of insertion time.
+ *
+ * It used to be `created_at DESC`, so the head of the queue was whichever batch
+ * happened to be imported last. The rule now is:
+ *
+ *   1. A set with work left ranks before a set that is finished. A finished set is
+ *      history: it belongs at the back, never spliced into the middle of the work.
+ *   2. A batch that declares `presentation.priority` ranks before one that does
+ *      not, in that declared order. An importer uses this to pin a set at the head.
+ *   3. An undeclared batch falls back to its own size, smallest first: the smallest
+ *      outstanding set is the natural next sitting. Size is fixed when the batch is
+ *      imported, so the head cannot move while a person is grading — ordering by a
+ *      *remaining* count would re-sort the queue underfoot.
+ *   4. `created_at DESC`, then `id DESC`, keep every remaining tie deterministic.
+ *
+ * Every input is a number or a timestamp, so the rule never reads batch content and
+ * cannot leak a name, experiment or arm identity through the ordering.
+ */
+function compareQueue(a: QueueEntry, b: QueueEntry) {
+  if (a.finished !== b.finished) return a.finished ? 1 : -1;
+  if (a.source !== b.source) return a.source === 'declared' ? -1 : 1;
+  if (a.priority !== b.priority) return a.priority - b.priority;
+  if (a.row.created_at !== b.row.created_at) return a.row.created_at < b.row.created_at ? 1 : -1;
+  if (a.row.id === b.row.id) return 0;
+  return a.row.id < b.row.id ? 1 : -1;
+}
+
+/**
  * Pending/completed indication for the Inbox filter. Counts only; it never
  * returns an example, so the ordinary Inbox surface cannot leak a blind item.
+ *
+ * The head of the queue is returned with `start_here: true` — the grading UI uses
+ * that flag rather than array position to mark the set to open first. The response
+ * carries no batch name, experiment id or other identity: a blind grading surface
+ * has no use for them, so it never receives them.
  */
 export async function evaluationSummary(db: Db, principal: Principal) {
   if (!canGrade(principal)) return { error: 'human_only' as const };
   const batchRows = await all(db,
-    `SELECT id, title, data_json, created_at FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
-      ORDER BY created_at DESC`,
+    `SELECT id, data_json, created_at FROM obj_objects
+      WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL`,
     principal.workspaceId, KINDS.evaluationBatch);
-  const batches = [];
+
+  const entries: QueueEntry[] = [];
   let pending = 0;
   let completed = 0;
   for (const row of batchRows) {
@@ -781,16 +840,27 @@ export async function evaluationSummary(db: Db, principal: Principal) {
     const progress = await batchProgress(db, principal.workspaceId, row.id);
     pending += progress.pending;
     completed += progress.completed;
-    batches.push({
-      batch_id: row.id,
-      name: data.name || row.title,
-      experiment_id: data.experiment_id || null,
-      status: data.status || 'open',
-      pending: progress.pending,
-      completed: progress.completed,
-      total: progress.total,
+    const declared = declaredPriority(data);
+    entries.push({
+      row,
+      data,
+      progress,
+      finished: progress.pending === 0,
+      source: declared === null ? 'size' : 'declared',
+      priority: declared === null ? progress.total : declared,
     });
   }
+  entries.sort(compareQueue);
+
+  const batches = entries.map((entry, index) => ({
+    batch_id: entry.row.id,
+    status: entry.data.status || 'open',
+    pending: entry.progress.pending,
+    completed: entry.progress.completed,
+    total: entry.progress.total,
+    priority: entry.priority,
+    start_here: index === 0,
+  }));
   return { counts: { pending, completed, total: pending + completed }, batches };
 }
 

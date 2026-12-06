@@ -279,6 +279,108 @@ test('individual labels persist, skip stays distinct from negative, and complete
   assert.deepEqual(summary.data.counts, { pending: 0, completed: 3, total: 3 });
 });
 
+test('the queue head is declared: the smallest unfinished set is position 1 and stays there', async () => {
+  const db = await workspaceWithEval();
+
+  const set = async (clientBatchId, count, extra = {}) => {
+    const batchId = await batch(db, clientBatchId, extra);
+    const items = [];
+    for (let i = 0; i < count; i += 1) {
+      items.push(await submitItem(db, batchId, `${clientBatchId}/${i}`, {
+        output_text: `${clientBatchId} example ${i}`,
+        group_id: `${clientBatchId}_g${i}`,
+        dataset_classification: { origin: 'synthetic-fixture' },
+      }));
+    }
+    return { batchId, items };
+  };
+  const status = async () => (await api(db, 'GET', '/evaluation/status')).data;
+
+  // Inserted oldest first, so the previous `created_at DESC` order would have put the
+  // anchor LAST and the newest import first. Three batches, not two.
+  const anchor = await set('rsi-v1-anchor', 2);
+  const corpus = await set('rsi-v1-corpus', 5);
+  const extra = await set('second-import', 3);
+
+  const first = await status();
+  assert.deepEqual(first.batches.map((entry) => entry.batch_id),
+    [anchor.batchId, extra.batchId, corpus.batchId],
+    'the smallest unfinished set is position 1 regardless of import order');
+  assert.deepEqual(first.batches.map((entry) => entry.start_here), [true, false, false],
+    'exactly one batch is declared as the head');
+  assert.equal(first.batches[0].pending, 2);
+  assert.deepEqual(first.counts, { pending: 10, completed: 0, total: 10 });
+
+  // The summary is a blind surface: counts plus a declared position only.
+  const serialized = JSON.stringify(first.batches);
+  for (const forbidden of ['experiment', 'variant', 'baseline', 'candidate', 'name', 'title']) {
+    assert.equal(serialized.includes(forbidden), false, `the queue summary leaks ${forbidden}`);
+  }
+
+  // Grading must not re-sort the queue underfoot. After three corpus judgments its
+  // remaining count (2) is below the second import's (3); a remaining-count rule
+  // would promote it, the declared size rule does not move.
+  for (const itemId of corpus.items.slice(0, 3)) {
+    const graded = await api(db, 'POST', `/evaluation/items/${itemId}/labels`, { label: 'useful' });
+    assert.equal(graded.status, 201, JSON.stringify(graded.data));
+  }
+  const mid = await status();
+  assert.deepEqual(mid.batches.map((entry) => entry.batch_id),
+    [anchor.batchId, extra.batchId, corpus.batchId],
+    'the head does not chase the remaining count mid-session');
+  assert.equal(mid.batches[2].pending, 2);
+
+  // Finish the anchor: it becomes history at the back and the next unfinished set
+  // takes position 1 — the completed set is not reordered into the middle.
+  for (const itemId of anchor.items) {
+    const graded = await api(db, 'POST', `/evaluation/items/${itemId}/labels`, { label: 'not_useful' });
+    assert.equal(graded.status, 201, JSON.stringify(graded.data));
+  }
+  const after = await status();
+  assert.deepEqual(after.batches.map((entry) => entry.batch_id),
+    [extra.batchId, corpus.batchId, anchor.batchId]);
+  assert.equal(after.batches[0].start_here, true);
+  assert.equal(after.batches[2].batch_id, anchor.batchId, 'the finished set is last, not in the middle');
+  assert.deepEqual(
+    { pending: after.batches[2].pending, completed: after.batches[2].completed, total: after.batches[2].total },
+    { pending: 0, completed: 2, total: 2 },
+  );
+});
+
+test('an importer can pin a set at the head with an explicit presentation.priority', async () => {
+  const db = await workspaceWithEval();
+  const small = await batch(db, 'small-set');
+  const pinned = await batch(db, 'pinned-set', { priority: 0 });
+
+  await submitItem(db, small, 's/1', {
+    output_text: 'The only example in the small set', group_id: 'gs',
+    dataset_classification: { origin: 'synthetic-fixture' },
+  });
+  const pinnedItems = [];
+  for (let i = 0; i < 4; i += 1) {
+    pinnedItems.push(await submitItem(db, pinned, `p/${i}`, {
+      output_text: `Pinned example ${i}`, group_id: `gp${i}`,
+      dataset_classification: { origin: 'synthetic-fixture' },
+    }));
+  }
+
+  // Without a declaration the one-item set would be the head (smallest first); the
+  // declaration overrides size, which is the point of declaring one.
+  const first = await api(db, 'GET', '/evaluation/status');
+  assert.deepEqual(first.data.batches.map((entry) => entry.batch_id), [pinned, small]);
+  assert.equal(first.data.batches[0].priority, 0);
+  assert.equal(first.data.batches[0].start_here, true);
+
+  // A declaration orders work; it does not keep a finished set at the head.
+  for (const itemId of pinnedItems) {
+    const graded = await api(db, 'POST', `/evaluation/items/${itemId}/labels`, { label: 'useful' });
+    assert.equal(graded.status, 201, JSON.stringify(graded.data));
+  }
+  const after = await api(db, 'GET', '/evaluation/status');
+  assert.deepEqual(after.data.batches.map((entry) => entry.batch_id), [small, pinned]);
+  assert.equal(after.data.batches[0].start_here, true);
+});
+
 test('a paired choice is translated server-side and the export resolves it to the real variant', async () => {
   const db = await workspaceWithEval();
   const batchId = await batch(db, 'paired-batch');

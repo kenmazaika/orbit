@@ -15,6 +15,10 @@
 .ev-progress{font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:#8b8394;white-space:nowrap}
 .ev-batch{display:inline-flex;align-items:center;gap:8px;font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:#8b8394}
 .ev-batch select{font:inherit;font-family:var(--sans,system-ui,sans-serif);font-size:.8rem;letter-spacing:0;text-transform:none;color:#171619;border:1px solid #d9d3df;border-radius:7px;padding:6px 8px;background:#fff}
+.ev-head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ev-start{font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.1em;text-transform:uppercase;color:#5c5563;background:#f4f1ec;border:1px solid #e3ddd4;border-radius:999px;padding:6px 11px;white-space:nowrap}
+.ev-start-go{cursor:pointer;color:#3f3a44;background:#fff}
+.ev-start-go:hover{background:#f7f5f1}
 .ev-saved{margin:12px 0 0;color:#2c6e4f;font-size:.82rem}
 .ev-error{margin:12px 0 0;color:#a3271f;font-size:.85rem}
 .ev-empty{margin:22px 0;color:#6b6473;font-size:.92rem}

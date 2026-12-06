@@ -51,6 +51,16 @@ test('the grading presentation never renders identity, model, experiment or the 
   }
 });
 
+test('the head of the queue is marked "Start here" with its pending count', () => {
+  const src = stripComments(read('react/src/evaluation-ui.tsx'));
+  // The head comes from the server's declared flag, not from array position, and the
+  // cue carries a count — never a batch name, experiment or arm identity.
+  assert.match(src, /batch\.start_here/);
+  assert.match(src, /Start here/);
+  assert.match(src, /head\.pending/);
+  assert.equal(/batch\.name/.test(src), false, 'the grading surface renders no batch name');
+});
+
 test('a pair is shown as two display positions, never as canonical A/B', () => {
   const src = read('react/src/evaluation-ui.tsx');
   // The left/right projection is what the server sends; the canonical mapping is

@@ -28,7 +28,8 @@ if [ "$REMOTE" = 1 ] && [ "$YES_REMOTE" != 1 ]; then
   exit 3
 fi
 
-SQL="DROP TABLE IF EXISTS obj_agent_actions;
+SQL="DROP TABLE IF EXISTS obj_workflow_installations;
+DROP TABLE IF EXISTS obj_agent_actions;
 DROP TABLE IF EXISTS obj_events;
 DROP TABLE IF EXISTS obj_relationships;
 DROP TABLE IF EXISTS obj_revisions;

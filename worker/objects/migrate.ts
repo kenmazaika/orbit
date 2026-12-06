@@ -429,6 +429,24 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       continue;
     }
 
+    // Workflow installations carry their own payload. They never touch the
+    // artifact tables, so they must not fall through to the artifact projection
+    // below (which would treat the installation id as an artifact id).
+    if (String(a.action || '').startsWith('workflow.')) {
+      out.push({
+        id: a.id,
+        action: a.action,
+        kind: 'workflow',
+        object_id: a.object_id,
+        workflow_installation_id: a.object_id,
+        workflow_definition_id: a.workflow || input.workflowDefinitionId || null,
+        status: a.status,
+        attempts: a.attempts || 0,
+        input: { ...input },
+      });
+      continue;
+    }
+
     const base = input.base_revision_id
       ? await first(db, 'SELECT id, number, content AS markdown FROM obj_revisions WHERE id = ?', input.base_revision_id)
       : null;

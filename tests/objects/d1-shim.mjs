@@ -6,7 +6,7 @@ const MIGRATIONS = [
   '0001_objects_core.sql', '0002_artifacts.sql', '0003_inbox.sql', '0004_dispatches.sql',
   '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
   '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
-  '0021_runner_activity.sql',
+  '0021_runner_activity.sql', '0022_workflow_provenance.sql',
 ];
 
 export function makeDb() {
@@ -18,6 +18,21 @@ export function makeDb() {
   for (const file of MIGRATIONS) {
     raw.exec(readFileSync(new URL(`../../migrations/objects/${file}`, import.meta.url), 'utf8'));
   }
+  return wrapDb(raw);
+}
+
+/**
+ * Open an existing D1-shaped SQLite file (for example a `wrangler d1 export` copy of
+ * production) behind the same D1 interface the worker expects. No schema is created:
+ * the file is authoritative, so a replica test exercises the real database.
+ */
+export function makeDbAt(path) {
+  const raw = new DatabaseSync(path);
+  raw.exec('PRAGMA foreign_keys = OFF');
+  return wrapDb(raw);
+}
+
+export function wrapDb(raw) {
   const wrap = (sql, args = []) => ({
     async first() { return raw.prepare(sql).get(...normalize(args)) ?? null; },
     async all() { return { results: raw.prepare(sql).all(...normalize(args)) }; },

@@ -5,10 +5,11 @@ import { first, all, run, batch, stmt, type Db } from './repo.ts';
 import {
   DEFAULT_WORKSPACE, KINDS, LEGACY_ACTION_STATUS, ACTION_TO_LEGACY,
   clampText, nowIso, uuid, sha256, json, LEASE_MS, WORKFLOWS, workflowResultKind,
-  MAX_ATTEMPTS, BACKOFF_BASE_MS, BACKOFF_MAX_MS,
+  MAX_ATTEMPTS, BACKOFF_BASE_MS, BACKOFF_MAX_MS, IMMUTABLE_OBJECT_KINDS, PROTECTED_OBJECT_KINDS,
 } from './types.ts';
 import { anchorFindings, splitBlocks } from './markdown-blocks.ts';
 import { workflowKindsFor } from './workflows.ts';
+import { normalizeProvenance, provenanceState } from './provenance.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -82,6 +83,7 @@ export async function getObjectBySlug(db: Db, principal: Principal, kind: string
 
 export async function listObjects(db: Db, principal: Principal, opts: {
   kind?: string; status?: string; limit?: number; offset?: number; order?: 'asc' | 'desc';
+  excludeKinds?: string[];
 } = {}) {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
   const offset = Math.max(opts.offset ?? 0, 0);
@@ -89,6 +91,13 @@ export async function listObjects(db: Db, principal: Principal, opts: {
   const args: any[] = [principal.workspaceId];
   if (opts.kind) { where.push('kind = ?'); args.push(opts.kind); }
   if (opts.status) { where.push('status = ?'); args.push(opts.status); }
+  // Judgment/evaluation kinds are readable only through their dedicated,
+  // human-authorized routes. This keeps them out of a generic list even when the
+  // caller asks for no kind filter at all.
+  if (opts.excludeKinds?.length) {
+    where.push(`kind NOT IN (${opts.excludeKinds.map(() => '?').join(',')})`);
+    args.push(...opts.excludeKinds);
+  }
   const dir = opts.order === 'asc' ? 'ASC' : 'DESC';
   const rows = await all(db,
     `SELECT * FROM obj_objects WHERE ${where.join(' AND ')}
@@ -101,6 +110,7 @@ export async function updateObject(db: Db, principal: Principal, id: string, pat
 }) {
   const current = await getObject(db, principal, id);
   if (!current) return null;
+  if (IMMUTABLE_OBJECT_KINDS.includes(current.kind)) return { error: 'immutable_object' as const };
   const data = patch.data === undefined ? current.data : { ...current.data, ...patch.data };
   await run(db,
     `UPDATE obj_objects SET title = ?, status = ?, data_json = ?, updated_at = ?
@@ -111,12 +121,16 @@ export async function updateObject(db: Db, principal: Principal, id: string, pat
 }
 
 function hydrate(row: any) {
+  const provenance = json(row.provenance_json, null);
   return {
     id: row.id, workspaceId: row.workspace_id, kind: row.kind,
     externalId: row.external_id, slug: row.slug, title: row.title, status: row.status,
     data: json(row.data_json), createdAt: row.created_at, updatedAt: row.updated_at,
     createdBy: row.created_by, currentRevisionId: row.current_revision_id,
     revisionCount: row.revision_count, legacyTable: row.legacy_table,
+    // Absent provenance is an explicit unknown, never an empty or guessed record.
+    provenance,
+    provenanceState: provenanceState(provenance),
   };
 }
 
@@ -212,10 +226,18 @@ export async function createDispatchDraft(db: Db, principal: Principal, input: {
   slug: string; title: string; content: string; summary?: string; tags?: string[];
   sourceUrls?: string[]; author?: string; publishedAt?: string | null; legacyPath?: string | null;
   idempotencyKey?: string | null; source?: string; createdAt?: string;
+  provenance?: any; requireProvenance?: boolean;
 }) {
   const slug = String(input.slug || '').trim();
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return { error: 'bad_slug' as const };
   if (!String(input.title || '').trim()) return { error: 'missing_title' as const };
+  let provenance = null;
+  if (input.provenance !== undefined && input.provenance !== null) {
+    const normalized = normalizeProvenance(input.provenance);
+    if ('error' in normalized) return { error: 'invalid_provenance' as const, detail: normalized };
+    provenance = normalized.provenance;
+  }
+  if (input.requireProvenance && !provenance) return { error: 'provenance_required' as const };
   const hash = await sha256(String(input.content || ''));
   const existing = await getDispatchObject(db, principal, slug);
   if (existing) {
@@ -228,6 +250,7 @@ export async function createDispatchDraft(db: Db, principal: Principal, input: {
   const at = input.createdAt || nowIso();
   const id = uuid();
   const revisionId = uuid();
+  const provenanceJson = provenance ? JSON.stringify(provenance) : null;
   const data = dispatchMetadata({
     slug, summary: input.summary, tags: input.tags, source_urls: input.sourceUrls,
     author: input.author, published_at: input.publishedAt || null, archived_at: null,
@@ -236,14 +259,15 @@ export async function createDispatchDraft(db: Db, principal: Principal, input: {
   await batch(db, [
     stmt(db, `INSERT INTO obj_objects
       (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at,
-       created_by, current_revision_id, revision_count, legacy_table)
-      VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, 1, ?)`,
+       created_by, current_revision_id, revision_count, provenance_json, legacy_table)
+      VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, 1, ?, ?)`,
       id, principal.workspaceId, KINDS.dispatch, slug, slug, clampText(input.title, 500),
-      JSON.stringify(data), at, at, principal.id, revisionId, input.legacyPath ? 'src/content/notes' : null),
+      JSON.stringify(data), at, at, principal.id, revisionId, provenanceJson,
+      input.legacyPath ? 'src/content/notes' : null),
     stmt(db, `INSERT INTO obj_revisions
-      (id, object_id, number, content, content_hash, source, actor, created_at, status)
-      VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'draft')`,
-      revisionId, id, String(input.content || ''), hash, input.source || 'api', principal.id, at),
+      (id, object_id, number, content, content_hash, source, actor, created_at, status, provenance_json)
+      VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'draft', ?)`,
+      revisionId, id, String(input.content || ''), hash, input.source || 'api', principal.id, at, provenanceJson),
     stmt(db, `INSERT INTO obj_events
       (id, workspace_id, object_id, type, actor, payload_json, created_at)
       VALUES (?, ?, ?, 'dispatch.created', ?, ?, ?)`,
@@ -328,18 +352,32 @@ export async function archiveDispatch(db: Db, principal: Principal, idOrSlug: st
 
 export async function createRevision(db: Db, principal: Principal, objectId: string, input: {
   content: string; source?: string; actor?: string; expectedRevisionId?: string | null;
-  id?: string; createdAt?: string; status?: string;
+  id?: string; createdAt?: string; status?: string; provenance?: any; requireProvenance?: boolean;
 }) {
   const object = await getObject(db, principal, objectId);
   if (!object) return { error: 'not_found' as const };
+  if (PROTECTED_OBJECT_KINDS.includes(object.kind)) return { error: 'immutable_object' as const };
+
+  // Provenance is validated before any write. Unknown fields are kept as null;
+  // invalid refs (paths, conversation text, bad hashes) are refused.
+  let provenance = null;
+  if (input.provenance !== undefined && input.provenance !== null) {
+    const normalized = normalizeProvenance(input.provenance);
+    if ('error' in normalized) return { error: 'invalid_provenance' as const, detail: normalized };
+    provenance = normalized.provenance;
+  }
+  if (input.requireProvenance && !provenance) return { error: 'provenance_required' as const };
+
   if (input.id) {
     const existing = await first(db,
-      'SELECT id, number, content_hash, source, actor, created_at FROM obj_revisions WHERE id = ? AND object_id = ?',
+      'SELECT id, number, content_hash, source, actor, created_at, provenance_json FROM obj_revisions WHERE id = ? AND object_id = ?',
       input.id, objectId);
     if (existing) return {
       revision: {
         id: existing.id, number: existing.number, sha256: existing.content_hash,
         source: existing.source, actor: existing.actor, createdAt: existing.created_at,
+        provenance: json(existing.provenance_json, null),
+        provenanceState: provenanceState(existing.provenance_json),
       }, duplicate: true,
     };
   }
@@ -362,32 +400,46 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
   const source = input.source || 'feedback';
   const actor = input.actor || principal.id;
   const status = input.status || 'published';
+  const provenanceJson = provenance ? JSON.stringify(provenance) : null;
   const stmts = [
     stmt(db, `INSERT INTO obj_revisions
-        (id, object_id, number, content, content_hash, source, actor, created_at, legacy_id, base_revision_id, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, object_id, number, content, content_hash, source, actor, created_at, legacy_id, base_revision_id, status, provenance_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, objectId, number, content, hash, source, actor, at,
-      input.id || null, object.currentRevisionId || null, status),
-    stmt(db, `UPDATE obj_objects SET current_revision_id = ?, revision_count = ?, updated_at = ?
+      input.id || null, object.currentRevisionId || null, status, provenanceJson),
+    // The object copy always mirrors the current revision. A revision with no
+    // provenance therefore leaves the object copy NULL rather than a stale value.
+    stmt(db, `UPDATE obj_objects SET current_revision_id = ?, revision_count = ?, updated_at = ?, provenance_json = ?
               WHERE id = ? AND workspace_id = ?`,
-      id, number, at, objectId, principal.workspaceId),
+      id, number, at, provenanceJson, objectId, principal.workspaceId),
   ];
   await batch(db, stmts);
-  return { revision: { id, number, sha256: hash, source, actor, createdAt: at }, duplicate: false };
+  return {
+    revision: {
+      id, number, sha256: hash, source, actor, createdAt: at,
+      provenance, provenanceState: provenance ? provenance.provenance_completeness : 'unknown',
+    }, duplicate: false,
+  };
 }
 
 export async function listRevisions(db: Db, principal: Principal, objectId: string) {
   const object = await getObject(db, principal, objectId);
   if (!object) return null;
-  return all(db,
-    `SELECT id, number, content_hash, source, actor, created_at, status
+  const rows = await all(db,
+    `SELECT id, number, content_hash, source, actor, created_at, status, provenance_json
        FROM obj_revisions WHERE object_id = ? ORDER BY number ASC`, objectId);
+  return rows.map((row: any) => ({
+    ...row,
+    provenance: json(row.provenance_json, null),
+    provenanceState: provenanceState(row.provenance_json),
+  }));
 }
 
 export async function getRevision(db: Db, principal: Principal, objectId: string, revisionId: string) {
   const object = await getObject(db, principal, objectId);
   if (!object) return null;
-  return first(db, 'SELECT * FROM obj_revisions WHERE id = ? AND object_id = ?', revisionId, objectId);
+  const row: any = await first(db, 'SELECT * FROM obj_revisions WHERE id = ? AND object_id = ?', revisionId, objectId);
+  return row ? { ...row, provenance: json(row.provenance_json, null), provenanceState: provenanceState(row.provenance_json) } : null;
 }
 
 // ------------------------------------------------------------ relations ---
@@ -654,6 +706,29 @@ function plainSummary(text: string): string {
     .slice(0, 180);
 }
 
+/**
+ * Content identity for a revisionless inbox projection.
+ *
+ * Inbox items carry no revisions, but feedback must still bind to what the person
+ * actually saw. The hash covers the projected content (title, summary, body, choices,
+ * instruction, label, details) and is stored as `source_hash` when the item is created
+ * or updated, so a later edit changes the identity instead of silently re-pointing
+ * existing feedback at new content.
+ */
+export async function inboxSourceHash(title: string, data: any = {}) {
+  const actions = Array.isArray(data.actions) ? data.actions : [];
+  const payload = JSON.stringify({
+    title: String(title || ''),
+    summary: String(data.summary || ''),
+    body: String(data.body || ''),
+    instruction: data.instruction ?? null,
+    label: String(data.label || ''),
+    details: data.details ?? null,
+    actions: actions.map((a: any) => String(a?.label ?? a ?? '')),
+  });
+  return sha256(payload);
+}
+
 export function inboxView(object: any) {
   const d = object.data || {};
   const outbox = Boolean(d.outbox) || ['completed', 'closed', 'dismissed', 'outboxed'].includes(object.status);
@@ -684,6 +759,9 @@ export function inboxView(object: any) {
     status: outbox && ['closed', 'dismissed', 'outboxed'].includes(object.status) ? 'outbox' : object.status,
     disposition: d.disposition || null,
     source_path: d.source_path || '',
+    // Feedback target identity. Legacy projections that never declared a hash expose
+    // null rather than a guess: a rating may not attach to content we cannot pin.
+    content_hash: d.source_hash || null,
     details: d.details && typeof d.details === 'object' ? d.details : null,
     label: d.label || '',
     work_id: d.work_id || null,
@@ -714,17 +792,21 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
     if (existing) return { item: inboxView(existing), already_exists: true };
   }
   let object: any;
+  const title = clampText(input.title, 500) || '(untitled)';
+  const data = {
+    body: clampText(input.body, 20000), summary: clampText(input.summary, 2000), actions: choices,
+    instruction: input.instruction == null ? null : clampText(input.instruction, 4000),
+    selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
+    details: input.details && typeof input.details === 'object' ? input.details : null,
+    label: clampText(input.label || '', 80),
+  };
+  // The projection's content identity, so a first rating can attach to what is shown.
+  const created = { ...data, source_hash: await inboxSourceHash(title, data) };
   try {
     object = await createObject(db, principal, {
       kind: input.type === 'decision' ? KINDS.decision : KINDS.inbox,
-      title: clampText(input.title, 500) || '(untitled)', externalId: input.externalId || null,
-      status: 'pending', data: {
-        body: clampText(input.body, 20000), summary: clampText(input.summary, 2000), actions: choices,
-        instruction: input.instruction == null ? null : clampText(input.instruction, 4000),
-        selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
-        details: input.details && typeof input.details === 'object' ? input.details : null,
-        label: clampText(input.label || '', 80),
-      },
+      title, externalId: input.externalId || null,
+      status: 'pending', data: created,
     });
   } catch (e) {
     if (input.externalId) {
@@ -751,11 +833,15 @@ export async function updateInboxItem(db: Db, principal: Principal, id: string, 
     ...(patch.details === undefined ? {} : { details: patch.details && typeof patch.details === 'object' ? patch.details : null }),
     ...(patch.label === undefined ? {} : { label: clampText(patch.label, 80) }),
   };
+  const title = patch.title === undefined ? object.title : clampText(patch.title, 500);
+  // Editing the projection changes its identity: existing feedback stays bound to the
+  // content it was given for, and new feedback attaches to the current revision.
+  data.source_hash = await inboxSourceHash(title, data);
   await run(db, 'UPDATE obj_objects SET title = ?, data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
-    patch.title === undefined ? object.title : clampText(patch.title, 500),
+    title,
     JSON.stringify(data), nowIso(), object.id, principal.workspaceId);
   await recordEvent(db, principal, { objectId: object.id, type: 'inbox.updated', payload: { fields: Object.keys(patch) } });
-  return { item: inboxView({ ...object, title: patch.title ?? object.title, data }) };
+  return { item: inboxView({ ...object, title, data }) };
 }
 
 export async function listInbox(db: Db, principal: Principal, scope = 'all') {
@@ -927,7 +1013,7 @@ function reviewView(object: any, payload: { summary: string; findings: any[] }) 
  */
 export async function publishReview(db: Db, principal: Principal, articleId: string, input: {
   revisionId: string; workflow: string; actionId?: string | null; agent?: string;
-  summary?: string; findings?: unknown; id?: string; createdAt?: string;
+  summary?: string; findings?: unknown; id?: string; createdAt?: string; provenance?: any;
 }) {
   const artifact = await resolveArtifact(db, principal, articleId);
   if (!artifact) return { error: 'unknown_article' as const };
@@ -963,7 +1049,7 @@ export async function publishReview(db: Db, principal: Principal, articleId: str
   });
   const content = JSON.stringify({ summary, findings }, null, 0);
   const rev = await createRevision(db, principal, object!.id, {
-    content, source: 'review', actor: input.agent || principal.id,
+    content, source: 'review', actor: input.agent || principal.id, provenance: input.provenance,
   });
   if ('error' in rev) return { error: rev.error } as any;
   await addRelation(db, principal, object!.id, { toObjectId: artifact.id, relation: 'reviews' });
@@ -985,7 +1071,7 @@ export async function publishReview(db: Db, principal: Principal, articleId: str
  */
 export async function completeActionWithResult(db: Db, principal: Principal, id: string, input: {
   reply?: string; markdown?: string; review?: { summary?: string; findings?: unknown } | null;
-  token?: string; dispositions?: unknown;
+  token?: string; dispositions?: unknown; provenance?: any; requireProvenance?: boolean;
 }) {
   const action: any = await first(db,
     'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
@@ -995,6 +1081,15 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
   if (action.claim_token && action.claim_token !== input.token) return { error: 'claim_lost' as const } as any;
   if (!['claimed', 'working', 'needs_input'].includes(String(action.status))) {
     return { error: 'invalid_transition' as const } as any;
+  }
+  // Workflow actions (workflow.install/update/pause/…/run) are addressed to an
+  // installation row, not to an object. Their durable result is the observation
+  // the bridge already posted to /workflow-installations/:id/verify, so
+  // completing one is an acknowledgement of the agent's reply — requiring an
+  // obj_objects row here made every workflow operation fail with unknown_object.
+  if (String(action.action || '').startsWith('workflow.')) {
+    await completeAction(db, principal, id, { reply: input.reply, token: input.token });
+    return { ok: true, review: null, revision: null } as any;
   }
   const inputJson = json(action.input_json);
   if (!action.object_id) return { error: 'unknown_object' as const };
@@ -1011,6 +1106,7 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
       workflow: action.workflow || 'blog-critic',
       actionId: id, agent: action.agent || 'openclaw',
       summary: input.review.summary, findings: input.review.findings,
+      provenance: input.provenance,
     });
     if ('error' in res) return { error: (res as any).error } as any;
     review = res.review;
@@ -1018,6 +1114,7 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
     const res = await createRevision(db, principal, object.id, {
       content: String(input.markdown), source: action.request_kind || 'feedback',
       expectedRevisionId: inputJson.base_revision_id || null,
+      provenance: input.provenance, requireProvenance: input.requireProvenance,
     });
     if ('error' in res) return { error: (res as any).error, currentRevisionId: (res as any).currentRevisionId } as any;
     revision = res.revision;

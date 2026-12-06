@@ -22,11 +22,16 @@ import {
   backfillInbox, reconcileInbox,
   backfillDispatches, reconcileDispatches, exportDispatches,
 } from './migrate.ts';
-import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText } from './types.ts';
+import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText, PROTECTED_OBJECT_KINDS } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
 import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
+import { handleWorkflowInstallationApi } from './workflow-installations.ts';
+import { handleEvaluationApi } from './evaluation-api.ts';
 import { saveReadiness, onboardingPayload, setWorkspaceSettings, touchRunnerActivity } from './readiness.ts';
+import { createFeedbackRating, listFeedbackRatings, feedbackTagCatalog } from './feedback.ts';
+import { recordBehavioralEvent, listBehavioralEvents, BEHAVIOR_SIGNALS, BEHAVIOR_ASSERTIONS } from './behavior.ts';
+import { provenanceUnknowns } from './provenance.ts';
 
 const API = '/api/v1';
 
@@ -43,6 +48,17 @@ function same(a: string, b: string) {
   for (let i = 0; i < a.length; i++) out |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return out === 0;
 }
+
+// Judgments and evaluation records are human-only reads. Their dedicated routes
+// enforce the finer rules (a person's own labels, blind projections, export
+// scopes); the generic object surface must not become a side door for an agent
+// credential that happens to share the workspace.
+const PROTECTED_READ_KINDS: readonly string[] = [
+  KINDS.feedbackRating, KINDS.evaluationBatch, KINDS.evaluationItem,
+  KINDS.evaluationPair, KINDS.evaluationLabel,
+];
+const protectedReadDenied = (principal: Principal, kind: string) =>
+  principal.kind !== 'user' && PROTECTED_READ_KINDS.includes(kind);
 
 async function hashToken(token: string) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
@@ -111,6 +127,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const workflows = await handleWorkflowApi(request, { db, principal, agent, url, route, env });
   if (workflows) return workflows;
 
+  // Evaluation (EV-1) is its own additive, feature-gated surface. It never falls
+  // through to the generic object routes.
+  const evaluation = await handleEvaluationApi(request, { db, principal, agent, url, route, env });
+  if (evaluation) return evaluation;
+
   // Work has its own additive domain; all other routes fall through unchanged.
   const work = await handleWorkApi(request, { db, principal, agent, url, route, env });
   if (work) return work;
@@ -164,6 +185,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   if (!db) return err('db_not_configured', 503);
   await ensureWorkspace(db);
 
+  // Workflow installations (WF-1): desired configuration, agent verification and
+  // reconciliation. Mounted here so both editions share one surface.
+  const installations = await handleWorkflowInstallationApi(request, { db, principal, agent, url, route, env });
+  if (installations) return installations;
+
   // ---- connection readiness (shared by both editions) --------------------
   // The bridge reports what its startup self-check actually proved. Only an agent
   // credential may report, and only for itself: the principal id is the storage
@@ -215,6 +241,50 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     const approval = await getObject(db, principal, decodeURIComponent(approvalOne[1]));
     if (!approval || approval.kind !== 'orbit.approval') return err('not_found', 404);
     return json({ approval });
+  }
+
+  // ---- feedback ratings and behavioral observations (FB-1) ---------------
+  // Ratings are human judgments bound to one exact revision. Behavioral events are
+  // raw observations and are returned with their explicit "does not mean" rules.
+  if (route === '/feedback/tags' && request.method === 'GET') {
+    return json(feedbackTagCatalog());
+  }
+  if (route === '/feedback/ratings' && request.method === 'POST') {
+    let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const result: any = await createFeedbackRating(db, principal, {
+      targetObjectId: body.targetObjectId ? String(body.targetObjectId) : null,
+      targetRevisionId: body.targetRevisionId ? String(body.targetRevisionId) : null,
+      contentHash: body.contentHash ? String(body.contentHash) : null,
+      tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+      comment: body.comment, feedbackKind: body.feedbackKind,
+      corrects: body.corrects ? String(body.corrects) : null,
+      withdrawn: body.withdrawn === true,
+      idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : null,
+      labeledBy: body.labeledBy ? String(body.labeledBy) : undefined,
+    });
+    if (result.error) {
+      const status = result.error === 'human_only' ? 403
+        : ['unknown_revision', 'unknown_object', 'unknown_corrected_rating'].includes(result.error) ? 404
+        : result.error === 'already_superseded' || result.error === 'idempotency_conflict' ? 409 : 400;
+      return err(result.error, status, result);
+    }
+    return json(result, result.duplicate ? 200 : 201);
+  }
+  if (route === '/feedback/ratings' && request.method === 'GET') {
+    if (principal.kind !== 'user') return err('human_only', 403);
+    return json(await listFeedbackRatings(db, principal, {
+      targetObjectId: url.searchParams.get('targetObjectId') || url.searchParams.get('target_object_id'),
+      targetRevisionId: url.searchParams.get('targetRevisionId') || url.searchParams.get('target_revision_id'),
+      includeSuperseded: url.searchParams.get('includeSuperseded') !== '0',
+      order: url.searchParams.get('order') === 'desc' ? 'desc' : 'asc',
+      limit: Number(url.searchParams.get('limit') || 200),
+    }));
+  }
+  if (route === '/behavior' && request.method === 'GET') {
+    return json({
+      signals: BEHAVIOR_SIGNALS,
+      assertions: BEHAVIOR_ASSERTIONS,
+    });
   }
 
   // ---- dispatches --------------------------------------------------------
@@ -711,18 +781,61 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     return json(done);
   }
 
+  // ---- behavioral observations and provenance reads ----------------------
+  // Raw behavior is append-only. It is never converted into a rating or label here.
+  const objBehavior = route.match(/^\/objects\/([^/]+)\/behavior$/);
+  if (objBehavior && request.method === 'POST') {
+    let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const result: any = await recordBehavioralEvent(db, principal, {
+      signal: String(body.signal || ''),
+      objectId: decodeURIComponent(objBehavior[1]),
+      revisionId: body.revisionId ? String(body.revisionId) : null,
+      source: body.source ? String(body.source) : 'ui',
+      metadata: body.metadata,
+      idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : null,
+    });
+    if (result.error) return err(result.error, result.error === 'unknown_object' || result.error === 'unknown_revision' ? 404 : 400);
+    return json(result, 201);
+  }
+  if (objBehavior && request.method === 'GET') {
+    return json(await listBehavioralEvents(db, principal, {
+      objectId: decodeURIComponent(objBehavior[1]),
+      revisionId: url.searchParams.get('revisionId') || null,
+      signal: url.searchParams.get('signal') || null,
+      limit: Number(url.searchParams.get('limit') || 200),
+    }));
+  }
+  const objProvenance = route.match(/^\/objects\/([^/]+)\/provenance$/);
+  if (objProvenance && request.method === 'GET') {
+    const object = await getObject(db, principal, decodeURIComponent(objProvenance[1]));
+    if (!object) return err('not_found', 404);
+    if (protectedReadDenied(principal, object.kind)) return err('human_only', 403);
+    return json({
+      object_id: object.id,
+      provenance: object.provenance ?? null,
+      provenanceState: object.provenanceState,
+      unknowns: object.provenance ? provenanceUnknowns(object.provenance) : ['provenance'],
+    });
+  }
+
   // ---- generic objects ---------------------------------------------------
   if (route === '/objects' && request.method === 'GET') {
+    const requestedKind = url.searchParams.get('kind') || undefined;
+    if (requestedKind && protectedReadDenied(principal, requestedKind)) return err('human_only', 403);
     return json(await listObjects(db, principal, {
-      kind: url.searchParams.get('kind') || undefined,
+      kind: requestedKind,
       status: url.searchParams.get('status') || undefined,
       limit: Number(url.searchParams.get('limit') || 50),
       offset: Number(url.searchParams.get('offset') || 0),
+      excludeKinds: principal.kind === 'user' ? undefined : [...PROTECTED_READ_KINDS],
     }));
   }
   if (route === '/objects' && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
     if (!body.kind || !body.title) return err('invalid_input');
+    // Judgments and evaluation records have dedicated model paths with their own
+    // authorization and invariants. The generic create route must not forge them.
+    if (PROTECTED_OBJECT_KINDS.includes(String(body.kind))) return err('use_dedicated_route', 403);
     const workSessionId = String(body.work_session_id || '').trim();
     const intent = String(body.intent || body.artifact_intent || '').trim().toLowerCase();
     // Work-genesis artifact identity. A Work session that started from an
@@ -775,17 +888,22 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const objOne = route.match(/^\/objects\/([^/]+)$/);
   if (objOne && request.method === 'GET') {
     const object = await getObject(db, principal, decodeURIComponent(objOne[1]));
+    if (object && protectedReadDenied(principal, object.kind)) return err('human_only', 403);
     return object ? json({ object }) : err('not_found', 404);
   }
   if (objOne && request.method === 'PATCH') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
-    const object = await updateObject(db, principal, decodeURIComponent(objOne[1]), body);
+    const object: any = await updateObject(db, principal, decodeURIComponent(objOne[1]), body);
+    if (object && object.error) return err(object.error, 409);
     if (!object) return err('not_found', 404);
     await recordEvent(db, principal, { objectId: object.id, type: 'object.updated', payload: body });
     return json({ object });
   }
   const objRevs = route.match(/^\/objects\/([^/]+)\/revisions$/);
   if (objRevs && request.method === 'GET') {
+    const target = await getObject(db, principal, decodeURIComponent(objRevs[1]));
+    if (!target) return err('not_found', 404);
+    if (protectedReadDenied(principal, target.kind)) return err('human_only', 403);
     const revs = await listRevisions(db, principal, decodeURIComponent(objRevs[1]));
     return revs ? json({ revisions: revs }) : err('not_found', 404);
   }
@@ -802,8 +920,17 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       // action, same revision) resolves to the revision it already wrote instead of
       // appending a second version to the history.
       id: body.id ? String(body.id) : undefined,
+      // Provenance is written by the producing path. A revision declared as
+      // workflow-generated must carry it (the service validates the shape; no
+      // provenance is invented here).
+      provenance: body.provenance,
+      requireProvenance: body.source === 'workflow' || body.requireProvenance === true,
     });
-    if ('error' in result) return err(result.error, result.error === 'empty_content' ? 400 : 409, { currentRevisionId: (result as any).currentRevisionId });
+    if ('error' in result) {
+      const status = result.error === 'empty_content' ? 400
+        : result.error === 'provenance_required' || result.error === 'invalid_provenance' ? 400 : 409;
+      return err(result.error, status, { currentRevisionId: (result as any).currentRevisionId, detail: (result as any).detail });
+    }
     if (body.work_session_id) {
       await ensureHandoffForWork(db, principal, decodeURIComponent(objRevs[1]), String(body.work_session_id));
     }
@@ -811,6 +938,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   const objRels = route.match(/^\/objects\/([^/]+)\/relations$/);
   if (objRels && request.method === 'GET') {
+    const target = await getObject(db, principal, decodeURIComponent(objRels[1]));
+    if (target && protectedReadDenied(principal, target.kind)) return err('human_only', 403);
     const rels = await listRelations(db, principal, decodeURIComponent(objRels[1]));
     return rels ? json({ relations: rels }) : err('not_found', 404);
   }

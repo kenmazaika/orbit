@@ -29,14 +29,15 @@ function clean(value: any, max: number) {
 
 export async function listWorkflows(db: Db, principal: Principal, type?: string | null) {
   const rows = type
-    ? await all(db, `SELECT skill, label, description, workflow, synced_at FROM obj_workflows
+    ? await all(db, `SELECT skill, label, description, workflow, version, content_hash, synced_at FROM obj_workflows
         WHERE workspace_id = ? AND active = 1 AND workflow = ? ORDER BY label COLLATE NOCASE`, principal.workspaceId, type)
-    : await all(db, `SELECT skill, label, description, workflow, synced_at FROM obj_workflows
+    : await all(db, `SELECT skill, label, description, workflow, version, content_hash, synced_at FROM obj_workflows
         WHERE workspace_id = ? AND active = 1 ORDER BY workflow, label COLLATE NOCASE`, principal.workspaceId);
   return {
     workflows: rows.map((r: any) => ({
       skill: r.skill, label: r.label, description: r.description,
-      workflow: r.workflow, syncedAt: r.synced_at,
+      workflow: r.workflow, version: r.version || null, contentHash: r.content_hash || null,
+      syncedAt: r.synced_at,
     })),
   };
 }
@@ -74,7 +75,7 @@ export async function syncWorkflows(db: Db, principal: Principal, body: any) {
   if (body.workflows.length > MAX_WORKFLOWS) return bad('too_many_workflows');
   if (body.workspaceId && String(body.workspaceId) !== principal.workspaceId) return bad('workspace_mismatch', 403);
 
-  const incoming: Array<{ skill: string; workflow: string; label: string; description: string; path: string; resultKind: string }> = [];
+  const incoming: Array<{ skill: string; workflow: string; label: string; description: string; path: string; resultKind: string; version: string | null; contentHash: string | null }> = [];
   const seen = new Set<string>();
   for (const raw of body.workflows) {
     if (!raw || typeof raw !== 'object') return bad('invalid_workflow_entry');
@@ -88,6 +89,16 @@ export async function syncWorkflows(db: Db, principal: Principal, body: any) {
     if (declared && !RESULT_KINDS.includes(declared)) {
       return bad('invalid_result_kind', 400, { skill, resultKind: declared });
     }
+    // WF-1 §6.4: version is advisory, content hash is authoritative. A catalog
+    // entry without a hash stays unknown rather than assumed current.
+    const version = clean(raw.version, 40) || null;
+    if (version && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+      return bad('invalid_version', 400, { skill, version });
+    }
+    const contentHash = clean(raw.contentHash ?? raw.content_hash, 80) || null;
+    if (contentHash && !/^sha256:[0-9a-f]{64}$/.test(contentHash)) {
+      return bad('invalid_content_hash', 400, { skill });
+    }
     const key = `${workflow}:${skill}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -98,6 +109,8 @@ export async function syncWorkflows(db: Db, principal: Principal, body: any) {
       description: clean(raw.description, 400),
       path: clean(raw.path, 500),
       resultKind: declared || 'other',
+      version,
+      contentHash,
     });
   }
 
@@ -114,13 +127,15 @@ export async function syncWorkflows(db: Db, principal: Principal, body: any) {
   const at = nowIso();
   for (const w of incoming) {
     await run(db, `INSERT INTO obj_workflows
-        (workspace_id, skill, workflow, label, description, path, result_kind, active, synced_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+        (workspace_id, skill, workflow, label, description, path, result_kind, version, content_hash, active, synced_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(workspace_id, skill, workflow) DO UPDATE SET
         label = excluded.label, description = excluded.description,
         path = excluded.path, result_kind = excluded.result_kind,
+        version = excluded.version, content_hash = excluded.content_hash,
         active = 1, synced_at = excluded.synced_at`,
-    principal.workspaceId, w.skill, w.workflow, w.label, w.description, w.path, w.resultKind, at);
+    principal.workspaceId, w.skill, w.workflow, w.label, w.description, w.path, w.resultKind,
+    w.version, w.contentHash, at);
   }
 
   let deactivated = 0;

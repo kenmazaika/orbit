@@ -14,7 +14,22 @@ export const KINDS = Object.freeze({
   result: 'orbit.result',
   publication: 'orbit.publication',
   contextHandoff: 'orbit.context_handoff',
+  // Evaluation reuses the object model; these are object kinds, not new tables.
+  evaluationBatch: 'orbit.evaluation_batch',
+  evaluationItem: 'orbit.evaluation_item',
+  evaluationPair: 'orbit.evaluation_pair',
+  evaluationLabel: 'orbit.evaluation_label',
+  // Immutable judgment, distinct from the request-shaped orbit.feedback.
+  feedbackRating: 'orbit.feedback_rating',
 });
+
+// Kinds whose contents are judgments or evaluation records. They may only be
+// created/updated through their dedicated model functions, never through the
+// generic object routes (which would let a caller forge a rating or a label).
+export const IMMUTABLE_OBJECT_KINDS = Object.freeze([
+  KINDS.feedbackRating, KINDS.evaluationLabel, KINDS.evaluationItem, KINDS.evaluationPair,
+]);
+export const PROTECTED_OBJECT_KINDS = Object.freeze([...IMMUTABLE_OBJECT_KINDS, KINDS.evaluationBatch]);
 
 // What a workflow is expected to produce. The declaration fixes the output
 // contract (what the bridge must post, what the UI may show); the persisted

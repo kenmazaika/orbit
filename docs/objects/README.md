@@ -79,6 +79,14 @@ No foreign keys in phase 1 (connection-scoped in SQLite/D1; adds failure modes d
 
 Each step ends with a verification receipt (counts, hashes, route checks) and a named rollback.
 
+## Provenance, feedback ratings and evaluation (0022+)
+
+The Day-2 data contract is in [`provenance-evaluation.md`](./provenance-evaluation.md):
+PV-1 provenance, DS-1 dataset classification/eligibility/splits, FB-1 immutable
+ratings and behavioral observations, EV-1 evaluation objects and the structural
+exclusion of synthetic/held-out data from human-preference context. It also records
+the `0022` migration review and rollback.
+
 ## Risks
 
 - **Two writers during cutover.** Mitigation: one authority per step; the flag only changes reads first.

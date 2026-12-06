@@ -1,0 +1,51 @@
+/* Evaluation — a filtered view inside Inbox, not a primary surface. Quiet,
+   editorial, and deliberately plainer than the product's own cards so grading
+   never looks like the main job. */
+
+.ib-views{display:inline-flex;gap:2px;margin:16px 0 0;border:1px solid #e3dee8;background:#fff;border-radius:999px;padding:3px}
+.ib-view-btn{font:inherit;font-size:.8rem;line-height:1;border:0;background:none;color:#5c5563;border-radius:999px;padding:8px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+.ib-view-btn.on{background:#171619;color:#fff}
+.ib-count{font-family:'IBM Plex Mono',monospace;font-size:.62rem;background:#efe9f6;color:#5b2fa0;border-radius:999px;padding:2px 6px}
+.ib-view-btn.on .ib-count{background:rgba(255,255,255,.18);color:#fff}
+
+.ev-wrap{margin-top:18px}
+.ev-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;border-top:1px solid #e9e5e2;padding-top:20px}
+.ev-head h2{font-family:var(--serif,Georgia,'Iowan Old Style',serif);font-size:1.5rem;font-weight:600;margin:0 0 4px}
+.ev-sub{margin:0;color:#5c5563;font-size:.9rem;line-height:1.5;max-width:52ch}
+.ev-progress{font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:#8b8394;white-space:nowrap}
+.ev-batch{display:inline-flex;align-items:center;gap:8px;font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.08em;text-transform:uppercase;color:#8b8394}
+.ev-batch select{font:inherit;font-family:var(--sans,system-ui,sans-serif);font-size:.8rem;letter-spacing:0;text-transform:none;color:#171619;border:1px solid #d9d3df;border-radius:7px;padding:6px 8px;background:#fff}
+.ev-saved{margin:12px 0 0;color:#2c6e4f;font-size:.82rem}
+.ev-error{margin:12px 0 0;color:#a3271f;font-size:.85rem}
+.ev-empty{margin:22px 0;color:#6b6473;font-size:.92rem}
+.ev-card{margin:18px 0 0;border:1px solid #e6e1ea;border-radius:12px;padding:20px;background:#fff}
+.ev-meta{margin:0 0 12px;font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394}
+.ev-output{margin:0;font-family:var(--sans,system-ui,sans-serif);font-size:.92rem;line-height:1.6;color:#25222a;white-space:pre-wrap;overflow-wrap:anywhere;max-height:46vh;overflow:auto;background:#fbfafc;border:1px solid #ece7f0;border-radius:9px;padding:14px}
+.ev-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.ev-side h3{margin:0 0 8px;font-family:'IBM Plex Mono',monospace;font-size:.66rem;letter-spacing:.14em;color:#5c5563;font-weight:600}
+.ev-choices{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0}
+.ev-btn{font:inherit;font-size:.86rem;min-height:40px;padding:0 14px;border-radius:8px;border:1px solid #cfc9d6;background:#fff;color:#171619;cursor:pointer}
+.ev-btn:hover:not(:disabled){border-color:#a99ab8}
+.ev-btn:disabled{opacity:.55;cursor:default}
+.ev-btn.primary{border-color:#6D35C5;color:#5b2fa0;background:#f6f1fd}
+.ev-btn.skip{color:#6b6473;border-style:dashed}
+.ev-detail{margin:14px 0 0}
+.ev-detail summary{font:inherit;font-size:.82rem;color:#5c5563;cursor:pointer}
+.ev-comment{display:block;width:100%;margin:10px 0 0;font:inherit;font-size:.88rem;line-height:1.5;border:1px solid #d9d3df;border-radius:8px;padding:10px;resize:vertical;color:#171619}
+.ev-tags{margin:14px 0 0;border-top:1px solid #f0ecf4;padding-top:12px}
+.ev-tag-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 8px}
+.ev-tag-dim{font-family:'IBM Plex Mono',monospace;font-size:.56rem;letter-spacing:.1em;text-transform:uppercase;color:#a39aad;min-width:86px}
+.ev-tag{display:inline-flex;align-items:center;gap:5px;font-size:.76rem;border:1px solid #e0dbe5;border-radius:999px;padding:4px 9px;color:#4a4352;cursor:pointer;background:#fff}
+.ev-tag.on{border-color:#6D35C5;background:#f6f1fd;color:#5b2fa0}
+.ev-tag input{display:none}
+.ev-remaining{margin:16px 0 0;font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.08em;text-transform:uppercase;color:#a39aad}
+.ev-truncated{color:#8b8394;font-style:italic}
+.ev-empty-output{color:#8b8394}
+
+@media (max-width:640px){
+  .ev-pair{grid-template-columns:1fr}
+  .ev-card{padding:14px}
+  .ev-choices{display:grid;grid-template-columns:1fr 1fr}
+  .ev-btn{width:100%}
+  .ev-output{max-height:36vh}
+}

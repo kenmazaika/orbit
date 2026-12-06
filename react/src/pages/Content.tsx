@@ -1,8 +1,9 @@
 import React from 'react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api } from '../api';
 import { feedRows, sortFeed, provenanceBadge, isExternal } from '../feed-provenance';
+import { FeedbackControl } from '../feedback';
+import { targetFromFeedRow } from '../feedback-model.js';
 import { startWorkFromSource } from './Work';
 import WorkStatus from '../components/WorkStatus';
 import { Markdown, fmtDate, useSaved } from '../lib';
@@ -55,16 +56,19 @@ export default function Feed() {
         {items.map((n: any) => {
           const badge = provenanceBadge(n);
           return (
-            <Link className="fd-item" key={n.slug} to={`/notes/${n.slug}`}>
-              <p className="fd-meta">
-                <span>{n.category || 'Update'}</span>
-                <em>{fmtDate(n.pubDate)}</em>
-                {badge ? <span className={`fd-src${isExternal(n) ? ' is-external' : ''}`}>{badge}</span> : null}
-              </p>
-              <h2 className="fd-title">{n.title}</h2>
-              {(n.description || n.summary) ? <p className="fd-excerpt">{n.description || n.summary}</p> : null}
-              {n.minutes ? <span className="fd-time">{n.minutes} min read</span> : null}
-            </Link>
+            <div className="fd-item" key={n.slug}>
+              <Link className="fd-item-link" to={`/notes/${n.slug}`}>
+                <p className="fd-meta">
+                  <span>{n.category || 'Update'}</span>
+                  <em>{fmtDate(n.pubDate)}</em>
+                  {badge ? <span className={`fd-src${isExternal(n) ? ' is-external' : ''}`}>{badge}</span> : null}
+                </p>
+                <h2 className="fd-title">{n.title}</h2>
+                {(n.description || n.summary) ? <p className="fd-excerpt">{n.description || n.summary}</p> : null}
+                {n.minutes ? <span className="fd-time">{n.minutes} min read</span> : null}
+              </Link>
+              <FeedbackControl target={targetFromFeedRow(n)} label={`Feedback on ${n.title}`} />
+            </div>
           );
         })}
       </div>
@@ -94,78 +98,6 @@ export function Saved() {
           <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category || 'Note'}</span></div></Link>
         <button className="save-btn is-saved" onClick={() => toggle(n.slug)}>Remove</button></div>)}
   </div></div>;
-}
-
-
-const FB_TYPES = [
-  { id: 'useful', label: 'Useful' },
-  { id: 'already_knew', label: 'Already knew this' },
-  { id: 'not_relevant', label: 'Not relevant' },
-  { id: 'acted_on', label: 'Acted on it' },
-] as const;
-
-function fbKey(slug: string) { return `orbit-fb:${slug}`; }
-
-function NoteFeedback({ slug }: { slug: string }) {
-  const [sent, setSent] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(fbKey(slug)) || '[]'); } catch { return []; }
-  });
-  const [pending, setPending] = useState<string | null>(null);
-  const [comment, setComment] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  async function send(type: string) {
-    setBusy(true); setErr(null);
-    const eventId = (crypto as any).randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    try {
-      await api(`/dispatches/${encodeURIComponent(slug)}/feedback`, {
-        method: 'POST',
-        body: JSON.stringify({ type, comment: comment.trim() || null, event_id: eventId, source: 'orbit-web' }),
-      });
-      const next = Array.from(new Set([...sent, type]));
-      setSent(next); localStorage.setItem(fbKey(slug), JSON.stringify(next));
-      setPending(null); setComment('');
-    } catch (e: any) {
-      setErr(e?.status === 401 ? 'Sign in to save feedback.' : 'Could not save — try again.');
-    }
-    setBusy(false);
-  }
-
-  return (
-    <div className="fb-strip">
-      <span className="fb-q">Was this useful?</span>
-      <div className="fb-chips">
-        {FB_TYPES.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`fb-chip${sent.includes(t.id) ? ' is-sent' : ''}${pending === t.id ? ' is-picked' : ''}`}
-            disabled={busy}
-            onClick={() => setPending(pending === t.id ? null : t.id)}
-          >
-            {sent.includes(t.id) ? '\u2713 ' : ''}{t.label}
-          </button>
-        ))}
-      </div>
-      {pending && (
-        <div className="fb-comment">
-          <input
-            className="fb-input"
-            placeholder="Add a note (optional)"
-            value={comment}
-            maxLength={500}
-            onChange={(e) => setComment(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !busy) send(pending); }}
-          />
-          <button className="fb-send" type="button" disabled={busy} onClick={() => send(pending)}>
-            {busy ? 'Saving…' : 'Send'}
-          </button>
-        </div>
-      )}
-      {err && <span className="fb-err">{err}</span>}
-    </div>
-  );
 }
 
 
@@ -238,7 +170,10 @@ export function NotePage() {
         <button className="work-on" type="button" onClick={workOnThis} disabled={working}>{working ? 'Starting…' : 'Work on this →'}</button>
         {workErr && <span className="work-err">{workErr}</span>}
       </div>
-      <NoteFeedback slug={note.slug} />
+      <FeedbackControl
+        target={{ objectId: remote.id, revisionId: remote.currentRevisionId, contentHash: remote.content_hash }}
+        label="Feedback on this dispatch"
+      />
     </article>
   );
 }

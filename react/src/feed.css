@@ -6,6 +6,9 @@
 .fd-list{margin-top:8px}
 .fd-item{display:block;padding:26px 0;border-bottom:1px solid #e9e5e2;color:inherit}
 .fd-item:last-child{border-bottom:0}
+/* The row body is the link; the feedback control sits beside it, never inside it. */
+.fd-item-link{display:block;color:inherit;text-decoration:none}
+.fd-item-link:hover .fd-title{color:var(--purple,#6D35C5)}
 .fd-meta{display:flex;gap:10px;align-items:baseline;margin:0 0 8px;font-family:'IBM Plex Mono',monospace;font-size:.62rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394}
 .fd-meta em{font-style:normal;color:#a49daa}
 /* Provenance badge — only external content carries one, and it is loud on purpose. */

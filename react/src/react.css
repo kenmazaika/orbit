@@ -171,20 +171,8 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .artifact-page .sheet.max .sheet-list { max-height: calc(100dvh - var(--composer) - 120px - env(safe-area-inset-bottom)) !important; }
 .artifact-page .nav { margin-top: 6px; padding-top: 6px; }
 
-/* note feedback — small, quiet, mobile-first */
-.fb-strip { display:flex; flex-direction:column; gap:8px; margin:22px 0 8px; padding-top:14px; border-top:1px solid var(--line, #e7e3e1); }
-.fb-q { font-size:12px; letter-spacing:.02em; color:var(--muted, #6b6664); }
-.fb-chips { display:flex; flex-wrap:wrap; gap:6px; }
-.fb-chip { font:inherit; font-size:12px; padding:5px 10px; border-radius:999px; border:1px solid var(--line, #ddd8d6); background:transparent; color:var(--ink, #171619); cursor:pointer; }
-.fb-chip:hover { background:rgba(0,0,0,.03); }
-.fb-chip.is-picked { border-color:var(--ink, #171619); }
-.fb-chip.is-sent { opacity:.65; }
-.fb-chip:disabled { cursor:default; }
-.fb-comment { display:flex; gap:6px; align-items:center; }
-.fb-input { flex:1; font:inherit; font-size:13px; padding:7px 10px; border:1px solid var(--line, #ddd8d6); border-radius:8px; background:transparent; color:inherit; }
-.fb-send { font:inherit; font-size:12px; padding:7px 12px; border-radius:8px; border:1px solid var(--ink, #171619); background:var(--ink, #171619); color:#fff; cursor:pointer; }
-.fb-send:disabled { opacity:.5; cursor:default; }
-.fb-err { font-size:12px; color:#a4311f; }
+/* Note / Feed / Inbox feedback now lives in feedback.css (the FB-1 rating model).
+   The old localStorage strip was removed with the legacy dispatch-feedback call. */
 
 /* ---------------------------------------------------------------- Work --- */
 .work-on { font: inherit; font-size: .68rem; font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase;
@@ -585,7 +573,7 @@ body.artifact-body { overflow-x: clip; }
 .anew button:disabled { opacity: .45; }
 .aerror { color: #a83b3b; font-size: .82rem; margin: 0 0 10px; }
 /* ------------------------------------------------------------ welcome --- */
-.wel-wrap { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); }
+.wel-wrap { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px calc(104px + env(safe-area-inset-bottom, 0px)); background: var(--bg); }
 .wel-card { width: 100%; max-width: 560px; }
 .wel-kicker { font-family: var(--mono); font-size: .56rem; letter-spacing: .18em; text-transform: uppercase; color: var(--violet); margin: 0 0 8px; }
 .wel-card h1 { font-family: var(--serif); font-size: clamp(1.7rem, 6vw, 2.2rem); line-height: 1.12; letter-spacing: -.02em; margin: 0 0 8px; }

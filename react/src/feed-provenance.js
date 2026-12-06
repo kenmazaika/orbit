@@ -53,6 +53,11 @@ export function feedRows(dispatches) {
       return {
         slug: String(d.slug),
         title: String(d.title),
+        // Feedback target identity. The row is only rateable against the revision the
+        // API rendered; a dispatch without one offers no reaction rather than guessing.
+        id: d.id ? String(d.id) : null,
+        revisionId: d.currentRevisionId || d.current_revision_id || null,
+        contentHash: d.content_hash || null,
         description: d.summary || '',
         summary: d.summary || '',
         status: d.status,

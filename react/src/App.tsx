@@ -8,6 +8,10 @@ import Inbox from './pages/Inbox';
 import WorkThread, { WorkList } from './pages/Work';
 import Settings from './pages/Settings';
 import Welcome from './pages/Welcome';
+import Workflows from './pages/Workflows';
+import WorkflowSetup from './pages/WorkflowSetup';
+import WorkflowManage from './pages/WorkflowManage';
+import WorkflowGuide from './pages/WorkflowGuide';
 import Dock from './components/Dock';
 import { MastheadNav } from './components/PrimaryNav';
 import NavMenu from './components/NavMenu';
@@ -59,6 +63,10 @@ export default function App() {
         <Route path="/work" element={<WorkList />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/welcome" element={<Welcome />} />
+        <Route path="/workflows" element={<Workflows />} />
+        <Route path="/workflows/setup/:definitionId" element={<WorkflowSetup />} />
+        <Route path="/workflows/manage/:id" element={<WorkflowManage />} />
+        <Route path="/workflows/guide" element={<WorkflowGuide />} />
         <Route path="*" element={<p className="empty">Not found.</p>} />
       </Routes>
     </Layout>

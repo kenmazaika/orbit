@@ -1,8 +1,11 @@
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, InboxItem } from '../api';
 import { plainText } from '../plain-text.js';
+import { FeedbackControl } from '../feedback';
+import { targetFromInboxItem } from '../feedback-model.js';
+import { EvaluationView } from '../evaluation-ui';
 import '../inbox.css';
 
 /* Inbox is a triage queue, not a decision form. Two outcomes: Move to Work, or
@@ -33,6 +36,19 @@ function steps(v?: string[] | string) {
 
 const FREE_TEXT = /something else|comments|feedback|other/i;
 
+/* Raw behavioral observations (FB-1 §10.4). These are appended beside the primary
+   action, never instead of it and never surfaced as an error: a triage action must
+   succeed even if the observation does not. They are not preference labels — moving
+   something to Work does not mean the recommendation was good. */
+const noteBehavior = (item: InboxItem, signal: string, metadata?: Record<string, unknown>) => {
+  const objectId = item.object_id || item.id;
+  if (!objectId) return;
+  api(`/objects/${encodeURIComponent(objectId)}/behavior`, {
+    method: 'POST',
+    body: JSON.stringify({ signal, source: 'orbit-inbox', ...(metadata ? { metadata } : {}) }),
+  }).catch(() => {});
+};
+
 export default function Inbox() {
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -42,6 +58,20 @@ export default function Inbox() {
   const [note, setNote] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState<Record<string, string>>({});
   const [err, setErr] = React.useState<Record<string, string>>({});
+
+  // Evaluation is a filtered view inside Inbox, behind the workspace gate. The
+  // default view is always the ordinary inbox, and nothing here forces a session.
+  const [params, setParams] = useSearchParams();
+  const evalStatus = useQuery({
+    queryKey: ['eval-status'],
+    queryFn: () => api('/evaluation/status'),
+    refetchInterval: 60000,
+    retry: 0,
+  });
+  const evalEnabled = Boolean(evalStatus.data?.enabled);
+  const evalPending = Number(evalStatus.data?.counts?.pending || 0);
+  // A hand-typed ?view=evaluation on a gated-off workspace still shows the inbox.
+  const view = evalEnabled && params.get('view') === 'evaluation' ? 'evaluation' : 'inbox';
 
   const active: InboxItem[] = (q.data?.active || []).filter((x: InboxItem) => !x.outbox);
   const outbox: InboxItem[] = q.data?.outbox || [];
@@ -65,6 +95,7 @@ export default function Inbox() {
       const r = await api(`/inbox/${encodeURIComponent(k)}/move-to-work`, {
         method: 'POST', body: JSON.stringify({ choices, instruction }),
       });
+      noteBehavior(item, 'moved_to_work', { work_id: r.workId });
       await qc.invalidateQueries({ queryKey: ['inbox'] });
       await qc.invalidateQueries({ queryKey: ['work'] });
       nav(`/work/${encodeURIComponent(r.workId)}`);
@@ -80,6 +111,7 @@ export default function Inbox() {
     setBusy((b) => ({ ...b, [k]: 'read' })); setErr((e) => ({ ...e, [k]: '' }));
     try {
       await api(`/inbox/${encodeURIComponent(k)}/dismiss`, { method: 'POST', body: '{}' });
+      noteBehavior(item, 'marked_read');
       await qc.invalidateQueries({ queryKey: ['inbox'] });
     } catch {
       setErr((x) => ({ ...x, [k]: 'Could not mark this read. Try again.' }));
@@ -156,6 +188,12 @@ export default function Inbox() {
             ) : null}
           </div>
         ) : null}
+        {/* Feedback sits below the queue actions and the optional detail: it must
+            never be the most prominent thing on an inbox item. */}
+        <FeedbackControl
+          target={targetFromInboxItem(item)}
+          label={`Feedback on ${item.title}`}
+        />
       </article>
     );
   };
@@ -170,22 +208,42 @@ export default function Inbox() {
         <p>Short, actionable items for your attention.</p>
         <span className="ib-rule" aria-hidden="true" />
       </header>
-      <div className="ib-list">
-        {active.length ? active.map(renderItem) : <p className="ib-empty">Nothing active. Good.</p>}
-      </div>
-      {outbox.length ? (
-        <details className="ib-outbox">
-          <summary>Outbox ({outbox.length})</summary>
-          <ul>
-            {outbox.slice(0, 50).map((i) => (
-              <li key={keyOf(i)}>
-                <span>{i.title}</span>
-                <em>{i.created_at ? relTime(i.created_at) : ''}</em>
-              </li>
-            ))}
-          </ul>
-        </details>
+      {evalEnabled ? (
+        <div className="ib-views" role="group" aria-label="Inbox views">
+          <button type="button" className={`ib-view-btn${view === 'inbox' ? ' on' : ''}`}
+            aria-pressed={view === 'inbox'} onClick={() => setParams({})}>Inbox</button>
+          <button type="button" className={`ib-view-btn${view === 'evaluation' ? ' on' : ''}`}
+            aria-pressed={view === 'evaluation'} onClick={() => setParams({ view: 'evaluation' })}>
+            Evaluation{evalPending > 0 ? <span className="ib-count">{evalPending}</span> : null}
+          </button>
+        </div>
       ) : null}
+      {view === 'evaluation' ? (
+        <EvaluationView
+          batches={evalStatus.data?.batches || []}
+          completed={Number(evalStatus.data?.counts?.completed || 0)}
+          onGraded={() => { qc.invalidateQueries({ queryKey: ['eval-status'] }); }}
+        />
+      ) : (
+        <>
+          <div className="ib-list">
+            {active.length ? active.map(renderItem) : <p className="ib-empty">Nothing active. Good.</p>}
+          </div>
+          {outbox.length ? (
+            <details className="ib-outbox">
+              <summary>Outbox ({outbox.length})</summary>
+              <ul>
+                {outbox.slice(0, 50).map((i) => (
+                  <li key={keyOf(i)}>
+                    <span>{i.title}</span>
+                    <em>{i.created_at ? relTime(i.created_at) : ''}</em>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

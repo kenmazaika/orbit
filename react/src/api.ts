@@ -46,10 +46,15 @@ export type ArtifactRow = {
   id: string; title: string; current_number?: number; updated_at?: string; closed_at?: string | null;
 };
 export type InboxItem = {
-  id: string; orbit_id: string; type: 'message' | 'decision'; title: string; body: string;
+  id: string; orbit_id: string; object_id?: string; type: 'message' | 'decision'; title: string; body: string;
   summary?: string; choices: any[]; actions: any[]; instruction?: string | null;
   selections?: any[]; selected_instruction?: string; status: string; folder?: string; outbox?: boolean;
   created_at?: string; submitted_at?: string | null; processed_at?: string | null;
+  /** Content identity of the projection as shown; feedback attaches to this hash. */
+  content_hash?: string | null;
+  /** Supporting context behind the card's Details disclosure. */
+  details?: any;
+  label?: string;
 };
 export type ContentNote = {
   slug: string; title: string; description?: string; category: string; pubDate: string;

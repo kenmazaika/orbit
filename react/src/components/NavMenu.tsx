@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 
 const LINKS: { to: string; label: string; end?: boolean }[] = [
+  { to: '/workflows', label: 'Workflows' },
   { to: '/saved', label: 'Saved' },
   { to: '/settings', label: 'Settings' },
 ];

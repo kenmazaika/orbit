@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
 import NavMenu from '../components/NavMenu';
@@ -29,7 +30,51 @@ export default function Settings() {
     {tab === 'workspaces' && <Workspaces />}
     {tab === 'keys' && <Keys />}
     {tab === 'connections' && <Connections />}
+    <EvaluationSettings />
+    <section className="set-sec">
+      <h2>Recurring work</h2>
+      <p className="set-note">Set up workflows your agent runs on its own schedule. Useful findings arrive in Feed or Inbox, and Orbit shows only what the agent has confirmed.</p>
+      <Link className="set-btn ghost" to="/workflows" style={{ display: 'inline-block', textDecoration: 'none' }}>Open workflows</Link>
+    </section>
   </div>;
+}
+
+// Explicit, per-workspace authorization for the evaluation surface. Off by default;
+// turning it on is what makes the quiet Evaluation filter appear inside Inbox. It is
+// never a primary tab and never changes the ordinary inbox.
+function EvaluationSettings() {
+  const qc = useQueryClient();
+  const status = useQuery({
+    queryKey: ['eval-status'], queryFn: () => api('/evaluation/status') as Promise<any>, retry: 0,
+  });
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const enabled = Boolean(status.data?.enabled);
+  const toggle = async () => {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      await api('/evaluation/enabled', { method: 'PUT', body: JSON.stringify({ enabled: !enabled }) });
+      await qc.invalidateQueries({ queryKey: ['eval-status'] });
+    } catch {
+      setError('Only the workspace owner can change this.');
+    } finally { setBusy(false); }
+  };
+  if (status.error) return null;
+  return <section className="set-sec">
+    <h2>Evaluation</h2>
+    <p className="set-note">
+      Blind grading examples live inside Inbox behind an Evaluation filter. They never enter the ordinary
+      inbox, unread counts, recommendations, or workflow context. This is off until an owner turns it on.
+    </p>
+    <div className="set-row">
+      <span className={`set-chip ${enabled ? 'ok' : 'off'}`}>{enabled ? 'enabled' : 'off'}</span>
+      <button className="set-btn ghost" type="button" onClick={toggle} disabled={busy}>
+        {busy ? 'Saving…' : enabled ? 'Turn off' : 'Enable evaluation'}
+      </button>
+    </div>
+    {error ? <p className="set-empty">{error}</p> : null}
+  </section>;
 }
 
 function useMe() {

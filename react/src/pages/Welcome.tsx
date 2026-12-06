@@ -1,5 +1,5 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 
@@ -160,6 +160,13 @@ export default function Welcome() {
           {installNote?.kind === 'ok' && <p className="wel-note">{installNote.text}</p>}
           <p className="wel-note wel-starter">A welcome note in Feed — and an Inbox item, when setup found something worth a decision — is optional starter content. It is separate from the connection above.</p>
         </>}
+
+        <section className="wel-workflows">
+          <h2>Recurring work</h2>
+          <p>Orbit becomes more useful when your agent can do recurring work independently. Choose a workflow today, and your agent can have something useful waiting for you tomorrow.</p>
+          <Link className="wel-btn ghost" to="/workflows">Browse workflows</Link>
+          <p className="wel-note" style={{ marginTop: 10 }}>Nothing runs until you choose an agent and confirm a schedule.</p>
+        </section>
 
         <button className="wel-btn" type="button" onClick={() => nav('/')}>Enter Orbit</button>
       </> : <>

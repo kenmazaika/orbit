@@ -1,0 +1,161 @@
+/* Feedback — deliberately the quietest thing on the card.
+   Hairline pills, mono micro-labels, no fills until a reaction is chosen. Nothing here
+   may compete with a card's primary action (Move to Work, Work on this, Read). */
+
+.fb {
+  --fb-line: #e4dfdb;
+  --fb-muted: #8b8394;
+  --fb-quiet: #5c5563;
+  --fb-on-line: #cbb9e6;
+  --fb-on-bg: #f7f3fe;
+  --fb-on-ink: #5b4a7e;
+  margin-top: 12px;
+}
+
+.fb-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--fb-line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--fb-quiet);
+  font: inherit;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: .6rem;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-chip:hover { border-color: #d3cbd9; color: #3a353f; }
+.fb-chip.is-on { border-color: var(--fb-on-line); background: var(--fb-on-bg); color: var(--fb-on-ink); }
+.fb-chip:disabled { opacity: .6; cursor: default; }
+.fb-tick { font-size: .58rem; line-height: 1; }
+
+.fb-more {
+  margin-left: 2px;
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: var(--fb-muted);
+  font: inherit;
+  font-size: .74rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: #d9d2df;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-more:hover { color: var(--fb-quiet); }
+.fb-more.has-detail { color: var(--fb-on-ink); }
+
+.fb-status {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: .54rem;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #2f7d63;
+}
+
+.fb-err { margin: 6px 0 0; font-size: .76rem; line-height: 1.4; color: #a3271f; }
+
+/* The optional part. It opens inline under the reaction — never a modal, never a form
+   the person has to clear before the reaction counts. */
+.fb-detail {
+  margin-top: 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid #efeaf4;
+}
+.fb-reasons { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 10px; }
+.fb-reason {
+  min-height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--fb-line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--fb-quiet);
+  font: inherit;
+  font-size: .74rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-reason:hover { border-color: #d3cbd9; }
+.fb-reason.is-on { border-color: var(--fb-on-line); background: var(--fb-on-bg); color: var(--fb-on-ink); }
+.fb-reason:disabled { opacity: .6; cursor: default; }
+.fb-hint { margin: 2px 0 10px; font-size: .74rem; line-height: 1.4; color: var(--fb-muted); }
+
+.fb-note-label {
+  display: block;
+  margin: 0 0 5px;
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: .54rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--fb-muted);
+}
+.fb-note {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d8d2dd;
+  border-radius: 10px;
+  padding: 9px 10px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: .86rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+.fb-note:focus { outline: none; border-color: #bfa9ea; box-shadow: 0 0 0 3px #6d35c514; }
+
+.fb-detail-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.fb-save {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: #171619;
+  color: #fff;
+  font: inherit;
+  font-size: .78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fb-save:disabled { opacity: .5; cursor: default; }
+.fb-cancel {
+  padding: 6px 4px;
+  border: 0;
+  background: none;
+  color: #6b6472;
+  font: inherit;
+  font-size: .78rem;
+  cursor: pointer;
+}
+
+/* Feed rows: the reaction sits under the excerpt, quieter than the read time. */
+.fd-item .fb { margin-top: 10px; }
+.fd-item .fb-chip { border-color: #e9e5e2; }
+
+/* Inbox rows: bottom of the item, below Details — evaluation after the queue action. */
+.ib-item .fb { margin-top: 16px; }
+.ib-item .fb-chip { min-height: 32px; }
+
+/* Narrow widths: keep the tap target comfortable without making it a button block. */
+@media (max-width: 430px) {
+  .fb .fb-chip { min-height: 36px; padding: 0 11px; font-size: .64rem; }
+  .fb .fb-more { font-size: .8rem; padding: 8px 4px; }
+  .fb .fb-reason { min-height: 34px; padding: 0 11px; font-size: .78rem; }
+  .fb .fb-note { font-size: .9rem; }
+  .fb .fb-save { min-height: 40px; font-size: .82rem; }
+}

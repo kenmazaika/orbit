@@ -466,3 +466,105 @@ test('a stale bridge cannot be asked to set up or verify work', async () => {
   const list = await json(await request(db, '/workflow-installations', { authed: true }));
   assert.equal(list.body.agents[0].connected, false);
 });
+
+// ------------------------------------------- pre-existing loops (D5) ---------
+//
+// The agent scans its native scheduler before installing. When it finds a
+// non-Orbit job on the same cadence or topic it installs nothing and reports a
+// question. The product must show that question, never "needs attention", and
+// accept only an explicit keep-both / replace answer.
+
+const CONFLICT_SUMMARY = 'Your agent already runs “Inbox triage” (every day at 09:00 (America/Los_Angeles)), '
+  + 'which collides with this workflow. Keep both (default) or replace the existing job? Nothing has been changed yet.';
+
+async function reportConflict(db, id, overrides = {}) {
+  return json(await request(db, `/workflow-installations/${id}/verify`, {
+    method: 'POST', token: BRIDGE,
+    body: {
+      evidenceAt: new Date().toISOString(),
+      runtimeKind: 'hermes',
+      skillPresent: false,
+      schedulePresent: false,
+      scheduleEnabled: false,
+      diagnosis: 'schedule_conflict',
+      conflictSummary: CONFLICT_SUMMARY,
+      conflictDefault: 'keep-both',
+      ...overrides,
+    },
+  }));
+}
+
+test('a colliding personal loop is shown as a question, not a divergence', async () => {
+  const db = makeDb();
+  await connectAgent(db);
+  const inst = await createInstallation(db);
+  const res = await reportConflict(db, inst.id);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.status, 'pending');
+  const view = res.body.installation;
+  assert.equal(view.statusLabel, 'Needs your decision');
+  assert.equal(view.reasons[0].code, 'schedule_conflict');
+  assert.match(view.reasons[0].message, /Inbox triage/);
+  assert.deepEqual(view.conflict, { summary: CONFLICT_SUMMARY, default: 'keep-both' });
+  assert.equal(view.status, 'pending', 'no schedule exists yet, and the product does not claim one');
+});
+
+test('the conflict question disappears only when a decision is recorded', async () => {
+  const db = makeDb();
+  await connectAgent(db);
+  const inst = await createInstallation(db);
+  await reportConflict(db, inst.id);
+  const bad = await json(await request(db, `/workflow-installations/${inst.id}/conflict`, {
+    method: 'POST', body: { decision: 'maybe' }, authed: true,
+  }));
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.error, 'invalid_conflict_decision');
+
+  const kept = await json(await request(db, `/workflow-installations/${inst.id}/conflict`, {
+    method: 'POST', body: { decision: 'keep-both' }, authed: true,
+  }));
+  assert.equal(kept.status, 200);
+  assert.equal(kept.body.installation.desired.conflictDecision, 'keep-both');
+  const installs = db.raw.prepare("SELECT input_json FROM obj_agent_actions WHERE action = 'workflow.install' ORDER BY created_at").all();
+  const last = JSON.parse(installs[installs.length - 1].input_json);
+  assert.equal(last.desired.conflictDecision, 'keep-both', 'the answer travels with the retried install');
+  assert.equal(last.schedule.cron, '0 9 * * *');
+});
+
+test('replace is an explicit answer, never a default', async () => {
+  const db = makeDb();
+  await connectAgent(db);
+  const inst = await createInstallation(db);
+  const first = db.raw.prepare("SELECT input_json FROM obj_agent_actions WHERE action = 'workflow.install'").get();
+  assert.equal(JSON.parse(first.input_json).desired.conflictDecision, null, 'a normal install carries no decision');
+
+  const replaced = await json(await request(db, `/workflow-installations/${inst.id}/conflict`, {
+    method: 'POST', body: { decision: 'replace' }, authed: true,
+  }));
+  assert.equal(replaced.status, 200);
+  assert.equal(replaced.body.installation.desired.conflictDecision, 'replace');
+  const installs = db.raw.prepare("SELECT input_json FROM obj_agent_actions WHERE action = 'workflow.install' ORDER BY created_at").all();
+  assert.equal(JSON.parse(installs[installs.length - 1].input_json).desired.conflictDecision, 'replace');
+});
+
+test('deriveInstallationState: a conflict asks once, and a recorded decision moves past it', async () => {
+  const observed = {
+    evidence_at: new Date().toISOString(),
+    transport_ok: true,
+    diagnosis: 'schedule_conflict',
+    schedule_present: false,
+    skill_present: false,
+    conflict_summary: CONFLICT_SUMMARY,
+    conflict_default: 'keep-both',
+  };
+  const ask = deriveInstallationState({ desired: { time: '09:00', timezone: 'UTC', frequency: 'daily' }, observed });
+  assert.equal(ask.status, 'pending');
+  assert.equal(ask.statusLabel, 'Needs your decision');
+  assert.equal(ask.reasons[0].code, 'schedule_conflict');
+
+  const answered = deriveInstallationState({
+    desired: { time: '09:00', timezone: 'UTC', frequency: 'daily', conflictDecision: 'keep-both' },
+    observed,
+  });
+  assert.notEqual(answered.reasons[0]?.code, 'schedule_conflict', 'the question is not repeated after the answer');
+});

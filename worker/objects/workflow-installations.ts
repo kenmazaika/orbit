@@ -195,6 +195,11 @@ export function normalizeDesired(body: any, def: WorkflowDefinition): DesiredRes
   }
   const focus = normalizeFocus(body?.focus);
   if ('error' in focus) return { error: focus.error };
+  // The person's answer to a pre-existing-loop collision. It is carried on the
+  // desired configuration so a retried install cannot lose it, and it is never
+  // inferred: absent means "ask again".
+  const conflictDecision = ['keep-both', 'replace'].includes(String(body?.conflictDecision))
+    ? String(body?.conflictDecision) : null;
   return {
     desired: {
       frequency,
@@ -205,6 +210,7 @@ export function normalizeDesired(body: any, def: WorkflowDefinition): DesiredRes
       destination: def.destination,
       paused: Boolean(body?.paused),
       removed: false,
+      conflictDecision,
     },
   };
 }
@@ -233,7 +239,7 @@ function sanitizeObserved(raw: any, runnerId: string): any {
   // never promotes a workflow; it only explains a pending one.
   const rawDiagnosis = b.diagnosis ?? null;
   const diagnosis = ['runtime_unreachable', 'runtime_unauthorized', 'runtime_timeout', 'skill_package_missing',
-    'schedule_duplicate', 'skill_not_bound', 'bridge_stale'].includes(rawDiagnosis) ? rawDiagnosis : null;
+    'schedule_duplicate', 'skill_not_bound', 'bridge_stale', 'schedule_conflict'].includes(rawDiagnosis) ? rawDiagnosis : null;
   // Tri-state: true / false / null("could not look"). Coercing an unknown to
   // false would report a schedule the agent could not see as deleted. `??`
   // cannot be used here because `null` is itself one of the three states.
@@ -261,6 +267,13 @@ function sanitizeObserved(raw: any, runnerId: string): any {
     last_result: lastResult,
     last_delivery: lastDelivery,
     runtime_status: clean(b.runtimeStatus || b.runtime_status, 40) || null,
+    // Only meaningful with diagnosis = schedule_conflict: the question the agent
+    // found, and the documented default. The job names live in the summary; the
+    // bridge never sends the person's prompt text.
+    conflict_summary: diagnosis === 'schedule_conflict'
+      ? (clean(b.conflictSummary || b.conflict_summary, 500) || null) : null,
+    conflict_default: diagnosis === 'schedule_conflict' && ['keep-both', 'replace'].includes(String(b.conflictDefault || b.conflict_default))
+      ? String(b.conflictDefault || b.conflict_default) : null,
   };
 }
 
@@ -280,6 +293,7 @@ export type InstallationState = {
   runtimeJobPresent: boolean;
   diagnosis?: string | null;
   transportOk?: boolean;
+  conflict?: { summary: string | null; default: string } | null;
 };
 
 /** Pure reconciliation: desired (Orbit) vs observed (agent). This is the one
@@ -315,6 +329,9 @@ export function deriveInstallationState(input: {
     runtimeJobPresent: Boolean(observed?.runtime_job_id),
     diagnosis: observed?.diagnosis ?? null,
     transportOk: observed ? observed.transport_ok !== false : true,
+    conflict: observed?.diagnosis === 'schedule_conflict'
+      ? { summary: observed.conflict_summary || null, default: observed.conflict_default || 'keep-both' }
+      : null,
   };
 
   if (desired.removed) {
@@ -340,6 +357,16 @@ export function deriveInstallationState(input: {
     add('awaiting_evidence', 'Waiting for your agent to install the skill and confirm the native schedule.');
     if (!runnerConnected) add('agent_unavailable', 'Your agent is not checking in right now.');
     return { ...base, status: 'pending', statusLabel: 'Setting up', reasons };
+  }
+
+  // The agent found an existing non-Orbit automation on the same cadence or
+  // topic and installed nothing. This is a question for the person, not a
+  // divergence: no schedule exists yet, and none will until they answer.
+  if (observed.diagnosis === 'schedule_conflict' && !desired.conflictDecision) {
+    add('schedule_conflict', observed.conflict_summary
+      || 'Your agent found an existing automation that would collide with this workflow. Keep both (default) or replace it?');
+    if (!runnerConnected) add('agent_unavailable', 'Your agent is not checking in right now.');
+    return { ...base, status: 'pending', statusLabel: 'Needs your decision', reasons };
   }
 
   if (!evidenceFresh) {
@@ -517,6 +544,8 @@ function viewInstallation(row: any, def: WorkflowDefinition | null, agents: any[
       revision: Number(desired.revision || 1),
       authorizedAt: desired.authorizedAt || null,
       authorizationPolicy: desired.authorizationPolicy || null,
+      // Present only after the person answered a collision; null otherwise.
+      conflictDecision: desired.conflictDecision || null,
     },
     schedule,
     status: state.status,
@@ -533,6 +562,7 @@ function viewInstallation(row: any, def: WorkflowDefinition | null, agents: any[
     runtimeJobPresent: state.runtimeJobPresent,
     diagnosis: state.diagnosis || null,
     transportOk: state.transportOk !== false,
+    conflict: state.conflict || null,
     observed: observed ? {
       evidenceAt: observed.evidence_at || null,
       skillPresent: Boolean(observed.skill_present),
@@ -793,6 +823,38 @@ export async function handleWorkflowInstallationApi(
         WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), nowIso(), principal.workspaceId, row.id);
     await enqueue(db, principal, row, 'workflow.remove', desired);
     await recordEvent(db, principal, { objectId: row.id, type: 'workflow.installation.remove_requested', payload: { revision: desired.revision } });
+    const fresh = await getRow(db, principal.workspaceId, row.id);
+    return ok({ installation: viewInstallation(fresh, findDefinition(row.workflow_definition_id), await listAgents(db, principal.workspaceId)) });
+  }
+
+  // The person's answer to a pre-existing-loop collision. This is the only
+  // path that sets `conflictDecision`; a normal install/update never guesses it.
+  // `replace` is the only value that lets the agent disable a job it does not
+  // own, and it is always explicit here.
+  const decide = rest.match(/^\/([^/]+)\/conflict$/);
+  if (decide && request.method === 'POST') {
+    if (!humanOnly(principal)) return bad('human_only', 403);
+    const row = await getRow(db, principal.workspaceId, decodeURIComponent(decide[1]));
+    if (!row) return bad('not_found', 404);
+    const current = parseJson(row.desired_json);
+    if (current.removed) return bad('installation_removed', 409);
+    let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
+    const decision = String(body?.decision ?? body?.conflictDecision ?? '');
+    if (!['keep-both', 'replace'].includes(decision)) return bad('invalid_conflict_decision', 400);
+    const desired = {
+      ...current,
+      conflictDecision: decision,
+      revision: Number(current.revision || 1) + 1,
+      updatedAt: nowIso(),
+    };
+    await run(db,
+      `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
+        WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), nowIso(), principal.workspaceId, row.id);
+    await enqueue(db, principal, { ...row, desired_json: JSON.stringify(desired) }, 'workflow.install', desired);
+    await recordEvent(db, principal, {
+      objectId: row.id, type: 'workflow.installation.conflict_decided',
+      payload: { decision, revision: desired.revision },
+    });
     const fresh = await getRow(db, principal.workspaceId, row.id);
     return ok({ installation: viewInstallation(fresh, findDefinition(row.workflow_definition_id), await listAgents(db, principal.workspaceId)) });
   }

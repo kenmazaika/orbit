@@ -2,6 +2,13 @@ import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
+import {
+  TROUBLESHOOTING_URL,
+  copyText,
+  recoveryCategory,
+  recoveryView,
+  troubleshootingPrompt,
+} from '../troubleshooting';
 
 type Check = { ok: boolean; label: string; detail: string };
 
@@ -25,6 +32,9 @@ export default function Welcome() {
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
   const [copied, setCopied] = React.useState(false);
+  const [copyState, setCopyState] = React.useState<'idle' | 'copied' | 'manual'>('idle');
+  const promptRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const instructionRef = React.useRef<HTMLTextAreaElement | null>(null);
 
   const ob = useQuery({
     queryKey: ['onboarding'],
@@ -36,6 +46,25 @@ export default function Welcome() {
   const r = ob.data?.readiness;
   const state: string = r?.state || (connected ? 'unverified' : 'none');
 
+  // The failure categories are derived only from checks that actually ran.
+  const category = recoveryCategory(r);
+  const failing = state === 'attention' || state === 'offline' || state === 'unverified';
+  const view = recoveryView(category, { lastSeen: ago(r?.lastUsedAt) });
+  const prompt = troubleshootingPrompt(category);
+
+  React.useEffect(() => {
+    if (copyState === 'manual' && promptRef.current) {
+      promptRef.current.focus();
+      promptRef.current.select();
+    }
+  }, [copyState]);
+
+  React.useEffect(() => {
+    if (!copied || !instructionRef.current) return;
+    instructionRef.current.focus();
+    instructionRef.current.select();
+  }, [copied]);
+
   const generate = async () => {
     setBusy(true); setErr(''); setCopied(false);
     try {
@@ -44,8 +73,13 @@ export default function Welcome() {
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   const copy = async () => {
-    await navigator.clipboard?.writeText(instruction);
-    setCopied(true); setTimeout(() => setCopied(false), 2000);
+    const outcome = await copyText(instruction);
+    setCopied(outcome === 'manual');
+    if (outcome === 'copied') setTimeout(() => setCopied(false), 2000);
+  };
+  const copyPrompt = async () => {
+    const outcome = await copyText(prompt);
+    setCopyState(outcome === 'copied' ? 'copied' : 'manual');
   };
   const skip = async () => {
     try { await api('/onboarding/skip', { method: 'POST', body: '{}' }); } catch {}
@@ -53,10 +87,13 @@ export default function Welcome() {
   };
 
   // Each row exists only because its check actually ran. A failed check is shown
-  // as a failure, never as a claim that succeeded.
+  // as a failure, never as a claim that succeeded. A stored report always carries
+  // both booleans (the server rejects a report missing either), so `ran.communication`
+  // is also the signal that the connection check ran — `ran.connected` alone is false
+  // when that check ran and failed.
   const checks: Check[] = [];
-  if (r?.ran?.connected) checks.push({
-    ok: !!r.claims.connected,
+  if (r?.ran?.connected || r?.ran?.communication) checks.push({
+    ok: !!r?.claims?.connected,
     label: 'Bridge connected',
     detail: r.claims.connected
       ? `${r.runner?.name || 'Your agent'} is signed in to this workspace.`
@@ -77,23 +114,7 @@ export default function Welcome() {
       : 'No workflows are published yet.',
   });
 
-  const queueUnreachable = state === 'attention' && !r?.claims?.connected;
-  const headline = queueUnreachable
-    ? 'Your agent is signed in, but the connection is incomplete.'
-    : state === 'attention'
-      ? 'Your agent reached Orbit, but it isn’t answering yet.'
-      : state === 'offline'
-        ? 'Your agent has stopped checking in.'
-        : 'Your agent is connected.';
-
-  const supervisor = r?.installDetail?.supervisor;
-  const restart = r?.install === 'service'
-    ? supervisor === 'systemd-user'
-      ? 'systemctl --user restart orbit-bridge'
-      : supervisor === 'launchd'
-        ? 'launchctl kickstart -k gui/$(id -u)/orbit-bridge'
-        : 'sudo systemctl restart orbit-bridge'
-    : 'the same command you used to start it';
+  const headline = failing ? view.headline : 'Your agent is connected.';
 
   // Installation evidence is separate from liveness and from the round trip. A service
   // unit is not automatically durable: a per-user unit without lingering stops at
@@ -130,21 +151,61 @@ export default function Welcome() {
       <h1>{connected ? headline : 'Welcome to Orbit.'}</h1>
       {connected ? <>
 
-        {state === 'attention' ? <>
-          <p className="wel-sub">{queueUnreachable
-            ? 'The bridge is signed in, but it could not read Orbit’s work queue, so work would not reach your agent.'
-            : 'The bridge on your machine is signed in and talking to Orbit. The agent behind it did not answer a test message, so work would sit here unanswered.'}</p>
+        {failing ? <>
+          <p className="wel-sub">{view.explanation}</p>
           {checks.length > 0 && <ul className="wel-checks" aria-label="Connection checks">
             {checks.map((c) => <li key={c.label} className={c.ok ? 'ok' : 'bad'}>
               <span className="wel-check-mark" aria-hidden="true">{c.ok ? '✓' : '!'}</span>
               <span><b>{c.label}</b><span>{c.detail}</span></span>
             </li>)}
           </ul>}
-          <p className="wel-note">On the machine running the bridge, <code>cat ~/.cache/orbit-bridge/selfcheck.json</code> names the cause. Fix that, then restart with <code>{restart}</code>. This page updates when the check passes.</p>
-        </> : state === 'offline' ? <>
-          <p className="wel-sub">Orbit has not heard from your agent since {ago(r?.lastUsedAt) || 'earlier'}. Nothing is lost — this page updates when it checks in again.</p>
-          <p className="wel-note">Start the bridge again on the machine where your agent runs.</p>
+
+          {/* The primary path: the person's own agent can read the same evidence and
+              fix the cause. The prompt carries the public guide link and nothing
+              machine-specific. */}
+          <section className="wel-help" aria-labelledby="wel-help-title">
+            <h2 id="wel-help-title">Ask your agent to fix it</h2>
+            <p className="wel-help-note">Paste this into your OpenClaw or Hermes conversation. Your agent can investigate the connection and help fix it.</p>
+            <button className="wel-btn primary wel-copy" type="button" onClick={copyPrompt}>Copy troubleshooting prompt</button>
+            {copyState === 'copied' && <p className="wel-copied" role="status">Copied. Paste it into your agent’s conversation.</p>}
+            {copyState === 'manual' && <div className="wel-manual">
+              <p className="wel-note">Your browser did not allow automatic copying. The prompt is selected below — press <kbd>⌘C</kbd> or <kbd>Ctrl-C</kbd> to copy it.</p>
+              <textarea
+                ref={promptRef}
+                className="wel-prompt"
+                aria-label="Troubleshooting prompt"
+                readOnly
+                rows={Math.min(28, Math.max(12, Math.ceil(prompt.length / 34)))}
+                value={prompt}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </div>}
+            <p className="wel-note">The prompt contains no credentials, pairing codes or private paths — only a link to the public guide.</p>
+          </section>
+
+          <div className="wel-row wel-actions">
+            <button className="wel-btn ghost wel-check-again" type="button" onClick={() => ob.refetch()} disabled={ob.isFetching}>
+              {ob.isFetching ? 'Checking…' : 'Check again'}
+            </button>
+            <button className="wel-btn ghost wel-continue" type="button" onClick={() => nav('/')}>Continue to Orbit</button>
+          </div>
+          <p className="wel-note">Feed, Inbox and Artifacts stay readable while this is fixed. Nothing in your workspace is lost.</p>
+
+          <details className="wel-details">
+            <summary>Technical details</summary>
+            <div className="wel-tech">
+              <p>These are the files the bridge writes on the machine where your agent runs. They are here for you or your agent when the prompt above is not enough.</p>
+              <ul>
+                <li><b>Last self-check</b><code>~/.cache/orbit-bridge/selfcheck.json</code> — the check results and the cause; <code>node bridge.mjs --check</code> rewrites it.</li>
+                <li><b>Running build</b><code>~/.cache/orbit-bridge/status.json</code> — pid, version, commit and whether an action is in flight.</li>
+                <li><b>Undelivered results</b><code>~/.local/state/orbit-bridge/outbox/</code> — finished work that could not be posted; it is retried, never re-run.</li>
+                <li><b>What is installed</b><code>./upgrade.sh --check</code> in the bridge checkout reports the service manager, unit path and running build instead of guessing at one.</li>
+              </ul>
+              <p>Full guide: <a href={TROUBLESHOOTING_URL} target="_blank" rel="noreferrer">{TROUBLESHOOTING_URL}</a></p>
+            </div>
+          </details>
         </> : <>
+
           <p className="wel-sub">Orbit is a shared workspace where you and your AI agent plan, write, and finish work together.</p>
           {checks.length > 0 && <ul className="wel-checks" aria-label="Connection checks">
             {checks.map((c) => <li key={c.label} className={c.ok ? 'ok' : 'bad'}>
@@ -153,7 +214,6 @@ export default function Welcome() {
             </li>)}
           </ul>}
           {r?.checkedAt && <p className="wel-note">Checked {ago(r.checkedAt)}.</p>}
-          {state === 'unverified' && <p className="wel-note">This bridge has not reported a round-trip check, so Orbit can see it checking in but cannot confirm your agent answers.</p>}
           {state === 'partial' && <p className="wel-note">No Orbit workflows are published yet, so the workflow picker will be empty until they are.</p>}
           {installNote?.kind === 'warn' && <p className="wel-warn">{installNote.text}</p>}
           {installNote?.kind === 'note' && <p className="wel-note">{installNote.text}</p>}
@@ -168,7 +228,7 @@ export default function Welcome() {
           <p className="wel-note" style={{ marginTop: 10 }}>Nothing runs until you choose an agent and confirm a schedule.</p>
         </section>
 
-        <button className="wel-btn" type="button" onClick={() => nav('/')}>Enter Orbit</button>
+        {!failing && <button className="wel-btn" type="button" onClick={() => nav('/')}>Enter Orbit</button>}
       </> : <>
         <p className="wel-sub">Your personal workspace is ready. Connect your agent once, then start working.</p>
         <div className="wel-pick" role="group" aria-label="Agent">
@@ -176,15 +236,24 @@ export default function Welcome() {
         </div>
         {!instruction ? <button className="wel-btn" type="button" onClick={generate} disabled={busy}>{busy ? 'Generating…' : 'Generate setup instruction'}</button>
           : <>
+
             <p className="wel-note">Paste this into your {agent} conversation. It expires at {new Date(expires).toLocaleTimeString()}. Your agent will confirm here when it is connected.</p>
             <details className="wel-details">
               <summary>Show the full instruction</summary>
               <pre className="wel-pre">{instruction}</pre>
             </details>
             <div className="wel-row">
-              <button className="wel-btn" type="button" onClick={copy}>{copied ? 'Copied' : 'Copy instruction'}</button>
+              <button className="wel-btn" type="button" onClick={copy}>{copied ? 'Select and copy' : 'Copy instruction'}</button>
               <button className="wel-btn ghost" type="button" onClick={generate} disabled={busy}>New code</button>
             </div>
+            {copied && <textarea
+              ref={instructionRef}
+              className="wel-prompt"
+              aria-label="Setup instruction"
+              readOnly
+              value={instruction}
+              onFocus={(e) => e.currentTarget.select()}
+            />}
             <p className="wel-status"><span className={connected ? 'dot ok' : 'dot'} />{connected ? 'Connected' : 'Waiting for your agent to connect…'}</p>
           </>}
         {err && <p className="wel-err">{err}</p>}

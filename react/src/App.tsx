@@ -9,6 +9,7 @@ import WorkThread, { WorkList } from './pages/Work';
 import Settings from './pages/Settings';
 import Welcome from './pages/Welcome';
 import Workflows from './pages/Workflows';
+import WorkflowDetail from './pages/WorkflowDetail';
 import WorkflowSetup from './pages/WorkflowSetup';
 import WorkflowManage from './pages/WorkflowManage';
 import WorkflowGuide from './pages/WorkflowGuide';
@@ -67,6 +68,7 @@ export default function App() {
         <Route path="/workflows/setup/:definitionId" element={<WorkflowSetup />} />
         <Route path="/workflows/manage/:id" element={<WorkflowManage />} />
         <Route path="/workflows/guide" element={<WorkflowGuide />} />
+        <Route path="/workflows/:definitionId" element={<WorkflowDetail />} />
         <Route path="*" element={<p className="empty">Not found.</p>} />
       </Routes>
     </Layout>

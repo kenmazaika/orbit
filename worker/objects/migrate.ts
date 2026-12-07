@@ -457,7 +457,7 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       `SELECT data_json, created_at FROM obj_objects
         WHERE workspace_id = ? AND kind = ?
           AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
-        ORDER BY created_at ASC`, principal.workspaceId, KINDS.message, a.object_id);
+        ORDER BY created_at ASC, rowid ASC`, principal.workspaceId, KINDS.message, a.object_id);
     const artifactAction = String(a.request_kind || a.action || 'feedback');
     // Prefer the review the user explicitly linked. The base revision can move
     // between submit and pickup, which would silently drop the critique otherwise.

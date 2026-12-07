@@ -25,6 +25,7 @@ export type Action = {
   text?: string; status: string; reply?: string; error?: string | null; worker?: string;
   created_at?: string; claimed_at?: string | null; completed_at?: string | null;
   attempts?: number; max_attempts?: number; revision_id?: string | null; asset_id?: string | null;
+  idempotency_key?: string | null; base_revision_id?: string | null;
 };
 export type Revision = { id: string; number: number; sha256?: string; source?: string; created_at: string };
 export type ReviewFinding = { id: string; category?: string; summary?: string; explanation?: string; anchors?: any[] };
@@ -36,7 +37,7 @@ export type Review = {
 export type ArtifactState = {
   article: { id: string; title: string; canonical_path?: string; created_at?: string; closed_at?: string | null };
   currentRevisionId: string; currentNumber: number; revisions: Revision[];
-  events: { id: string; role: string; text: string; created_at: string }[];
+  events: { id: string; role: string; text: string; created_at: string; request_id?: string | null }[];
   activeRequest?: Action | null; lastRequest?: Action | null;
   reviews: Review[]; workflowResultKinds: Record<string, string>;
   masthead?: Asset | null; mastheadCandidates?: Asset[]; publication?: any;

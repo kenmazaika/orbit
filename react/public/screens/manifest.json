@@ -1,0 +1,51 @@
+{
+  "generatedAt": "2026-12-07T02:13:16.068Z",
+  "viewport": {
+    "width": 390,
+    "height": 760,
+    "dpr": 2
+  },
+  "workspace": "ws_orbit_demo",
+  "screens": {
+    "feed": {
+      "src": "/screens/feed-390.webp",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 79716,
+      "dpr": 2,
+      "capturedAt": "2026-12-07T02:13:13.861Z"
+    },
+    "inbox": {
+      "src": "/screens/inbox-390.webp",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 70946,
+      "dpr": 2,
+      "capturedAt": "2026-12-07T02:13:14.029Z"
+    },
+    "work": {
+      "src": "/screens/work-390.webp",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 74632,
+      "dpr": 2,
+      "capturedAt": "2026-12-07T02:13:14.213Z"
+    },
+    "artifact": {
+      "src": "/screens/artifact-390.webp",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 89158,
+      "dpr": 2,
+      "capturedAt": "2026-12-07T02:13:16.068Z"
+    }
+  }
+}

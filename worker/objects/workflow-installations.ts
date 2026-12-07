@@ -31,6 +31,17 @@ export const AUTHORIZATION_TEXT =
   'I authorize my agent to run this workflow on the schedule above. ' +
   'It uses my agent’s configured model and may incur usage.';
 
+// Adoption is a different relationship from installation, and the product says so
+// in its own words. Installed work is created and owned by Orbit. Adopted work was
+// already scheduled by the person; Orbit only registers it, reads it, and reports
+// it. Nothing about the native schedule is created, retimed, renamed or removed.
+export const ADOPTION_POLICY = 'orbit.workflow_adoption/v1';
+export const ADOPTION_TEXT =
+  'This registers a recurring job you already scheduled. Orbit will not create, ' +
+  'change, pause or delete that job, and it keeps running on its own schedule. ' +
+  'Orbit can show it alongside your other workflows, report its runs, and pause or ' +
+  'unregister its own record — never your schedule.';
+
 export type WorkflowDefinition = {
   definitionId: string;
   skill: string;
@@ -157,6 +168,20 @@ export function desiredCron(desired: any): string {
 }
 
 export function describeSchedule(desired: any) {
+  // An adopted workflow's schedule is the one the person already had. Orbit has
+  // no opinion about it, so it is reported verbatim rather than expressed as a
+  // frequency/time request.
+  if (desired.mode === 'adopted') {
+    const cron = desired.cron || null;
+    return {
+      cron,
+      label: cron ? `Your own schedule · ${cron}` : 'Your own schedule',
+      time: null,
+      timezone: desired.timezone || null,
+      frequency: 'custom',
+      weekday: null,
+    };
+  }
   const cron = desiredCron(desired);
   const when = desired.frequency === 'weekly'
     ? `Every ${DAY_NAMES[Number(desired.weekday ?? 1) % 7]} at ${timeLabel(desired.time)}`
@@ -168,6 +193,13 @@ export function installationIdFor(workspaceId: string, definitionId: string, run
   // Deterministic: a repeated setup request resolves to the same row.
   const text = `wfinst/v1|${workspaceId}|${definitionId}|${runnerId}|${installKey}`;
   return sha256(text).then((h) => `wfinst_${h.slice(0, 32)}`);
+}
+
+/** An adoption is keyed by the runtime's own job id, so registering the same job
+ *  twice resolves to the same installation row instead of a second registration. */
+export async function adoptionInstallKey(nativeJobId: string) {
+  const h = await sha256(`adopt/v1|${String(nativeJobId)}`);
+  return `adopt-${h.slice(0, 12)}`;
 }
 
 function normalizeFocus(raw: any): { value: string } | { error: string } {
@@ -239,7 +271,11 @@ function sanitizeObserved(raw: any, runnerId: string): any {
   // never promotes a workflow; it only explains a pending one.
   const rawDiagnosis = b.diagnosis ?? null;
   const diagnosis = ['runtime_unreachable', 'runtime_unauthorized', 'runtime_timeout', 'skill_package_missing',
-    'schedule_duplicate', 'skill_not_bound', 'bridge_stale', 'schedule_conflict'].includes(rawDiagnosis) ? rawDiagnosis : null;
+    'schedule_duplicate', 'skill_not_bound', 'bridge_stale', 'schedule_conflict',
+    'native_job_missing', 'native_job_changed'].includes(rawDiagnosis)
+    ? rawDiagnosis : null;
+  const rawDrift = b.adoptionDrift ?? b.adoption_drift ?? null;
+  const adoptionDrift = ['job_missing', 'job_changed', 'unknown'].includes(rawDrift) ? rawDrift : null;
   // Tri-state: true / false / null("could not look"). Coercing an unknown to
   // false would report a schedule the agent could not see as deleted. `??`
   // cannot be used here because `null` is itself one of the three states.
@@ -282,6 +318,15 @@ function sanitizeObserved(raw: any, runnerId: string): any {
       ? (clean(b.conflictSummary || b.conflict_summary, 500) || null) : null,
     conflict_default: diagnosis === 'schedule_conflict' && ['keep-both', 'replace'].includes(String(b.conflictDefault || b.conflict_default))
       ? String(b.conflictDefault || b.conflict_default) : null,
+    // Adoption evidence. `adopted` marks an observation made against a job the
+    // person created; `adopted_unregistered` is the agent confirming it removed
+    // Orbit's record only (the native job is expected to still be there).
+    adopted: b.adopted === true,
+    adoption_schema: clean(b.adoptionSchema || b.adoption_schema, 40) || null,
+    adoption_drift: adoptionDrift,
+    native_job_id: clean(b.nativeJobId || b.native_job_id, 120) || null,
+    job_fingerprint: clean(b.jobFingerprint || b.job_fingerprint, 80) || null,
+    adopted_unregistered: b.unregistered === true || b.adopted_unregistered === true,
   };
 }
 
@@ -302,6 +347,9 @@ export type InstallationState = {
   diagnosis?: string | null;
   transportOk?: boolean;
   conflict?: { summary: string | null; default: string } | null;
+  adopted?: boolean;
+  adoptionDrift?: string | null;
+  nativeJobId?: string | null;
 };
 
 /** Pure reconciliation: desired (Orbit) vs observed (agent). This is the one
@@ -340,9 +388,28 @@ export function deriveInstallationState(input: {
     conflict: observed?.diagnosis === 'schedule_conflict'
       ? { summary: observed.conflict_summary || null, default: observed.conflict_default || 'keep-both' }
       : null,
+    adopted: desired.mode === 'adopted',
+    adoptionDrift: observed?.adoption_drift ?? null,
+    nativeJobId: observed?.native_job_id ?? desired.nativeJobId ?? null,
   };
 
   if (desired.removed) {
+    // Adopted work was never Orbit's to delete. Unregistering removes the Orbit
+    // record; the person's own schedule keeps running, so removal is confirmed by
+    // the agent saying it unregistered — not by a native job disappearing.
+    if (desired.mode === 'adopted') {
+      if (evidenceFresh && observed && observed.adopted_unregistered === true) {
+        return { ...base, status: 'removed', statusLabel: 'Removed', reasons: [] };
+      }
+      add('removal_pending', 'Orbit is removing its registration. Your own schedule is untouched and keeps running.');
+      if (!observed) add('awaiting_evidence', 'No confirmation from your agent yet.');
+      else if (!evidenceFresh) add('evidence_stale', 'The last confirmation is older than 15 minutes.');
+      if (observed && observed.transport_ok === false) {
+        add('agent_runtime_unreachable', 'Your agent could not reach its scheduler to confirm the unregistration.');
+      }
+      if (!runnerConnected) add('agent_unavailable', 'Your agent is not checking in right now, so the unregistration cannot be confirmed.');
+      return { ...base, status: 'pending', statusLabel: 'Unregistering…', reasons };
+    }
     // Removal is confirmed by the absence of the native schedule. The skill
     // package may remain on the host: it is shared with other installations and
     // with the person's own use, so its presence is not a reason to keep saying
@@ -407,6 +474,43 @@ export function deriveInstallationState(input: {
     }
     if (!runnerConnected) add('agent_unavailable', 'Your agent is not checking in right now.');
     return { ...base, status: 'pending', statusLabel: 'Confirming', reasons };
+  }
+
+  // ---- adopted: the schedule is the person's, so only its existence, its
+  // continuity and its runs can be judged. Never its cron/timezone "correctness"
+  // against an Orbit request, because Orbit never made that request.
+  if (desired.mode === 'adopted') {
+    if (!observed.schedule_present) {
+      add('native_job_missing', 'The schedule this workflow was registered against is no longer in your agent’s scheduler.');
+      return { ...base, status: 'diverged', statusLabel: 'Needs attention', reasons };
+    }
+    if (observed.adoption_drift === 'job_changed') {
+      add('native_job_changed', 'That schedule was edited after it was registered. Orbit will not change it back; re-register it if you want Orbit to follow the new version.');
+      return { ...base, status: 'diverged', statusLabel: 'Needs attention', reasons };
+    }
+    if (desired.paused) {
+      if (observed.schedule_enabled !== false) add('pause_not_applied', 'The native schedule is still enabled.');
+      if (reasons.length) return { ...base, status: 'diverged', statusLabel: 'Needs attention', reasons };
+      return {
+        ...base,
+        status: 'paused',
+        statusLabel: 'Paused',
+        reasons: [{ code: 'paused', message: 'Paused through Orbit, which disabled the native job. Resume to let it run again.' }],
+      };
+    }
+    if (observed.schedule_enabled === false) add('schedule_disabled', 'The native schedule exists but is disabled.');
+    if (!observed.schedule_cron) add('schedule_unconfirmed', 'Your agent did not report the schedule expression of that job.');
+    if (!observed.schedule_timezone) add('timezone_unconfirmed', 'Your agent did not report the schedule timezone of that job.');
+    if (reasons.length) return { ...base, status: 'diverged', statusLabel: 'Needs attention', reasons };
+    if (observed.last_status === 'error') {
+      add('last_run_failed', observed.last_error || 'The last execution failed.');
+      return { ...base, status: 'failed', statusLabel: 'Needs attention', reasons };
+    }
+    if (observed.last_delivery === 'failed') {
+      add('delivery_failed', 'The last run produced output, but Orbit did not receive it.');
+      return { ...base, status: 'failed', statusLabel: 'Needs attention', reasons };
+    }
+    return { ...base, status: 'active', statusLabel: 'Active', reasons: [] };
   }
 
   if (desired.paused) {
@@ -543,6 +647,18 @@ function viewInstallation(row: any, def: WorkflowDefinition | null, agents: any[
     id: row.id,
     workflowDefinitionId: row.workflow_definition_id,
     installKey: row.install_key,
+    // How this workflow relates to the agent's scheduler. `installed` means Orbit
+    // created the native job; `adopted` means the person already had it and
+    // Orbit only registers it.
+    mode: desired.mode === 'adopted' ? 'adopted' : 'installed',
+    adoption: desired.mode === 'adopted' ? {
+      nativeJobId: desired.nativeJobId || null,
+      fingerprint: desired.fingerprint || null,
+      jobName: desired.jobName || null,
+      registeredAt: desired.authorizedAt || null,
+      policy: desired.authorizationPolicy || null,
+    } : null,
+    nativeJobId: desired.mode === 'adopted' ? (desired.nativeJobId || null) : null,
     runnerId: row.runner_id,
     runnerName: agent?.name || row.runner_id,
     runnerKind: agent?.kind || 'agent',
@@ -552,7 +668,9 @@ function viewInstallation(row: any, def: WorkflowDefinition | null, agents: any[
     summary: def?.summary || '',
     destination: desired.destination || def?.destination || 'feed',
     desired: {
+      mode: desired.mode === 'adopted' ? 'adopted' : 'installed',
       frequency: desired.frequency,
+      cron: desired.cron || null,
       weekday: desired.weekday ?? null,
       time: desired.time,
       timezone: desired.timezone,
@@ -615,17 +733,23 @@ async function catalogView(db: Db, principal: Principal, agents: any[], installa
       principal.workspaceId) as any[];
     skills = new Set(rows.map((r) => String(r.skill)));
   } catch { /* pre-catalog install: discovery still renders */ }
-  return WORKFLOW_CATALOG.map((def) => ({
-    ...definitionPayload(def),
-    defaultFrequency: def.defaultFrequency,
-    defaultTime: def.defaultTime,
-    defaultWeekday: def.defaultWeekday,
-    summary: def.summary,
-    availableOnAgent: skills.has(def.skill),
-    installed: installations
-      .filter((i) => i.workflowDefinitionId === def.definitionId && i.status !== 'removed')
-      .map((i) => ({ id: i.id, runnerId: i.runnerId, status: i.status })),
-  }));
+  return WORKFLOW_CATALOG.map((def) => {
+    const adopted = installations.filter((i) => i.workflowDefinitionId === def.definitionId && i.mode === 'adopted' && i.status !== 'removed');
+    return {
+      ...definitionPayload(def),
+      defaultFrequency: def.defaultFrequency,
+      defaultTime: def.defaultTime,
+      defaultWeekday: def.defaultWeekday,
+      summary: def.summary,
+      // An adopted workflow does not need an Orbit-marked skill package on the
+      // agent: the person's own job is the workflow, and it is registered here.
+      availableOnAgent: skills.has(def.skill) || adopted.length > 0,
+      adoptedOn: adopted.map((i) => ({ id: i.id, runnerId: i.runnerId, nativeJobId: i.nativeJobId, status: i.status })),
+      installed: installations
+        .filter((i) => i.workflowDefinitionId === def.definitionId && i.status !== 'removed')
+        .map((i) => ({ id: i.id, runnerId: i.runnerId, status: i.status, mode: i.mode })),
+    };
+  });
 }
 
 async function installationsFor(db: Db, principal: Principal, includeRemoved = false) {
@@ -653,6 +777,14 @@ async function enqueue(db: Db, principal: Principal, row: any, action: string, d
       runnerId: row.runner_id,
       installKey: row.install_key,
       desired,
+      // Adopted work is identified by the person's own job, and the agent must
+      // never be asked to create or edit a schedule for it.
+      mode: desired?.mode === 'adopted' ? 'adopted' : 'installed',
+      adoption: desired?.mode === 'adopted' ? {
+        mode: 'adopted',
+        nativeJobId: desired.nativeJobId || null,
+        fingerprint: desired.fingerprint || null,
+      } : null,
       definition: def ? definitionPayload(def) : null,
       schedule: def ? describeSchedule(desired) : null,
       ...extra,
@@ -690,6 +822,7 @@ export async function handleWorkflowInstallationApi(
       agents,
       discover: await catalogView(db, principal, agents, views),
       authorization: { policy: AUTHORIZATION_POLICY, text: AUTHORIZATION_TEXT },
+      adoption: { policy: ADOPTION_POLICY, text: ADOPTION_TEXT },
       serverTime: nowIso(),
     });
   }
@@ -773,6 +906,116 @@ export async function handleWorkflowInstallationApi(
     return ok({ installation: viewInstallation(row, def, agents), duplicate: false }, 201);
   }
 
+  // ---- register an existing schedule (adoption), never install a new one ------
+  if (rest === '/adopt' && request.method === 'POST') {
+    if (!humanOnly(principal)) return bad('human_only', 403);
+    let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
+    const definitionId = clean(body?.definitionId, 120);
+    const def = findDefinition(definitionId);
+    if (!def) return bad('unknown_workflow');
+    const runnerId = clean(body?.runnerId, 120);
+    if (!runnerId) return bad('runner_required');
+    const nativeJobId = clean(body?.nativeJobId, 120);
+    if (!nativeJobId) return bad('native_job_required');
+    const fingerprint = clean(body?.fingerprint, 80);
+    if (!/^sha256:[0-9a-f]{64}$/.test(fingerprint)) return bad('fingerprint_required');
+    const scheduleCron = clean(body?.scheduleCron, 80);
+    if (!scheduleCron) return bad('schedule_unconfirmed');
+    const timezone = clean(body?.timezone, 64);
+    if (!validTimezone(timezone)) return bad('invalid_timezone');
+    if (body?.authorized !== true) {
+      return bad('authorization_required', 400, {
+        message: 'Registering an existing schedule requires explicit confirmation. It does not change the schedule.',
+      });
+    }
+    const agents = await listAgents(db, principal.workspaceId);
+    const agent = agents.find((a) => a.id === runnerId);
+    if (!agent) return bad('runner_unknown', 409, { message: 'That agent has never connected to this workspace.' });
+    if (!agent.connected) return bad('runner_not_connected', 409, { message: 'That agent is not checking in right now. Start its bridge and try again.' });
+
+    // One native job backs at most one workflow definition.
+    const rows = await all(db,
+      'SELECT * FROM obj_workflow_installations WHERE workspace_id = ?', principal.workspaceId) as any[];
+    for (const row of rows) {
+      const d = parseJson(row.desired_json);
+      if (d?.mode === 'adopted' && d.nativeJobId === nativeJobId && !d.removed
+        && row.workflow_definition_id !== definitionId) {
+        return bad('native_job_already_registered', 409, {
+          message: 'That schedule is already registered as a different workflow.',
+          installationId: row.id,
+        });
+      }
+    }
+
+    const installKey = await adoptionInstallKey(nativeJobId);
+    const id = await installationIdFor(principal.workspaceId, definitionId, runnerId, installKey);
+    const existing = await getRow(db, principal.workspaceId, id);
+    const now = nowIso();
+    const baseDesired = {
+      mode: 'adopted',
+      nativeJobId,
+      fingerprint,
+      jobName: clean(body?.jobName, 200) || null,
+      cron: scheduleCron,
+      timezone,
+      time: null,
+      frequency: 'custom',
+      weekday: null,
+      focus: '',
+      destination: def.destination,
+      paused: false,
+      removed: false,
+      authorizationPolicy: ADOPTION_POLICY,
+      authorizedAt: now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      const current = parseJson(existing.desired_json);
+      if (current?.mode !== 'adopted' || current.nativeJobId !== nativeJobId) {
+        return bad('native_job_conflict', 409, { installationId: id });
+      }
+      if (current.fingerprint === fingerprint && current.cron === scheduleCron
+        && current.timezone === timezone && !current.removed) {
+        return ok({ installation: viewInstallation(existing, def, agents), duplicate: true });
+      }
+      // Re-registration: the person edited their own job and asked Orbit to follow
+      // the new version. Still nothing is written to the runtime.
+      const desired = {
+        ...baseDesired,
+        revision: Number(current.revision || 1) + 1,
+        authorizedAt: current.authorizedAt || now,
+      };
+      await run(db,
+        `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
+          WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), now, principal.workspaceId, id);
+      await enqueue(db, principal, { ...existing, desired_json: JSON.stringify(desired) }, 'workflow.adopt', desired);
+      await recordEvent(db, principal, {
+        objectId: id, type: 'workflow.installation.reregistered',
+        payload: { workflowDefinitionId: definitionId, nativeJobId, revision: desired.revision },
+      });
+      const row = await getRow(db, principal.workspaceId, id);
+      return ok({ installation: viewInstallation(row, def, agents), duplicate: false });
+    }
+
+    const desired = { ...baseDesired, revision: 1 };
+    await run(db,
+      `INSERT INTO obj_workflow_installations
+        (id, workspace_id, workflow_definition_id, runner_id, install_key, desired_json, observed_json, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, '{}', 'pending', ?, ?)`,
+      id, principal.workspaceId, definitionId, runnerId, installKey, JSON.stringify(desired), now, now);
+    await enqueue(db, principal, {
+      id, workspace_id: principal.workspaceId, workflow_definition_id: definitionId,
+      runner_id: runnerId, install_key: installKey,
+    }, 'workflow.adopt', desired);
+    await recordEvent(db, principal, {
+      objectId: id, type: 'workflow.installation.adopted',
+      payload: { workflowDefinitionId: definitionId, nativeJobId, jobName: baseDesired.jobName, schedule: scheduleCron, timezone },
+    });
+    const row = await getRow(db, principal.workspaceId, id);
+    return ok({ installation: viewInstallation(row, def, agents), duplicate: false }, 201);
+  }
+
   const one = rest.match(/^\/([^/]+)$/);
   const action = rest.match(/^\/([^/]+)\/(verify|run|reconcile)$/);
   if (one && request.method === 'GET') {
@@ -790,6 +1033,40 @@ export async function handleWorkflowInstallationApi(
     let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
     const def = findDefinition(row.workflow_definition_id);
     if (!def) return bad('unknown_workflow');
+
+    // An adopted workflow's schedule is the person's. The only edit Orbit may make
+    // is its own pause switch, which maps to the runtime's enable/disable.
+    if (current.mode === 'adopted') {
+      const keys = Object.keys(body || {});
+      const unsupported = keys.filter((k) => k !== 'paused');
+      if (unsupported.length) {
+        return bad('adopted_schedule_is_yours', 409, {
+          message: 'This schedule is your own; change it where you created it. Orbit can pause or resume it and unregister it, nothing else.',
+          fields: unsupported,
+        });
+      }
+      if (!('paused' in (body || {}))) {
+        return ok({ installation: viewInstallation(row, def, await listAgents(db, principal.workspaceId)) });
+      }
+      const nowPaused = Boolean(body.paused);
+      if (nowPaused === Boolean(current.paused)) {
+        return ok({ installation: viewInstallation(row, def, await listAgents(db, principal.workspaceId)), duplicate: true });
+      }
+      const desired = { ...current, paused: nowPaused, revision: Number(current.revision || 1) + 1, updatedAt: nowIso() };
+      const kind = nowPaused ? 'workflow.pause' : 'workflow.resume';
+      const at = nowIso();
+      await run(db,
+        `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
+          WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), at, principal.workspaceId, row.id);
+      await enqueue(db, principal, row, kind, desired);
+      await recordEvent(db, principal, {
+        objectId: row.id, type: `workflow.installation.${kind.split('.')[1]}`,
+        payload: { revision: desired.revision, adopted: true, nativeJobId: current.nativeJobId },
+      });
+      const fresh = await getRow(db, principal.workspaceId, row.id);
+      return ok({ installation: viewInstallation(fresh, def, await listAgents(db, principal.workspaceId)) });
+    }
+
     const merged = {
       ...current,
       ...('frequency' in body ? { frequency: body.frequency } : {}),
@@ -834,6 +1111,21 @@ export async function handleWorkflowInstallationApi(
     const current = parseJson(row.desired_json);
     if (current.removed) {
       return ok({ installation: viewInstallation(row, findDefinition(row.workflow_definition_id), await listAgents(db, principal.workspaceId)), duplicate: true });
+    }
+    if (current.mode === 'adopted') {
+      // Never "remove" what Orbit did not create: the native job is untouched and
+      // `paused` is deliberately left alone so unregistering cannot stop it.
+      const desired = { ...current, removed: true, revision: Number(current.revision || 1) + 1, updatedAt: nowIso() };
+      await run(db,
+        `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
+          WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), nowIso(), principal.workspaceId, row.id);
+      await enqueue(db, principal, row, 'workflow.unregister', desired);
+      await recordEvent(db, principal, {
+        objectId: row.id, type: 'workflow.installation.unregister_requested',
+        payload: { revision: desired.revision, adopted: true, nativeJobId: current.nativeJobId },
+      });
+      const fresh = await getRow(db, principal.workspaceId, row.id);
+      return ok({ installation: viewInstallation(fresh, findDefinition(row.workflow_definition_id), await listAgents(db, principal.workspaceId)) });
     }
     const desired = { ...current, removed: true, paused: true, revision: Number(current.revision || 1) + 1, updatedAt: nowIso() };
     await run(db,

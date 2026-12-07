@@ -179,8 +179,44 @@ async function seedFull() {
   });
 }
 
+async function seedAdopted() {
+  const adoptedEvidence = {
+    runtimeKind: 'openclaw', adopted: true, adoptionSchema: 'orbit.workflow_adoption/v1',
+    adoptionDrift: null, skillPresent: false, skillVersion: null, skillContentHash: null,
+    schedulePresent: true, scheduleEnabled: true,
+    scheduleTimezone: 'America/Los_Angeles',
+    lastStatus: 'ok', lastResult: 'published', lastDelivery: 'delivered',
+  };
+  const rows = [
+    ['wfdef_personal-strategist', '7c1fb122-8dd1-491c-9993-95b1d31ff64a', 'Orbit Personal Strategist — daily', '0 3 * * *', false],
+    ['wfdef_quick-wins', 'f40f7779-d706-4a6f-80b4-cde69d91c726', 'Quick Wins — daily', '0 4 * * *', false],
+    ['wfdef_papercut-finder', '54431313-dac5-425e-bcb3-fd5bf7cb2df6', 'Papercut tracker — daily scan 7:40am', '40 7 * * *', false],
+  ];
+  for (const [definitionId, nativeJobId, jobName, cron, drift] of rows) {
+    const created = ensureStatus(await api('/workflow-installations/adopt', {
+      method: 'POST', authed: true,
+      body: {
+        definitionId, runnerId: 'openclaw', nativeJobId, jobName,
+        fingerprint: `sha256:${nativeJobId.replaceAll('-', '').slice(0, 64).padEnd(64, '0')}`,
+        scheduleCron: cron, timezone: 'America/Los_Angeles', authorized: true,
+      },
+    }), `adopt ${definitionId}`);
+    await verify(created.installation, {
+      ...adoptedEvidence,
+      nativeJobId,
+      scheduleCron: drift ? '30 6 * * *' : cron,
+      adoptionDrift: drift ? 'job_changed' : null,
+      nextRunAt: drift ? null : nextMorning.toISOString(),
+      runtimeJobId: nativeJobId,
+      lastRunAt: iso(-9 * 3600_000),
+      lastStatus: drift ? 'error' : 'ok',
+    });
+  }
+}
+
 await seed();
 if (scenario === 'full') await seedFull();
+if (scenario === 'adopted') await seedAdopted();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

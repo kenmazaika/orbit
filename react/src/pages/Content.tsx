@@ -5,7 +5,6 @@ import { feedRows, sortFeed, provenanceBadge, isExternal } from '../feed-provena
 import { FeedbackControl } from '../feedback';
 import { targetFromFeedRow } from '../feedback-model.js';
 import { startWorkFromSource } from './Work';
-import WorkStatus from '../components/WorkStatus';
 import { Markdown, fmtDate, useSaved } from '../lib';
 import '../feed.css';
 
@@ -33,6 +32,10 @@ function useDispatches() {
   return list;
 }
 
+// Feed is deliberately dispatch-only. A dispatch exists because an agent (or a
+// person) intentionally published a finding; a Work session's existence, state
+// change or waiting-for-attention flag is not a Feed item. Work is its own
+// destination (with its nav badge), so do not reintroduce a Work block here.
 export default function Feed() {
   const dispatches = useDispatches();
   const items = sortFeed(feedRows(dispatches || []));
@@ -44,7 +47,6 @@ export default function Feed() {
         <p>Reports and updates your agent has dispatched to this workspace.</p>
         <span className="fd-accent" aria-hidden="true" />
       </header>
-      <WorkStatus />
       <div className="fd-list">
         {loading ? <p className="empty">Loading…</p> : null}
         {!loading && items.length === 0 ? (

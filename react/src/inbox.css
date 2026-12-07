@@ -49,3 +49,8 @@
 @media (max-width: 759px) {
   .ib-dtoggle { min-height: 44px; }
 }
+
+@media (max-width: 1023px) {
+  .ib-view-btn { min-height: 44px; }
+  .ib-dtoggle { min-height: 44px; }
+}

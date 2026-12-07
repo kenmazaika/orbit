@@ -416,3 +416,18 @@ select.work-wf-select { height: 32px; box-sizing: border-box; padding: 0 26px 0 
   .work-controls .work-mode-pick button { height: 38px; }
   .work-new-row .primary { min-height: 44px; }
 }
+
+/* Touch widths, including tablet: the Work mode switch and start button. */
+@media (max-width: 1023px) {
+  .work-controls .work-mode-pick { height: auto; padding: 3px; }
+  .work-controls .work-mode-pick button { height: 44px; }
+  .modes { padding: 3px; }
+  .mode { min-height: 44px; }
+  .work-new-row .primary { min-height: 44px; }
+}
+
+/* Touch widths: the artifacts list create row and its Open/Closed tabs. */
+@media (max-width: 1023px) {
+  .anew input, .anew button { min-height: 44px; }
+  .atabs button { min-height: 44px; }
+}

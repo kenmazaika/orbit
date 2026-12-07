@@ -760,3 +760,45 @@
 .wf-readiness span { display: block; margin-top: 2px; color: var(--dim); }
 .wf-readiness .wf-link { color: inherit; font-weight: 600; }
 
+
+/* Phone pass from the surface × viewport matrix. Two fixes, both scoped to
+   phones so the desktop rhythm is unchanged:
+   1. The wizard's primary actions were 40px tall (below the 44px touch target)
+      and, on the four-step confirm screen at a 760px-tall viewport, the action
+      row landed ~9px under the fixed bottom navigation on first paint. Tighten
+      the mobile-only gaps between the stepper, panel and action row and raise
+      the buttons, so Confirm is on screen without scrolling.
+   2. The back link and technical-details disclosure were text-height targets. */
+@media (max-width: 759px) {
+  .wf-steps { margin-bottom: 14px; padding-bottom: 8px; }
+  .wf-panel { margin-bottom: 12px; }
+  .wf-desc { margin-bottom: 12px; }
+  .wf-summary { margin-bottom: 12px; }
+  .wf-actions-end { margin-top: 12px; }
+  .wf-btn { min-height: 44px; }
+  .wf-back { display: inline-flex; align-items: center; min-height: 44px; }
+  .wf-seg button { min-height: 44px; }
+  .wf-detail-details summary { display: flex; align-items: center; min-height: 44px; }
+}
+
+/* Second phone refinement: the 44px back link above the stepper consumed the
+   space the gaps gave back. Trim the mobile top inset and the last gaps only so
+   the four-step confirm screen fits a 390×760 viewport without scrolling. */
+@media (max-width: 759px) {
+  .wf-wrap { padding-top: 12px; }
+  .wf-note { margin-bottom: 8px; }
+  .wf-actions-end { margin-top: 10px; }
+}
+
+@media (max-width: 759px) {
+  .wf-wrap { padding-top: 8px; }
+  .wf-panel { margin-bottom: 8px; }
+}
+
+/* Touch widths, including tablet: wizard, library and detail controls. */
+@media (max-width: 1023px) {
+  .wf-btn { min-height: 44px; }
+  .wf-back { display: inline-flex; align-items: center; min-height: 44px; }
+  .wf-seg button { min-height: 44px; }
+  .wf-detail-details summary { display: flex; align-items: center; min-height: 44px; }
+}

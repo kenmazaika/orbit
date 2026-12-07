@@ -861,3 +861,54 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
   .iconbtn { width: 44px; height: 44px; }
   .convo-close { min-width: 44px; min-height: 44px; }
 }
+
+/* Phone pass: artifact reading + conversation controls that were still under
+   the 44px touch target (composer attach/send, version history, image tray,
+   version picker, note field) and the artifact header's home link. */
+@media (max-width: 759px) {
+  .brandrow > a { display: inline-flex; align-items: center; min-height: 44px; }
+  .artifact-page .select { min-height: 44px; }
+  .artifact-page .note-panel textarea, .artifact-page .notewrap textarea { min-height: 44px; }
+  .convo-input .plus, .convo-input .send { width: 44px; height: 44px; }
+  .convo-foot .tray-toggle { min-height: 44px; padding: 0 8px; }
+  .rev-event { min-height: 44px; }
+}
+
+@media (max-width: 759px) {
+  .convo-wf select, #convo-workflow { min-height: 44px; }
+  .convo-input textarea { min-height: 44px; }
+}
+
+/* Tablet pass: at 768px (a touch tablet, not a desktop) the same controls were
+   still below the 44px target because the earlier rules stopped at 759px. The
+   touch rule is about the input device, so extend it to every touch width
+   (≤1023px) instead of the phone breakpoint. Phone-only spacing trims stay in
+   their own blocks. */
+@media (max-width: 1023px) {
+  .brandrow > a { display: inline-flex; align-items: center; min-height: 44px; }
+  .artifact-page .select { min-height: 44px; }
+  .artifact-page .iconbtn { width: 44px; height: 44px; }
+  .artifact-page .mode { min-height: 44px; }
+  .artifact-page .tray-toggle { min-height: 44px; }
+  .artifact-page .note-panel textarea, .artifact-page .notewrap textarea { min-height: 44px; }
+  .convo-input .plus, .convo-input .send { width: 44px; height: 44px; }
+  .convo-input textarea { min-height: 44px; }
+  .convo-foot .tray-toggle { min-height: 44px; padding: 0 8px; }
+  .convo-wf select, #convo-workflow { min-height: 44px; }
+  .rev-event { min-height: 44px; }
+  .wel-details > summary { display: inline-flex; align-items: center; min-height: 44px; }
+  .wf-auth input[type="checkbox"] { width: 20px; height: 20px; }
+}
+
+@media (max-width: 1023px) {
+  .dock a, .dock button { min-height: 44px; justify-content: center; }
+  .artifact-page .work-on, .article-foot .work-on { min-height: 44px; }
+}
+
+@media (max-width: 1023px) {
+  .artifact-page .nav a { min-height: 44px; }
+}
+
+@media (max-width: 1023px) {
+  .convo-close { min-width: 44px; min-height: 44px; }
+}

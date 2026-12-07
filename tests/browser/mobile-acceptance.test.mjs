@@ -304,3 +304,138 @@ test('artifact chat composer is reachable and the thread does not scroll sideway
   assert.ok(state.inputBottom <= state.innerHeight, 'artifact chat composer is below the viewport');
   await page.close();
 });
+
+// --- Wizard authorization screen (defect D5) -------------------------------
+// The four-step workflow setup put its action row ~9px under the fixed bottom
+// navigation on first paint at a 390x760 viewport (iPhone with browser chrome)
+// and its buttons were 40px tall. The row must now be fully visible without
+// scrolling, with 44px targets; on a 320px phone it must still be reachable at
+// max scroll rather than buried under the bar.
+
+async function walkSetupToConfirm(page) {
+  const clickText = async (re) => page.evaluate((src) => {
+    const rx = new RegExp(src, 'i');
+    const el = [...document.querySelectorAll('button,a')].find((n) => rx.test((n.innerText || '').trim()));
+    if (!el) return false;
+    el.click();
+    return true;
+  }, re.source);
+  assert.equal(await clickText(/^continue$/), true, 'setup step 1 has no Continue');
+  await settle(page);
+  await page.evaluate(() => document.querySelector('.wf-choice input[type=radio]')?.click());
+  assert.equal(await clickText(/^continue$/), true, 'setup step 2 has no Continue');
+  await settle(page);
+  assert.equal(await clickText(/^review$/), true, 'setup step 3 has no Review');
+  await settle(page);
+  const heading = await page.evaluate(() => document.querySelector('.wf-panel h2')?.innerText || '');
+  assert.equal(heading, 'Confirm the schedule', `setup did not reach the confirm step (got "${heading}")`);
+}
+
+const setupGeometry = (page) => page.evaluate(() => {
+  const rr = (el) => el.getBoundingClientRect();
+  const dock = [...document.querySelectorAll('nav,[class*="dock"]')].find((n) => {
+    const r = rr(n);
+    return getComputedStyle(n).position === 'fixed' && r.top > window.innerHeight * 0.5 && r.height > 20;
+  });
+  const acts = document.querySelector('.wf-actions-end');
+  const buttons = acts ? [...acts.querySelectorAll('button')] : [];
+  const se = document.scrollingElement || document.documentElement;
+  return {
+    scrollY: window.scrollY,
+    innerHeight: window.innerHeight,
+    scrollHeight: se.scrollHeight,
+    actionsBottom: acts ? Math.round(rr(acts).bottom) : null,
+    dockTop: dock ? Math.round(rr(dock).top) : null,
+    heights: buttons.map((b) => Math.round(rr(b).height)),
+  };
+});
+
+test('workflow setup confirm screen clears the bottom nav at 390x760', { skip }, async () => {
+  const page = await mobilePage(390, 760);
+  await open(page, '/workflows/setup/wfdef_curiosity-loop');
+  await walkSetupToConfirm(page);
+  const g = await setupGeometry(page);
+  assert.equal(g.scrollY, 0, 'confirm screen is not at the top of the page');
+  assert.ok(g.dockTop !== null, 'confirm screen has no fixed bottom navigation');
+  assert.ok(
+    g.actionsBottom <= g.dockTop,
+    `confirm action row (bottom ${g.actionsBottom}) sits under the bottom nav (top ${g.dockTop}) on first paint`,
+  );
+  for (const h of g.heights) assert.ok(h >= 44, `confirm button target is ${h}px, under 44px`);
+  await page.close();
+});
+
+test('workflow setup confirm action row is reachable at max scroll on a 320px phone', { skip }, async () => {
+  const page = await mobilePage(320, 568);
+  await open(page, '/workflows/setup/wfdef_curiosity-loop');
+  await walkSetupToConfirm(page);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await new Promise((r) => setTimeout(r, 250));
+  const g = await setupGeometry(page);
+  assert.ok(g.actionsBottom <= g.dockTop, `at max scroll the action row (${g.actionsBottom}) is still under the nav (${g.dockTop})`);
+  await page.close();
+});
+
+test('evaluation verdict targets and note disclosure are at least 44px', { skip }, async () => {
+  const page = await mobilePage(390);
+  await open(page, '/inbox');
+  await page.evaluate(() => {
+    const el = [...document.querySelectorAll('button,[role="tab"],a,[role="button"]')]
+      .find((n) => /evaluation/i.test(n.innerText || n.getAttribute('aria-label') || ''));
+    el?.click();
+  });
+  await settle(page);
+  const sizes = await page.evaluate(() => {
+    const h = (sel) => [...document.querySelectorAll(sel)].map((el) => Math.round(el.getBoundingClientRect().height));
+    return { verdicts: h('.ev-btn'), note: h('.ev-detail summary') };
+  });
+  assert.ok(sizes.verdicts.length > 0, 'no evaluation verdict buttons rendered');
+  for (const h of sizes.verdicts) assert.ok(h >= 44, `evaluation verdict target is ${h}px, under 44px`);
+  for (const h of sizes.note) assert.ok(h >= 44, `evaluation note disclosure is ${h}px, under 44px`);
+  await page.close();
+});
+
+test('artifact conversation composer controls are at least 44px', { skip }, async () => {
+  const page = await mobilePage(390);
+  await open(page, '/artifacts/obsidian-value');
+  await page.evaluate(() => {
+    const el = [...document.querySelectorAll('button,[role="button"],[aria-label]')]
+      .find((n) => /chat|conversation|talk to|ask/i.test(`${n.getAttribute('aria-label') || ''} ${n.innerText || ''}`));
+    el?.click();
+  });
+  await settle(page);
+  const sizes = await page.evaluate(() => {
+    const one = (sel) => {
+      const el = document.querySelector(sel);
+      return el ? Math.round(el.getBoundingClientRect().height) : null;
+    };
+    return { attach: one('.convo-input .plus'), send: one('.convo-input .send'), input: one('.convo-input textarea'), picker: one('.convo-wf select, #convo-workflow') };
+  });
+  for (const [name, h] of Object.entries(sizes)) {
+    assert.ok(h !== null, `artifact conversation ${name} control is missing`);
+    assert.ok(h >= 44, `artifact conversation ${name} control is ${h}px, under 44px`);
+  }
+  await page.close();
+});
+
+test('tablet (768) keeps the same 44px targets as the phone', { skip }, async () => {
+  const page = await mobilePage(768, 1024);
+  const heights = (sel) => page.evaluate((s) => [...document.querySelectorAll(s)].map((el) => Math.round(el.getBoundingClientRect().height)), sel);
+
+  await open(page, '/inbox');
+  await page.evaluate(() => {
+    const el = [...document.querySelectorAll('button,[role="tab"],a,[role="button"]')]
+      .find((n) => /evaluation/i.test(n.innerText || n.getAttribute('aria-label') || ''));
+    el?.click();
+  });
+  await settle(page);
+  for (const h of await heights('.ev-btn')) assert.ok(h >= 44, `tablet evaluation verdict is ${h}px`);
+  for (const h of await heights('.ib-view-btn')) assert.ok(h >= 44, `tablet Inbox/Evaluation tab is ${h}px`);
+
+  await open(page, '/artifacts/obsidian-value');
+  for (const h of await heights('.artifact-page .iconbtn')) assert.ok(h >= 44, `tablet artifact toolbar control is ${h}px`);
+
+  await open(page, '/work');
+  for (const h of await heights('.modes .mode')) assert.ok(h >= 44, `tablet Work mode control is ${h}px`);
+  await page.close();
+});

@@ -231,3 +231,15 @@
   .fb .fb-save { min-height: 44px; }
   .fb .fb-cancel { min-height: 44px; padding: 0 8px; }
 }
+
+/* Touch widths, including tablet: the quiet marks keep their small visual
+   weight but get a 44px row so the tap is reliable. */
+@media (max-width: 1023px) {
+  .fb .fb-q-btn { min-height: 44px; }
+  .fb .fb-q-more { min-height: 44px; }
+}
+
+@media (max-width: 1023px) {
+  .fb .fb-save { min-height: 44px; }
+  .fb .fb-cancel { min-height: 44px; padding: 0 8px; }
+}

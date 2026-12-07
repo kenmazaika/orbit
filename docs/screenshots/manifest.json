@@ -13,9 +13,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 68156,
+      "bytes": 71214,
       "dpr": 2,
-      "sha256": "92b0bb15b3849a1404c58c27c9fb72a35a821b2cbdefe46b2042b559e7c8b309"
+      "sha256": "1a7aa5dd142c83a76171e647b877acfe55f984c6ac41144baa77bcbb7d35a859"
     },
     "workflow-detail-active": {
       "src": "docs/screenshots/workflow-detail-active-390.webp",
@@ -24,9 +24,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 57850,
+      "bytes": 57956,
       "dpr": 2,
-      "sha256": "3b5e785c85d8cc702934282b1ce2a03b4d39497a66691101710228615c45c70b"
+      "sha256": "e6cbc05ef79ca4256e16c71b2b4829516563cd9da6fb606e2ea2234f17754989"
     },
     "workflow-detail-available": {
       "src": "docs/screenshots/workflow-detail-available-390.webp",
@@ -35,9 +35,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 52988,
+      "bytes": 52928,
       "dpr": 2,
-      "sha256": "73ca07011a3329c7f96285989cc34da1499227690b95cb9dd1887d934f6e3d46"
+      "sha256": "a91416b3e34539aec3de8ee026c74750e3144cfe42f844e7e562ddd519a89c77"
     },
     "workflow-setup-confirm": {
       "src": "docs/screenshots/workflow-setup-confirm-390.webp",
@@ -46,9 +46,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 75556,
+      "bytes": 75856,
       "dpr": 2,
-      "sha256": "bc6e9118f741815e7e0f164f98e00b9096d4085ee5cb38b535851a97a369bc81"
+      "sha256": "66cf4fab4d15f178de0b22e024c43370a46629512d44661a29ca2a2726246735"
     },
     "workflow-create-guide": {
       "src": "docs/screenshots/workflow-create-guide-390.webp",
@@ -57,9 +57,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 109110,
+      "bytes": 108244,
       "dpr": 2,
-      "sha256": "6ef1c04e19196deb317ecd16717c902dddd1bb7a0e06559334edcd4f4730b1dd"
+      "sha256": "37b98857bf548f5b2fa5074da827161961a9c2e38d6ae1e6dc9b7369f4e84457"
     },
     "workflows-library-no-agent": {
       "src": "docs/screenshots/workflows-library-no-agent-390.webp",
@@ -68,9 +68,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 68312,
+      "bytes": 72362,
       "dpr": 2,
-      "sha256": "445fa4205a48b9c3e9738aad559fc734645270af1ac1a831eb8608718b72e156"
+      "sha256": "3e6202b576c0a03f100c0b8e50928a1fc5782490695b8a6c725bde3fb3301fa4"
     },
     "workflow-detail-no-agent": {
       "src": "docs/screenshots/workflow-detail-no-agent-390.webp",
@@ -79,9 +79,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 57682,
+      "bytes": 57792,
       "dpr": 2,
-      "sha256": "3ac107c2a2f2ddcdac7b2296f86546dc1bc2e5925377e4a97983bc53d360be64"
+      "sha256": "3ebe13c55808a441c1100a6aab98a216e944558beec28f4c9c7e0d53ac97bbbd"
     }
   }
 }

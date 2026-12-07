@@ -13,9 +13,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 78590,
+      "bytes": 78604,
       "dpr": 2,
-      "sha256": "e537e09cf3d807bd7e71854eff924ea2e8768d0f23f77c4f2ee0f377f33dcefe"
+      "sha256": "7430b5c7c662ad82d847069c09ff3baf349331b23bfe054e078e2efd16de31dd"
     },
     "inbox": {
       "src": "/screens/inbox-390.webp",
@@ -24,9 +24,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 72052,
+      "bytes": 67892,
       "dpr": 2,
-      "sha256": "5d9d1f1afbecbb84e9c9f909903a96975ed0a17ce097ffe08e9473d7b163d106"
+      "sha256": "8fb0c798798b581682fe7f0c76740cf63e8c8480a2e3afbe3d24b1326b5c9790"
     },
     "work": {
       "src": "/screens/work-390.webp",
@@ -35,9 +35,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 74632,
+      "bytes": 72466,
       "dpr": 2,
-      "sha256": "0b3f5e31939a90d28954ebe6f49803c767a3242503dbd70db658b41f11e064fb"
+      "sha256": "76ac6d40f490ad6b8cf01e92af3bcf5e2c8320d273457a0a5be155d36f919f37"
     },
     "artifact": {
       "src": "/screens/artifact-390.webp",
@@ -46,9 +46,9 @@
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 89158,
+      "bytes": 79398,
       "dpr": 2,
-      "sha256": "9302cde94137bf1a63749a079916edad97ea49e8d4c4707e7415c8812b52908b"
+      "sha256": "6b866c577abdc8d7af9abec01b726efa12898e29b90bd28e0ed5bc2e92ca8c7a"
     }
   }
 }

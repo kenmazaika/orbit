@@ -568,3 +568,48 @@ test('deriveInstallationState: a conflict asks once, and a recorded decision mov
   });
   assert.notEqual(answered.reasons[0]?.code, 'schedule_conflict', 'the question is not repeated after the answer');
 });
+
+test('discovery carries the canonical skill version/hash and the definition copy', async () => {
+  const db = makeDb();
+  await connectAgent(db);
+  const hash = 'sha256:' + 'ab'.repeat(32);
+
+  const synced = await json(await request(db, '/workflows/sync', {
+    method: 'POST',
+    token: BRIDGE,
+    body: {
+      workflows: [{
+        skill: 'personal-strategist',
+        workflow: 'explore',
+        label: 'Personal Strategist',
+        resultKind: 'other',
+        version: '1.2.3',
+        contentHash: hash,
+      }],
+    },
+  }));
+  assert.equal(synced.status, 200, JSON.stringify(synced.body));
+
+  const { status, body } = await json(await request(db, '/workflow-installations', { authed: true }));
+  assert.equal(status, 200);
+  const strategist = body.discover.find((d) => d.definitionId === 'wfdef_personal-strategist');
+  assert.equal(strategist.skillVersion, '1.2.3');
+  assert.equal(strategist.skillContentHash, hash, 'discover must relay the catalog hash verbatim');
+  assert.equal(strategist.destination, 'feed');
+  assert.ok(strategist.outcome.includes('Feed'), 'detail outcome is part of the definition');
+  assert.ok(strategist.example && strategist.example.length > 20, 'example copy is part of the definition');
+  assert.match(strategist.prompt, /personal-strategist skill/);
+
+  // A definition the agent has not synced stays unknown, never invented.
+  const quickWins = body.discover.find((d) => d.definitionId === 'wfdef_quick-wins');
+  assert.equal(quickWins.skillVersion, null);
+  assert.equal(quickWins.skillContentHash, null);
+
+  // Stable identifiers and names remain the four shipped workflows.
+  assert.deepEqual(body.discover.map((d) => d.definitionId), [
+    'wfdef_personal-strategist', 'wfdef_curiosity-loop', 'wfdef_quick-wins', 'wfdef_papercut-finder',
+  ]);
+  assert.deepEqual(body.discover.map((d) => d.label), [
+    'Personal Strategist', 'Curiosity Loop', 'Quick Wins', 'Papercut Finder',
+  ]);
+});

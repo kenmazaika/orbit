@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import {
-  StatusChip, WorkflowMark, destinationLabel, fmtWhen, scheduleLine,
+  StatusChip, WorkflowMark, fmtWhen, scheduleLine,
 } from '../workflow-ui';
 
 /* The workflow library. Discovery, not a dashboard: choose something useful for
@@ -82,8 +82,6 @@ export default function Workflows() {
               </div>
               <p className="wf-mine-meta">
                 <span>{next}</span>
-                <span className="dot">·</span>
-                <span>{destinationLabel(inst.destination)}</span>
               </p>
             </div>
             <Link className="wf-mine-manage" to={`/workflows/manage/${inst.id}`}>Manage</Link>

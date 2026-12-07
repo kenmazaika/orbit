@@ -10,6 +10,10 @@ import {
 import { anchorFindings, splitBlocks } from './markdown-blocks.ts';
 import { workflowKindsFor } from './workflows.ts';
 import { normalizeProvenance, provenanceState } from './provenance.ts';
+import {
+  MESSAGE_KINDS, artifactMessages, messageView, messageStatement, messageIdFor, messageIdOfAction,
+  baseRevisionOfAction, findRequestMessage, setMessageExecution, conversationIdFor,
+} from './conversation.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -353,6 +357,8 @@ export async function archiveDispatch(db: Db, principal: Principal, idOrSlug: st
 export async function createRevision(db: Db, principal: Principal, objectId: string, input: {
   content: string; source?: string; actor?: string; expectedRevisionId?: string | null;
   id?: string; createdAt?: string; status?: string; provenance?: any; requireProvenance?: boolean;
+  requestId?: string | null; messageId?: string | null;
+  requestAssociation?: 'explicit' | 'inferred' | null;
 }) {
   const object = await getObject(db, principal, objectId);
   if (!object) return { error: 'not_found' as const };
@@ -403,10 +409,13 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
   const provenanceJson = provenance ? JSON.stringify(provenance) : null;
   const stmts = [
     stmt(db, `INSERT INTO obj_revisions
-        (id, object_id, number, content, content_hash, source, actor, created_at, legacy_id, base_revision_id, status, provenance_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, object_id, number, content, content_hash, source, actor, created_at, legacy_id, base_revision_id, status, provenance_json,
+         request_id, message_id, request_association)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, objectId, number, content, hash, source, actor, at,
-      input.id || null, object.currentRevisionId || null, status, provenanceJson),
+      input.id || null, object.currentRevisionId || null, status, provenanceJson,
+      input.requestId || null, input.messageId || null,
+      input.requestId ? (input.requestAssociation || 'explicit') : null),
     // The object copy always mirrors the current revision. A revision with no
     // provenance therefore leaves the object copy NULL rather than a stale value.
     stmt(db, `UPDATE obj_objects SET current_revision_id = ?, revision_count = ?, updated_at = ?, provenance_json = ?
@@ -418,7 +427,43 @@ export async function createRevision(db: Db, principal: Principal, objectId: str
     revision: {
       id, number, sha256: hash, source, actor, createdAt: at,
       provenance, provenanceState: provenance ? provenance.provenance_completeness : 'unknown',
+      requestId: input.requestId || null, messageId: input.messageId || null,
+      requestAssociation: input.requestId ? (input.requestAssociation || 'explicit') : null,
     }, duplicate: false,
+  };
+}
+
+/**
+ * Attribute a revision to the interaction that produced it.
+ *
+ * Explicit: the writer names requestId/messageId; the action must belong to this
+ * artifact and workspace or nothing is recorded (a foreign id is never trusted).
+ * Inferred: an agent/workflow revision that lands while exactly one action is in
+ * flight for the artifact. Ambiguity records nothing. A human-published revision
+ * is never attributed by inference.
+ */
+export async function attributeRevisionRequest(db: Db, principal: Principal, objectId: string, declared: {
+  requestId?: string | null; messageId?: string | null; source?: string | null;
+}) {
+  if (declared.requestId) {
+    const row: any = await first(db,
+      'SELECT id, input_json FROM obj_agent_actions WHERE id = ? AND workspace_id = ? AND object_id = ?',
+      declared.requestId, principal.workspaceId, objectId);
+    if (!row) return null;
+    return {
+      requestId: row.id, messageId: declared.messageId || messageIdOfAction(row),
+      association: 'explicit' as const,
+    };
+  }
+  if (!['agent', 'workflow'].includes(String(declared.source || 'agent'))) return null;
+  const rows = await all(db,
+    `SELECT id, input_json FROM obj_agent_actions
+      WHERE workspace_id = ? AND object_id = ? AND status IN ('claimed', 'working')
+      ORDER BY created_at DESC LIMIT 2`, principal.workspaceId, objectId);
+  if (rows.length !== 1) return null;
+  return {
+    requestId: String(rows[0].id), messageId: messageIdOfAction(rows[0]),
+    association: 'inferred' as const,
   };
 }
 
@@ -580,7 +625,7 @@ export async function completeAction(db: Db, principal: Principal, id: string, i
   reply?: string; revisionId?: string; token?: string; dispositions?: unknown; assetId?: string;
 }) {
   const action = await first(db,
-    'SELECT action, object_id, status, claim_token FROM obj_agent_actions WHERE id = ? AND workspace_id = ?',
+    'SELECT action, object_id, status, claim_token, input_json, request_kind FROM obj_agent_actions WHERE id = ? AND workspace_id = ?',
     id, principal.workspaceId);
   if (!action) return { ok: false, reason: 'not_found' };
   if (action.status === 'completed') return { ok: true, duplicate: true };
@@ -616,16 +661,42 @@ export async function completeAction(db: Db, principal: Principal, id: string, i
     }
   }
   if (action.action !== 'inbox.decision' && action.object_id && input.reply) {
-    await appendMessage(db, principal, action.object_id, {
-      role: 'agent', text: clampText(input.reply, 8000), requestId: id, createdAt: at,
-    });
+    const target = await getObject(db, principal, action.object_id);
+    if (target && target.kind === KINDS.artifact) {
+      // Same logical conversation as the request: the reply carries the request
+      // id, the revision it was written against, and the revision it produced.
+      const replyId = `msg_reply_${id}`;
+      await appendMessage(db, principal, target.id, {
+        id: replyId,
+        role: 'agent',
+        kind: MESSAGE_KINDS.agentReply,
+        text: clampText(input.reply, 8000),
+        requestId: id,
+        createdAt: at,
+        baseRevisionId: baseRevisionOfAction(action),
+        revisionId: input.revisionId || null,
+        authorKind: 'agent',
+      });
+      await setMessageExecution(db, principal.workspaceId, id, {
+        status: 'completed',
+        revision_id: input.revisionId || null,
+        completed_at: at,
+        updated_at: at,
+        error: null,
+      }, messageIdOfAction(action));
+    } else {
+      await appendMessage(db, principal, action.object_id, {
+        role: 'agent', kind: MESSAGE_KINDS.agentReply,
+        text: clampText(input.reply, 8000), requestId: id, createdAt: at,
+      });
+    }
   }
   return { ok: true };
 }
 
 export async function failAction(db: Db, principal: Principal, id: string, error: string, retryable = true, token?: string) {
   const row: any = await first(db,
-    'SELECT action, object_id, status, attempts, max_attempts, claim_token FROM obj_agent_actions WHERE id = ? AND workspace_id = ?',
+    'SELECT action, object_id, status, attempts, max_attempts, claim_token, input_json FROM obj_agent_actions WHERE id = ? AND workspace_id = ?',
     id, principal.workspaceId);
   if (!row) return { ok: false, reason: 'not_found' };
   if (row.claim_token && token !== undefined && row.claim_token !== token) {
@@ -670,6 +741,19 @@ export async function failAction(db: Db, principal: Principal, id: string, error
     if (object) await updateObject(db, principal, object.id, {
       status: canRetry ? 'submitted' : 'blocked', data: { action_error: clampText(error, 800) },
     });
+  }
+  // Mirror the outcome onto the conversation. The action row stays authoritative;
+  // this is what keeps a failed run visible after a later request displaces it as
+  // "last request". No-op for objects with no message.
+  if (row?.object_id) {
+    await setMessageExecution(db, principal.workspaceId, id, {
+      status: canRetry ? 'retrying' : 'failed',
+      error: clampText(error, 800),
+      failed_at: at,
+      updated_at: at,
+      attempts,
+      next_attempt_at: next,
+    }, messageIdOfAction(row));
   }
   return {
     ok: true, status: canRetry ? 'stale' : 'failed', attempts, maxAttempts, nextAttemptAt: next,
@@ -954,22 +1038,70 @@ export async function closeInboxItem(db: Db, principal: Principal, id: string, d
 
 // --------------------------------------------------------------- messages ---
 
-/** Append one conversation message to an artifact. Used by feedback and by results. */
+/** Append one conversation message to an artifact. Used by feedback, replies and results. */
 export async function appendMessage(db: Db, principal: Principal, artifactObjectId: string, input: {
   role: 'user' | 'agent' | 'system'; text: string; requestId?: string | null; id?: string; createdAt?: string;
+  kind?: string; baseRevisionId?: string | null; revisionId?: string | null;
+  authorId?: string | null; authorKind?: 'human' | 'agent' | 'system' | null;
+  workflow?: string | null; attachments?: string[]; execution?: Record<string, unknown> | null;
+  sourceMessageId?: string | null; sourceSessionId?: string | null;
+  textSource?: 'authored' | 'generated' | 'agent';
 }) {
   const id = input.id || uuid();
-  await run(db,
-    `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
-     VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-    id, principal.workspaceId, KINDS.message, id,
-    String(input.text || '').slice(0, 90) || '(empty)',
-    JSON.stringify({
-      artifact_id: artifactObjectId, role: input.role, text: input.text,
-      request_id: input.requestId || null,
-    }),
-    input.createdAt || nowIso(), input.createdAt || nowIso(), principal.id);
+  await messageStatement(db, principal.workspaceId, {
+    ...input,
+    id,
+    artifactId: artifactObjectId,
+    authorId: input.authorId ?? principal.id,
+    authorKind: input.authorKind ?? (principal.kind === 'agent' ? 'agent' : 'human'),
+    createdBy: principal.id,
+  }).run();
   return id;
+}
+
+/**
+ * Rebuild the user message for a queued action whose message row is missing.
+ *
+ * The pre-0023 write path committed the action first and appended the message in
+ * a second statement. A crash between them left a claimable action with no
+ * message, and every retry short-circuited on the idempotency key. The action's
+ * persisted input is still the verbatim request, so the message can be restored
+ * exactly — this is recovery from stored data, never reconstruction.
+ */
+async function recoverRequestMessage(
+  db: Db, principal: Principal, artifactObjectId: string, action: any,
+): Promise<boolean> {
+  const key = String(action?.idempotency_key || '').replace(/:retry:.*$/, '');
+  const payload = json(action?.input_json);
+  const fromPayload = typeof payload?.message_id === 'string' && payload.message_id ? payload.message_id : null;
+  const derived = key ? await messageIdFor(principal.workspaceId, artifactObjectId, key) : null;
+  const carried = await findRequestMessage(db, principal.workspaceId, [String(action.id || ''), fromPayload || '']);
+  const byId = derived
+    ? await first(db, 'SELECT id FROM obj_objects WHERE id = ? AND workspace_id = ?', derived, principal.workspaceId)
+    : null;
+  if (carried || byId) return false;
+  const text = String(payload?.text ?? '');
+  const kind = payload?.kind === 'workflow' ? MESSAGE_KINDS.workflowRequest : MESSAGE_KINDS.feedback;
+  const authored = text.trim().length > 0;
+  if (!authored && kind === MESSAGE_KINDS.feedback) return false;
+  await messageStatement(db, principal.workspaceId, {
+    id: derived || undefined,
+    role: 'user',
+    kind,
+    text: authored ? text : `Run workflow: ${String(payload?.workflow || '')}`,
+    textSource: authored ? 'authored' : 'generated',
+    artifactId: artifactObjectId,
+    requestId: String(action.id),
+    baseRevisionId: payload?.base_revision_id || null,
+    authorId: principal.id,
+    authorKind: 'human',
+    workflow: payload?.workflow || null,
+    attachments: Array.isArray(payload?.image_ids) ? payload.image_ids : [],
+    execution: { status: String(action.status || 'pending'), action_id: String(action.id), recovered: true },
+    createdAt: action.created_at,
+    createdBy: principal.id,
+  }).run();
+  return true;
 }
 
 // ---------------------------------------------------------------- reviews ---
@@ -1227,12 +1359,7 @@ export async function critiqueContext(db: Db, principal: Principal, articleId: s
     ? await first(db, 'SELECT id, number, content, created_at FROM obj_revisions WHERE id = ? AND object_id = ?', revisionId, artifact.id)
     : null;
   const review = revision ? await latestReviewFor(db, principal, artifact.id, revision.id) : null;
-  const messages = await all(db,
-    `SELECT id, data_json, created_at FROM obj_objects
-      WHERE workspace_id = ? AND kind = ?
-        AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
-      ORDER BY created_at ASC`,
-    principal.workspaceId, KINDS.message, artifact.id);
+  const messages = await artifactMessages(db, principal.workspaceId, artifact.id);
   return {
     artifact: { id: articleId, title: artifact.title, objectId: artifact.id },
     revision: revision ? { id: revision.id, number: revision.number, markdown: revision.content } : null,
@@ -1240,8 +1367,12 @@ export async function critiqueContext(db: Db, principal: Principal, articleId: s
     notes: review?.notes || {},
     overallNote: review?.overallNote || '',
     conversation: messages.map((m) => {
-      const d = json(m.data_json);
-      return { id: m.id, role: d.role || 'system', text: d.text || '', created_at: m.created_at };
+      const view = messageView(m);
+      return {
+        id: view.id, role: view.role, kind: view.kind, text: view.text,
+        request_id: view.request_id, base_revision_id: view.base_revision_id,
+        revision_id: view.revision_id, created_at: view.created_at,
+      };
     }),
   };
 }
@@ -1252,14 +1383,10 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
   const object = await resolveArtifact(db, principal, articleId);
   if (!object) return null;
   const revisions = await all(db,
-    `SELECT id, number, content_hash, source, actor, created_at, status
+    `SELECT id, number, content_hash, source, actor, created_at, status, base_revision_id,
+            request_id, message_id, request_association
        FROM obj_revisions WHERE object_id = ? ORDER BY number ASC`, object.id);
-  const messages = await all(db,
-    `SELECT id, data_json, created_at FROM obj_objects
-      WHERE workspace_id = ? AND kind = ?
-        AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
-      ORDER BY created_at ASC`,
-    principal.workspaceId, KINDS.message, object.id);
+  const messages = await artifactMessages(db, principal.workspaceId, object.id);
   const actions = await all(db,
     `SELECT * FROM obj_agent_actions WHERE workspace_id = ? AND object_id = ?
       ORDER BY created_at DESC`, principal.workspaceId, object.id);
@@ -1284,11 +1411,19 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
     revisions: revisions.map((r) => ({
       id: r.id, number: r.number, sha256: r.content_hash, source: r.source,
       workflow: null, created_at: r.created_at,
+      base_revision_id: r.base_revision_id || null,
+      request_id: r.request_id || null, message_id: r.message_id || null,
+      request_association: r.request_association || null,
     })),
-    events: messages.map((m) => {
-      const d = json(m.data_json);
-      return { id: m.id, role: d.role || 'system', text: d.text || '', request_id: d.request_id || null, created_at: m.created_at };
-    }),
+    events: messages.map(messageView),
+    conversation: {
+      id: conversationIdFor(object.id),
+      message_count: messages.length,
+      // A historical row has no message_kind; role is what it always had.
+      user_message_count: messages.map(messageView)
+        .filter((m) => m.kind === 'user_feedback' || m.kind === 'workflow_request'
+          || m.kind === 'genesis' || (m.kind === 'system' && m.role === 'user')).length,
+    },
     activeRequest: active ? viewAction(active) : null,
     lastRequest: last ? viewAction(last) : null,
     reviews: await (async () => {
@@ -1423,24 +1558,72 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
     return { error: 'stale_base' as const, currentRevisionId: object.currentRevisionId };
   }
   const existing = await first(db,
-    'SELECT id, status FROM obj_agent_actions WHERE workspace_id = ? AND idempotency_key = ?',
+    'SELECT id, status, idempotency_key, input_json, created_at, object_id FROM obj_agent_actions WHERE workspace_id = ? AND idempotency_key = ?',
     principal.workspaceId, input.idempotencyKey);
+  // The key is unique per workspace, not per artifact. A key reused on a different
+  // artifact is a different request: never answer it with (or repair it into) the
+  // other artifact's conversation.
+  if (existing && String((existing as any).object_id) !== object.id) {
+    return { error: 'idempotency_key_conflict' as const };
+  }
   // A terminal failure does not consume the key: a manual retry must be able to run.
   const retryingFailed = Boolean(existing && ['failed'].includes(String((existing as any).status)));
   if (existing && !retryingFailed) {
-    return { ok: true, requestId: existing.id, duplicate: true, status: existing.status };
+    // The action is the durable record of the request. If an earlier crash landed
+    // the action without its message (the pre-0023 two-step write), restore the
+    // message from that persisted payload rather than reporting success over a
+    // conversation that has a hole in it.
+    const recovered = await recoverRequestMessage(db, principal, object.id, existing);
+    return { ok: true, requestId: existing.id, duplicate: true, status: existing.status, recovered };
   }
   const idemKey = retryingFailed ? `${input.idempotencyKey}:retry:${uuid()}` : input.idempotencyKey;
 
   const actionId = uuid();
+  // Deterministic per (workspace, artifact, idempotency key): a retry of the same
+  // request can never append a second copy of the person's text.
+  const messageId = await messageIdFor(principal.workspaceId, object.id, input.idempotencyKey);
   const at = nowIso();
+  const baseId = input.baseRevisionId || object.currentRevisionId;
+  const baseRow: any = baseId
+    ? await first(db, 'SELECT number FROM obj_revisions WHERE id = ? AND object_id = ?', baseId, object.id)
+    : null;
+  // The original text is the person's. A bare workflow run has no original text,
+  // so the stored label is marked generated instead of being passed off as authored.
+  const authored = text.trim().length > 0;
+  const messageText = authored ? text : `Run workflow: ${workflow || ''}`;
+  const messageKind = kind === 'workflow' ? MESSAGE_KINDS.workflowRequest : MESSAGE_KINDS.feedback;
   const payload = {
-    text, workflow, kind, base_revision_id: input.baseRevisionId || object.currentRevisionId,
+    text, workflow, kind, base_revision_id: baseId,
     image_ids: (input.imageIds || []).slice(0, 8),
     review_id: input.reviewId || null,
     options: input.options && typeof input.options === 'object' ? input.options : {},
+    // The message row this action answers. The action -> message edge does not
+    // depend on the message column surviving a later request.
+    message_id: messageId,
+    ...(retryingFailed ? { retry_of: String((existing as any).id) } : {}),
   };
-  const baseId = input.baseRevisionId || object.currentRevisionId;
+  const messageInput = {
+    id: messageId,
+    role: 'user' as const,
+    kind: messageKind,
+    text: messageText,
+    textSource: authored ? 'authored' as const : 'generated' as const,
+    artifactId: object.id,
+    conversationId: conversationIdFor(object.id),
+    requestId: actionId,
+    baseRevisionId: baseId || null,
+    baseRevisionNumber: baseRow ? Number(baseRow.number) : null,
+    authorId: principal.id,
+    authorKind: 'human' as const,
+    workflow: workflow || null,
+    attachments: (input.imageIds || []).slice(0, 8),
+    execution: { status: 'pending', action_id: actionId, updated_at: at },
+    createdAt: at,
+    createdBy: principal.id,
+  };
+  // One D1 batch: the action that will be claimed and the message that explains
+  // it commit together. There is no instant at which an agent can start work on
+  // a request whose text is not yet durable, and a failed batch leaves neither.
   const stmts = [
     stmt(db, `INSERT INTO obj_agent_actions
         (id, workspace_id, object_id, agent, action, status, idempotency_key, input_json, created_at, request_kind, workflow)
@@ -1455,6 +1638,7 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
       JSON.stringify({ text, workflow, kind, action_id: actionId }), at, at, principal.id),
     stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
        VALUES (?, ?, ?, ?, 'targets', '{}', ?)`, uuid(), principal.workspaceId, actionId, object.id, at),
+    messageStatement(db, principal.workspaceId, messageInput),
   ];
   if (baseId) {
     stmts.push(stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
@@ -1470,11 +1654,14 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   for (const imgId of (input.imageIds || []).slice(0, 8)) {
     await run(db, 'UPDATE obj_assets SET include_flag = 1 WHERE id = ? AND object_id = ?', imgId, object.id);
   }
-  await appendMessage(db, principal, object.id, {
-    role: 'user', text: kind === 'workflow' ? `Run workflow: ${workflow}` : text,
-    requestId: actionId, createdAt: at,
-  });
-  return { ok: true, requestId: actionId, duplicate: false, status: 'pending' };
+  // A retry reuses the same message row (ON CONFLICT DO NOTHING above); keep its
+  // execution mirror pointed at the attempt that is actually queued now.
+  if (retryingFailed) {
+    await setMessageExecution(db, principal.workspaceId, actionId, {
+      status: 'pending', action_id: actionId, updated_at: at, retried_at: at,
+    }, messageId);
+  }
+  return { ok: true, requestId: actionId, duplicate: false, status: 'pending', messageId };
 }
 
 export async function closeArtifact(db: Db, principal: Principal, articleId: string, closed: boolean) {

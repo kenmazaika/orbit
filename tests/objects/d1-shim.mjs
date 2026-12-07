@@ -2,11 +2,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   '0001_objects_core.sql', '0002_artifacts.sql', '0003_inbox.sql', '0004_dispatches.sql',
   '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
   '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
   '0021_runner_activity.sql', '0022_workflow_provenance.sql',
+  '0023_artifact_conversation.sql',
 ];
 
 export function makeDb() {
@@ -44,10 +45,19 @@ export function wrapDb(raw) {
   });
   return {
     prepare(sql) { return wrap(sql); },
+    // D1 batches are transactional: one failing statement rolls the whole batch
+    // back. Mirror that here, or a test cannot prove that two rows commit together.
     async batch(statements) {
       const out = [];
-      for (const s of statements) out.push(await s.run());
-      return out;
+      raw.exec('BEGIN');
+      try {
+        for (const s of statements) out.push(await s.run());
+        raw.exec('COMMIT');
+        return out;
+      } catch (error) {
+        raw.exec('ROLLBACK');
+        throw error;
+      }
     },
     raw,
   };

@@ -19,6 +19,7 @@
 
 import { all, first, run, type Db } from './repo.ts';
 import { uuid, nowIso, sha256, clampText } from './types.ts';
+import { artifactMessages, messageView } from './conversation.ts';
 import type { Principal } from './service.ts';
 
 export const CONTEXT_KIND = 'orbit.context_handoff';
@@ -236,6 +237,25 @@ export async function buildContextPack(
     return { id: f.id, createdAt: f.created_at, text: clampText(d.text || '', 600) };
   });
 
+  // The artifact's own conversation: the originating request, every reply the
+  // agent gave, and any execution outcome. This is what makes "what was already
+  // rejected / what did they ask for last" retrievable without the agent's local
+  // chat history. User turns are also in `feedback`; they are interleaved here so
+  // the replies keep their context.
+  const convoRows = await artifactMessages(db, principal.workspaceId, artifactId);
+  const conversation = convoRows.map((m) => {
+    const view = messageView(m);
+    return {
+      id: view.id, role: view.role, kind: view.kind, text: clampText(view.text, 600),
+      requestId: view.request_id, baseRevisionId: view.base_revision_id,
+      revisionId: view.revision_id, execution: view.execution,
+      createdAt: view.created_at,
+    };
+  });
+  const lastUserTurn = [...convoRows].reverse()
+    .map((m) => messageView(m))
+    .find((m) => m.kind === 'user_feedback' || m.kind === 'workflow_request');
+
   const dispositionRows = await all(db,
     `SELECT id, created_at, output_json FROM obj_agent_actions
       WHERE workspace_id = ? AND object_id = ? AND output_json IS NOT NULL
@@ -248,12 +268,14 @@ export async function buildContextPack(
     explore,
     revisionHistory,
     feedback,
+    conversation,
     dispositions,
-    latestDirection: feedback.length ? feedback[feedback.length - 1].text : '',
+    latestDirection: lastUserTurn?.text || (feedback.length ? feedback[feedback.length - 1].text : ''),
     budget: { limit: budget, used: 0, truncated: false },
   };
 
-  // Budget: drop transcripts first, then trim revision excerpts, then feedback.
+  // Budget: drop transcripts first, then trim revision excerpts, then conversation
+  // and feedback.
   const size = () => JSON.stringify(pack).length;
   if (size() > budget) {
     pack.budget.truncated = true;
@@ -265,6 +287,9 @@ export async function buildContextPack(
   }
   if (size() > budget) {
     for (const r of pack.revisionHistory) r.excerpt = clampText(r.excerpt, 120);
+  }
+  if (size() > budget) {
+    pack.conversation = pack.conversation.slice(-12).map((m: any) => ({ ...m, text: clampText(m.text, 240) }));
   }
   if (size() > budget) {
     pack.feedback = pack.feedback.slice(-6);

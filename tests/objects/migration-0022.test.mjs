@@ -26,10 +26,11 @@ test('migration 0022 is additive and ends with the schema pointer', () => {
   assert.match(STRUCTURE, /UPDATE obj_meta SET v = '0022' WHERE k = 'schema_version';/);
 });
 
-test('the migration is applied by the test database at version 0022', () => {
+test('the migration is applied by the test database at version 0022 or later', () => {
   const db = makeDb();
   const version = db.raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v;
-  assert.equal(version, '0022');
+  // A later migration may advance the pointer; 0022 must never be un-applied.
+  assert.ok(version >= '0022', `schema_version ${version} is behind 0022`);
 
   const objectColumns = columns(db, 'obj_objects').map((c) => c.name);
   const revisionColumns = columns(db, 'obj_revisions').map((c) => c.name);

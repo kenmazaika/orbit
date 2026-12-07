@@ -6,6 +6,7 @@ import { handleArtifactPoc } from '../artifact-poc.js';
 import {
   userPrincipal, ensureWorkspace, getObject, getObjectByExternal, resolveArtifact, listObjects, createObject,
   updateObject, createRevision, listRevisions, getRevision, addRelation, listRelations,
+  attributeRevisionRequest,
   recordEvent, claimAction, heartbeatAction, progressAction, completeAction, failAction,
   updateInboxItem, artifactState, artifactList, artifactRevisionMarkdown, submitFeedback, closeArtifact,
   addAsset, getAsset, viewAction, setActiveMasthead, recordPublication, setAssetsIncluded, deleteAsset, type Principal,
@@ -32,6 +33,9 @@ import { saveReadiness, onboardingPayload, setWorkspaceSettings, touchRunnerActi
 import { createFeedbackRating, listFeedbackRatings, feedbackTagCatalog } from './feedback.ts';
 import { recordBehavioralEvent, listBehavioralEvents, BEHAVIOR_SIGNALS, BEHAVIOR_ASSERTIONS } from './behavior.ts';
 import { provenanceUnknowns } from './provenance.ts';
+import {
+  artifactConversation, recordArtifactGenesis, recordArtifactGenesisFromWork,
+} from './conversation.ts';
 
 const API = '/api/v1';
 
@@ -41,6 +45,34 @@ function json(data: any, status = 200) {
   });
 }
 const err = (code: string, status = 400, extra: any = {}) => json({ error: code, ...extra }, status);
+
+/**
+ * The request that produced an independently-created artifact.
+ *
+ * Authorship is never assumed to be human: a bare string is an instruction the
+ * calling agent reported, so it is recorded as an agent turn. A caller that
+ * knows a person typed it says so with author_kind:'human'. Text that is not
+ * supplied is not invented.
+ */
+function parseOriginMessage(raw: any) {
+  if (raw == null) return null;
+  if (typeof raw === 'string') {
+    const text = raw;
+    return text.trim() ? { text, authorKind: 'agent' as const, authorId: null, sourceMessageId: null } : null;
+  }
+  if (typeof raw !== 'object') return null;
+  const text = String(raw.text ?? '');
+  if (!text.trim()) return null;
+  const authorKind = ['human', 'agent', 'system'].includes(String(raw.author_kind))
+    ? String(raw.author_kind) as 'human' | 'agent' | 'system'
+    : 'agent' as const;
+  return {
+    text,
+    authorKind,
+    authorId: raw.author_id ? String(raw.author_id) : null,
+    sourceMessageId: raw.source_message_id ? String(raw.source_message_id) : null,
+  };
+}
 
 function same(a: string, b: string) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
@@ -516,6 +548,15 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     const state = await artifactState(db, principal, decodeURIComponent(artState[1]));
     return state ? json(state) : err('unknown_article', 404);
   }
+  // The conversation as its own resource: identity fields, ordering, request and
+  // revision edges. This is a projection of the stored messages, not a second
+  // store — artifactState() returns the same rows as `events`.
+  const artConvo = route.match(/^\/artifacts\/([^/]+)\/conversation$/);
+  if (artConvo && request.method === 'GET') {
+    const object = await resolveArtifact(db, principal, decodeURIComponent(artConvo[1]));
+    if (!object) return err('unknown_article', 404);
+    return json(await artifactConversation(db, principal.workspaceId, object));
+  }
   const artRevs = route.match(/^\/artifacts\/([^/]+)\/revisions$/);
   if (artRevs && request.method === 'GET') {
     const object = await resolveArtifact(db, principal, decodeURIComponent(artRevs[1]));
@@ -530,11 +571,23 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       const conflict = await workArtifactIdentityConflict(db, principal, String(body.work_session_id), object.id);
       if (conflict) return err('artifact_identity_conflict', 409, conflict);
     }
+    // Which interaction produced this revision? Declared when the writer names it;
+    // otherwise an agent/workflow revision that lands while exactly one action is
+    // in flight for this artifact is attributed to that action and labelled as
+    // inferred, so the edge is never presented as more than it is.
+    const attribution = await attributeRevisionRequest(db, principal, object.id, {
+      requestId: body.requestId ? String(body.requestId) : null,
+      messageId: body.messageId ? String(body.messageId) : null,
+      source: body.source || 'agent',
+    });
     const result = await createRevision(db, principal, object.id, {
       content: String(body.markdown || body.content || ''),
       source: body.source || 'agent', actor: principal.id,
       expectedRevisionId: body.expectedRevisionId === undefined ? object.currentRevisionId : body.expectedRevisionId,
       id: agent && body.id ? String(body.id) : undefined,
+      requestId: attribution?.requestId || null,
+      messageId: attribution?.messageId || null,
+      requestAssociation: attribution?.association || null,
     });
     if ('error' in result) return err(result.error, result.error === 'empty_content' ? 400 : 409, { currentRevisionId: (result as any).currentRevisionId });
     await recordEvent(db, principal, { objectId: object.id, type: 'revision.published', payload: result.revision });
@@ -578,7 +631,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       options: body.options && typeof body.options === 'object' ? body.options : undefined,
     });
     if ('error' in result) {
-      const status = result.error === 'stale_base' ? 409 : result.error === 'unknown_article' ? 404 : 400;
+      const status = result.error === 'stale_base' || result.error === 'idempotency_key_conflict' ? 409
+        : result.error === 'unknown_article' ? 404 : 400;
       return err(result.error, status, (result as any).currentRevisionId ? { currentRevisionId: (result as any).currentRevisionId } : {});
     }
     return json(result);
@@ -855,6 +909,9 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       // already the artifact being revised, but the session's exploration history
       // should still be available to the revision engine.
       await ensureHandoffForWork(db, principal, genesis.artifact.id, workSessionId);
+      // Same origin rule as a fresh artifact: the session's first user turn is
+      // copied into the artifact conversation if it is not there yet.
+      await recordArtifactGenesisFromWork(db, principal.workspaceId, genesis.artifact.id, workSessionId);
       return json({
         object: genesis.artifact,
         revised: true,
@@ -869,6 +926,14 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       slug: body.slug ?? null, status: body.status, data: body.data,
     });
     await recordEvent(db, principal, { objectId: object!.id, type: 'object.created', payload: { kind: object!.kind } });
+    if (object && String(body.kind) === KINDS.artifact) {
+      // An artifact created independently of Work may carry the request that
+      // produced it. Recorded before anything else can read the artifact.
+      const origin = parseOriginMessage(body.origin_message ?? body.originMessage);
+      if (origin) {
+        await recordArtifactGenesis(db, principal.workspaceId, object.id, origin);
+      }
+    }
     if (object && String(body.kind) === KINDS.artifact && workSessionId) {
       if (genesis) {
         // Case 3: an explicitly separate deliverable. Keep the link to the
@@ -879,6 +944,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
         await addRelation(db, principal, object.id, { toObjectId: genesis.artifact.id, relation: 'derived_from' });
       }
       await ensureHandoffForWork(db, principal, object.id, workSessionId);
+      // The deliverable's originating request belongs to the artifact's own
+      // durable record, not only to the Work session that produced it. No-op
+      // when an explicit origin_message was already recorded, or when the
+      // session has no user turn to copy.
+      await recordArtifactGenesisFromWork(db, principal.workspaceId, object.id, workSessionId);
     }
     return json({
       object, revised: false,
@@ -913,6 +983,14 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       const conflict = await workArtifactIdentityConflict(db, principal, String(body.work_session_id), decodeURIComponent(objRevs[1]));
       if (conflict) return err('artifact_identity_conflict', 409, conflict);
     }
+    // Same attribution rule as the /artifacts/:id/revisions alias: declared when
+    // the writer names the request, inferred only for an unambiguous in-flight
+    // agent/workflow revision.
+    const attribution = await attributeRevisionRequest(db, principal, decodeURIComponent(objRevs[1]), {
+      requestId: body.requestId ? String(body.requestId) : null,
+      messageId: body.messageId ? String(body.messageId) : null,
+      source: body.source || 'agent',
+    });
     const result = await createRevision(db, principal, decodeURIComponent(objRevs[1]), {
       content: String(body.content || ''), source: body.source, actor: principal.id,
       expectedRevisionId: body.expectedRevisionId,
@@ -925,6 +1003,9 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       // provenance is invented here).
       provenance: body.provenance,
       requireProvenance: body.source === 'workflow' || body.requireProvenance === true,
+      requestId: attribution?.requestId || null,
+      messageId: attribution?.messageId || null,
+      requestAssociation: attribution?.association || null,
     });
     if ('error' in result) {
       const status = result.error === 'empty_content' ? 400

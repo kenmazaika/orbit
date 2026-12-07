@@ -1,0 +1,535 @@
+{
+  "generated_at": "2026-12-07T02:11:00.053Z",
+  "schema_version": "0023",
+  "note": "Stored rows and API projections from a real node:sqlite database, read back over a second connection.",
+  "requests": {
+    "submit": {
+      "status": 200,
+      "body": {
+        "ok": true,
+        "requestId": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "duplicate": false,
+        "status": "pending",
+        "messageId": "msg_284c9ff9a5f3a9078529fb88048687ca"
+      }
+    },
+    "complete": {
+      "ok": true
+    }
+  },
+  "stored_rows": {
+    "messages": [
+      {
+        "id": "msg_284c9ff9a5f3a9078529fb88048687ca",
+        "kind": "orbit.message",
+        "conversation_id": "conv_evidence-artifact",
+        "conversation_seq": 1,
+        "message_kind": "user_feedback",
+        "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "author_id": "ken",
+        "created_at": "2026-12-07T02:10:59.864Z",
+        "data": {
+          "schema": "orbit.conversation/v1",
+          "artifact_id": "evidence-artifact",
+          "role": "user",
+          "text": "Keep the opening line — but \"land\" the ending.\nDo not touch the anecdote.  ",
+          "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "conversation_id": "conv_evidence-artifact",
+          "message_kind": "user_feedback",
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "base_revision_number": 1,
+          "author_id": "ken",
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "revision_id": null,
+          "execution": {
+            "status": "completed",
+            "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+            "updated_at": "2026-12-07T02:10:59.908Z",
+            "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+            "completed_at": "2026-12-07T02:10:59.908Z",
+            "error": null,
+            "attempts": [
+              {
+                "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+                "status": "completed",
+                "at": "2026-12-07T02:10:59.908Z"
+              }
+            ]
+          },
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "text_source": "authored"
+        }
+      },
+      {
+        "id": "msg_reply_56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "kind": "orbit.message",
+        "conversation_id": "conv_evidence-artifact",
+        "conversation_seq": 2,
+        "message_kind": "agent_reply",
+        "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "author_id": "ken",
+        "created_at": "2026-12-07T02:10:59.908Z",
+        "data": {
+          "schema": "orbit.conversation/v1",
+          "artifact_id": "evidence-artifact",
+          "role": "agent",
+          "text": "Tightened the ending and kept the anecdote.",
+          "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "conversation_id": "conv_evidence-artifact",
+          "message_kind": "agent_reply",
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "base_revision_number": null,
+          "author_id": "ken",
+          "author_kind": "agent",
+          "workflow": null,
+          "attachments": [],
+          "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "execution": null,
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "text_source": "agent"
+        }
+      },
+      {
+        "id": "msg_ee617cc4b75ff159a4773b22741010c4",
+        "kind": "orbit.message",
+        "conversation_id": "conv_evidence-artifact",
+        "conversation_seq": 3,
+        "message_kind": "user_feedback",
+        "request_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+        "base_revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+        "author_id": "ken",
+        "created_at": "2026-12-07T02:10:59.930Z",
+        "data": {
+          "schema": "orbit.conversation/v1",
+          "artifact_id": "evidence-artifact",
+          "role": "user",
+          "text": "One more pass on the first paragraph.",
+          "request_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+          "conversation_id": "conv_evidence-artifact",
+          "message_kind": "user_feedback",
+          "base_revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "base_revision_number": 2,
+          "author_id": "ken",
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "revision_id": null,
+          "execution": {
+            "status": "pending",
+            "action_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+            "updated_at": "2026-12-07T02:10:59.930Z"
+          },
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "text_source": "authored"
+        }
+      },
+      {
+        "id": "msg_genesis_launch-note",
+        "kind": "orbit.message",
+        "conversation_id": "conv_launch-note",
+        "conversation_seq": 1,
+        "message_kind": "genesis",
+        "request_id": null,
+        "base_revision_id": null,
+        "author_id": null,
+        "created_at": "2026-12-07T02:10:59.946Z",
+        "data": {
+          "schema": "orbit.conversation/v1",
+          "artifact_id": "launch-note",
+          "role": "user",
+          "text": "Draft a short launch note for the small-bets tool.",
+          "request_id": null,
+          "conversation_id": "conv_launch-note",
+          "message_kind": "genesis",
+          "base_revision_id": null,
+          "base_revision_number": null,
+          "author_id": null,
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "revision_id": null,
+          "execution": null,
+          "source_message_id": "f634d9fc-7a36-4c2b-8b5e-62a1b1bc1ff5",
+          "source_session_id": "369a3df6-3385-4743-9ea5-e4fdf5906127",
+          "source_session_external_id": "work_51c437322824",
+          "text_source": "authored"
+        }
+      }
+    ],
+    "actions": [
+      {
+        "id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "object_id": "evidence-artifact",
+        "action": "feedback",
+        "status": "completed",
+        "idempotency_key": "evidence-key-1",
+        "workflow": null,
+        "completed_at": "2026-12-07T02:10:59.908Z",
+        "input": {
+          "text": "Keep the opening line — but \"land\" the ending.\nDo not touch the anecdote.  ",
+          "workflow": null,
+          "kind": "feedback",
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "image_ids": [],
+          "review_id": null,
+          "options": {},
+          "message_id": "msg_284c9ff9a5f3a9078529fb88048687ca"
+        },
+        "output": {
+          "revisionId": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "assetId": null,
+          "dispositions": []
+        }
+      },
+      {
+        "id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+        "object_id": "evidence-artifact",
+        "action": "feedback",
+        "status": "pending",
+        "idempotency_key": "evidence-key-2",
+        "workflow": null,
+        "completed_at": null,
+        "input": {
+          "text": "One more pass on the first paragraph.",
+          "workflow": null,
+          "kind": "feedback",
+          "base_revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "image_ids": [],
+          "review_id": null,
+          "options": {},
+          "message_id": "msg_ee617cc4b75ff159a4773b22741010c4"
+        },
+        "output": {}
+      },
+      {
+        "id": "d846a012-5586-4433-8410-2e128629f7fe",
+        "object_id": "369a3df6-3385-4743-9ea5-e4fdf5906127",
+        "action": "work.plan",
+        "status": "pending",
+        "idempotency_key": "work_51c437322824:plan:evidence-work-1",
+        "workflow": null,
+        "completed_at": null,
+        "input": {
+          "mode": "plan",
+          "reason": "genesis",
+          "workflow": null
+        },
+        "output": {}
+      }
+    ],
+    "revisions": [
+      {
+        "id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "object_id": "evidence-artifact",
+        "number": 1,
+        "source": "seed",
+        "base_revision_id": null,
+        "request_id": null,
+        "message_id": null,
+        "request_association": null,
+        "status": "published"
+      },
+      {
+        "id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+        "object_id": "evidence-artifact",
+        "number": 2,
+        "source": "agent",
+        "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "message_id": "msg_284c9ff9a5f3a9078529fb88048687ca",
+        "request_association": "inferred",
+        "status": "published"
+      }
+    ]
+  },
+  "api_projections": {
+    "conversation": {
+      "schema": "orbit.conversation/v1",
+      "artifact": {
+        "object_id": "evidence-artifact",
+        "artifact_id": "evidence-artifact",
+        "title": "Evidence artifact"
+      },
+      "conversation": {
+        "id": "conv_evidence-artifact",
+        "message_count": 3,
+        "user_message_count": 2,
+        "started_at": "2026-12-07T02:10:59.864Z",
+        "last_at": "2026-12-07T02:10:59.930Z"
+      },
+      "messages": [
+        {
+          "id": "msg_284c9ff9a5f3a9078529fb88048687ca",
+          "role": "user",
+          "kind": "user_feedback",
+          "text": "Keep the opening line — but \"land\" the ending.\nDo not touch the anecdote.  ",
+          "text_source": "authored",
+          "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "conversation_id": "conv_evidence-artifact",
+          "seq": 1,
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "base_revision_number": 1,
+          "revision_id": null,
+          "author_id": "ken",
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "execution": {
+            "status": "completed",
+            "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+            "updated_at": "2026-12-07T02:10:59.908Z",
+            "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+            "completed_at": "2026-12-07T02:10:59.908Z",
+            "error": null,
+            "attempts": [
+              {
+                "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+                "status": "completed",
+                "at": "2026-12-07T02:10:59.908Z"
+              }
+            ]
+          },
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "created_at": "2026-12-07T02:10:59.864Z"
+        },
+        {
+          "id": "msg_reply_56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "role": "agent",
+          "kind": "agent_reply",
+          "text": "Tightened the ending and kept the anecdote.",
+          "text_source": "agent",
+          "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "conversation_id": "conv_evidence-artifact",
+          "seq": 2,
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "base_revision_number": null,
+          "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "author_id": "ken",
+          "author_kind": "agent",
+          "workflow": null,
+          "attachments": [],
+          "execution": null,
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "created_at": "2026-12-07T02:10:59.908Z"
+        },
+        {
+          "id": "msg_ee617cc4b75ff159a4773b22741010c4",
+          "role": "user",
+          "kind": "user_feedback",
+          "text": "One more pass on the first paragraph.",
+          "text_source": "authored",
+          "request_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+          "conversation_id": "conv_evidence-artifact",
+          "seq": 3,
+          "base_revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "base_revision_number": 2,
+          "revision_id": null,
+          "author_id": "ken",
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "execution": {
+            "status": "pending",
+            "action_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+            "updated_at": "2026-12-07T02:10:59.930Z"
+          },
+          "source_message_id": null,
+          "source_session_id": null,
+          "source_session_external_id": null,
+          "created_at": "2026-12-07T02:10:59.930Z"
+        }
+      ],
+      "revisions": [
+        {
+          "id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "number": 1,
+          "source": "seed",
+          "actor": "ken",
+          "status": "published",
+          "base_revision_id": null,
+          "request_id": null,
+          "message_id": null,
+          "created_at": "2026-12-07T02:10:59.810Z"
+        },
+        {
+          "id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "number": 2,
+          "source": "agent",
+          "actor": "openclaw",
+          "status": "published",
+          "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+          "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "message_id": "msg_284c9ff9a5f3a9078529fb88048687ca",
+          "created_at": "2026-12-07T02:10:59.897Z"
+        }
+      ],
+      "recoverable": true,
+      "note": "Messages are rows in obj_objects (kind orbit.message). Agent replies and execution status are copies mirrored from the action; the action row remains authoritative."
+    },
+    "artifact_state_conversation": {
+      "id": "conv_evidence-artifact",
+      "message_count": 3,
+      "user_message_count": 2
+    },
+    "artifact_state_events": [
+      {
+        "id": "msg_284c9ff9a5f3a9078529fb88048687ca",
+        "role": "user",
+        "kind": "user_feedback",
+        "text": "Keep the opening line — but \"land\" the ending.\nDo not touch the anecdote.  ",
+        "text_source": "authored",
+        "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "conversation_id": "conv_evidence-artifact",
+        "seq": 1,
+        "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "base_revision_number": 1,
+        "revision_id": null,
+        "author_id": "ken",
+        "author_kind": "human",
+        "workflow": null,
+        "attachments": [],
+        "execution": {
+          "status": "completed",
+          "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+          "updated_at": "2026-12-07T02:10:59.908Z",
+          "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+          "completed_at": "2026-12-07T02:10:59.908Z",
+          "error": null,
+          "attempts": [
+            {
+              "action_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+              "status": "completed",
+              "at": "2026-12-07T02:10:59.908Z"
+            }
+          ]
+        },
+        "source_message_id": null,
+        "source_session_id": null,
+        "source_session_external_id": null,
+        "created_at": "2026-12-07T02:10:59.864Z"
+      },
+      {
+        "id": "msg_reply_56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "role": "agent",
+        "kind": "agent_reply",
+        "text": "Tightened the ending and kept the anecdote.",
+        "text_source": "agent",
+        "request_id": "56a34006-9e61-4c2c-811e-815d9f5b5c32",
+        "conversation_id": "conv_evidence-artifact",
+        "seq": 2,
+        "base_revision_id": "1c3c4f2b-a9c3-41f9-aa50-2efca1cb82f8",
+        "base_revision_number": null,
+        "revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+        "author_id": "ken",
+        "author_kind": "agent",
+        "workflow": null,
+        "attachments": [],
+        "execution": null,
+        "source_message_id": null,
+        "source_session_id": null,
+        "source_session_external_id": null,
+        "created_at": "2026-12-07T02:10:59.908Z"
+      },
+      {
+        "id": "msg_ee617cc4b75ff159a4773b22741010c4",
+        "role": "user",
+        "kind": "user_feedback",
+        "text": "One more pass on the first paragraph.",
+        "text_source": "authored",
+        "request_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+        "conversation_id": "conv_evidence-artifact",
+        "seq": 3,
+        "base_revision_id": "b9e2013d-57c1-49d3-b137-f9eb6bce68f7",
+        "base_revision_number": 2,
+        "revision_id": null,
+        "author_id": "ken",
+        "author_kind": "human",
+        "workflow": null,
+        "attachments": [],
+        "execution": {
+          "status": "pending",
+          "action_id": "f9559403-3d19-4da3-98ad-62a46781dd63",
+          "updated_at": "2026-12-07T02:10:59.930Z"
+        },
+        "source_message_id": null,
+        "source_session_id": null,
+        "source_session_external_id": null,
+        "created_at": "2026-12-07T02:10:59.930Z"
+      }
+    ],
+    "work_artifact_conversation": {
+      "schema": "orbit.conversation/v1",
+      "artifact": {
+        "object_id": "launch-note",
+        "artifact_id": "launch-note",
+        "title": "Launch note"
+      },
+      "conversation": {
+        "id": "conv_launch-note",
+        "message_count": 1,
+        "user_message_count": 1,
+        "started_at": "2026-12-07T02:10:59.946Z",
+        "last_at": "2026-12-07T02:10:59.946Z"
+      },
+      "messages": [
+        {
+          "id": "msg_genesis_launch-note",
+          "role": "user",
+          "kind": "genesis",
+          "text": "Draft a short launch note for the small-bets tool.",
+          "text_source": "authored",
+          "request_id": null,
+          "conversation_id": "conv_launch-note",
+          "seq": 1,
+          "base_revision_id": null,
+          "base_revision_number": null,
+          "revision_id": null,
+          "author_id": null,
+          "author_kind": "human",
+          "workflow": null,
+          "attachments": [],
+          "execution": null,
+          "source_message_id": "f634d9fc-7a36-4c2b-8b5e-62a1b1bc1ff5",
+          "source_session_id": "369a3df6-3385-4743-9ea5-e4fdf5906127",
+          "source_session_external_id": "work_51c437322824",
+          "created_at": "2026-12-07T02:10:59.946Z"
+        }
+      ],
+      "revisions": [],
+      "recoverable": true,
+      "note": "Messages are rows in obj_objects (kind orbit.message). Agent replies and execution status are copies mirrored from the action; the action row remains authoritative."
+    }
+  },
+  "checks": {
+    "message_row_exists": true,
+    "exact_text_preserved": true,
+    "conversation_identity_set": true,
+    "conversation_id_matches_artifact": true,
+    "request_id_matches_action": true,
+    "base_revision_recorded": true,
+    "author_attribution_recorded": true,
+    "message_kind_is_user_feedback": true,
+    "agent_reply_in_same_conversation": true,
+    "execution_status_mirrored": true,
+    "revision_linked_to_request": true,
+    "duplicate_submission_created_no_second_message": true,
+    "survives_new_connection": true,
+    "work_origin_genesis_recorded": true,
+    "history_preserved_in_order": true
+  },
+  "all_checks_pass": true
+}

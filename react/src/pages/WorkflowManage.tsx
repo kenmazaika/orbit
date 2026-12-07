@@ -34,6 +34,7 @@ export default function WorkflowManage() {
   const [timezone, setTimezone] = React.useState(browserTimezone());
   const [focus, setFocus] = React.useState('');
   const [confirmRemove, setConfirmRemove] = React.useState(false);
+  const [confirmReplace, setConfirmReplace] = React.useState(false);
   const [busy, setBusy] = React.useState('');
   const [msg, setMsg] = React.useState('');
   const [err, setErr] = React.useState('');
@@ -94,6 +95,23 @@ export default function WorkflowManage() {
     return { message: 'Removal requested. Orbit will show it removed after your agent confirms the native job is gone. Other schedules are not touched.' };
   });
 
+  // The answer to a pre-existing-loop collision. Both values are explicit; the
+  // primary button is the documented default (keep both). `replace` pauses the
+  // person's job — it never deletes it — and every decision is retried as a
+  // fresh install so the answer survives a bridge restart.
+  const decideConflict = (decision: 'keep-both' | 'replace') => run(decision, async () => {
+    const out: any = await api(`/workflow-installations/${id}/conflict`, {
+      method: 'POST', body: JSON.stringify({ decision }),
+    });
+    setConfirmReplace(false);
+    await qc.invalidateQueries({ queryKey: ['workflow-installations'] });
+    return {
+      message: decision === 'keep-both'
+        ? 'Sent to your agent: keep both. Your existing automation stays enabled and the new schedule is installed beside it.'
+        : 'Sent to your agent: replace. Your existing automation is paused (not deleted) once the new schedule is confirmed.',
+    };
+  });
+
   if (q.isLoading) return <div className="wf-wrap"><p className="wf-lede">Loading…</p></div>;
   if (q.error || !inst) {
     return <div className="wf-wrap">
@@ -141,6 +159,34 @@ export default function WorkflowManage() {
       {msg && <p className="wf-ok">{msg}</p>}
       {err && <p className="wf-err">{err}</p>}
     </section>
+
+    {inst.conflict && !inst.desired.conflictDecision && !removed && <section className="wf-block" aria-labelledby="wf-conflict">
+      <h2 id="wf-conflict">Existing automation found</h2>
+      <p className="wf-desc">{inst.conflict.summary || 'Your agent found an automation that would collide with this workflow.'}</p>
+      <p className="wf-note">
+        Your agent installed nothing yet. <b>Keep both</b> leaves that automation exactly as it is and adds this
+        workflow beside it. <b>Replace</b> pauses the existing job once the new schedule is confirmed — it is
+        never deleted, and it can be resumed from your agent’s own scheduler.
+      </p>
+      {!confirmReplace ? <div className="wf-actions">
+        <button className="wf-btn" type="button" onClick={() => decideConflict('keep-both')} disabled={Boolean(busy)}>
+          {busy === 'keep-both' ? 'Sending…' : 'Keep both (default)'}
+        </button>
+        <button className="wf-btn quiet" type="button" onClick={() => setConfirmReplace(true)} disabled={Boolean(busy)}>
+          Replace the existing job
+        </button>
+      </div> : <div className="wf-confirm">
+        <p>Pause the automation that was found? It stays on your agent and can be resumed later. Nothing is deleted.</p>
+        <div className="wf-actions">
+          <button className="wf-btn danger" type="button" onClick={() => decideConflict('replace')} disabled={Boolean(busy)}>
+            {busy === 'replace' ? 'Sending…' : 'Yes, replace it'}
+          </button>
+          <button className="wf-btn quiet" type="button" onClick={() => setConfirmReplace(false)} disabled={Boolean(busy)}>
+            Keep both instead
+          </button>
+        </div>
+      </div>}
+    </section>}
 
     <section className="wf-block" aria-labelledby="wf-schedule">
       <h2 id="wf-schedule">Schedule</h2>

@@ -10,12 +10,46 @@ import './feedback.css';
 // the whole page; writing is one POST per reaction. Nothing here opens a dialog: a
 // reaction lands immediately, and reasons/notes are an optional expansion for people
 // who want to say why.
+//
+// Two densities render from the same state machine and the same POST bodies:
+//
+//   * `full` — the deliberate control on a dispatch's own page, where a reader has
+//     finished the piece and grading is the point of the moment.
+//   * `quiet` — the ordinary reading surfaces (Feed list, Inbox). Small muted icons
+//     with no bordered pills, so reading does not feel like grading; the reasons and
+//     note stay one tap away rather than permanently on screen. Nothing is hover-only
+//     and nothing is hidden behind an extra screen.
 
 type Target = {
   objectId?: string | null;
   revisionId?: string | null;
   contentHash?: string | null;
 };
+
+type Variant = 'full' | 'quiet';
+
+// Deliberately tiny: the mark is a footnote to the writing, not a button block.
+function Thumb({ down = false }: { down?: boolean }) {
+  return (
+    <svg
+      className="fb-qicon"
+      viewBox="0 0 24 24"
+      width="13"
+      height="13"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      style={down ? { transform: 'rotate(180deg)' } : undefined}
+    >
+      <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3z" />
+      <path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
+    </svg>
+  );
+}
 
 const QUERY_KEY = ['feedback-ratings'];
 const CATALOG = '/feedback/ratings?limit=500&order=desc';
@@ -36,10 +70,11 @@ function newKey() {
   return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-export function FeedbackControl({ target, className = '', label = 'Feedback on this item' }: {
+export function FeedbackControl({ target, className = '', label = 'Feedback on this item', variant = 'full' }: {
   target: Target | null;
   className?: string;
   label?: string;
+  variant?: Variant;
 }) {
   const qc = useQueryClient();
   const index = useRatingIndex();
@@ -149,6 +184,98 @@ export function FeedbackControl({ target, className = '', label = 'Feedback on t
   const hasDetail = active && (state.reasons.length > 0 || Boolean(state.comment));
   const choices = verdict ? REASONS[verdict] : [];
 
+  // Optional reasons + note. Same markup for both densities: it only ever appears
+  // after the reader asks for it, and it never blocks the one-tap reaction.
+  const detail = open ? (
+    <div className="fb-detail">
+      {choices.length ? (
+        <div className="fb-reasons" role="group" aria-label="Optional reasons">
+          {choices.map((r) => {
+            const on = reasons.includes(r.id);
+            return (
+              <button
+                key={r.id}
+                type="button"
+                className={`fb-reason${on ? ' is-on' : ''}`}
+                aria-pressed={on}
+                disabled={busy}
+                onClick={() => toggleReason(r.id)}
+              >
+                {r.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="fb-hint">Pick Useful or Not useful to add a reason.</p>
+      )}
+      <label className="fb-note-label" htmlFor={`fb-note-${key}`}>Add a note (optional)</label>
+      <textarea
+        id={`fb-note-${key}`}
+        className="fb-note"
+        rows={2}
+        maxLength={4000}
+        value={comment}
+        disabled={busy}
+        placeholder="Anything the reaction doesn’t cover"
+        onChange={(e) => setComment(e.target.value)}
+      />
+      <div className="fb-detail-actions">
+        <button type="button" className="fb-save" disabled={busy} onClick={saveDetail}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" className="fb-cancel" disabled={busy} onClick={() => setOpen(false)}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  ) : null;
+
+  if (variant === 'quiet') {
+    // Ordinary reading: two muted marks, no pill borders, and the reasons/note one
+    // tap away. The row stays in normal flow at every width — never hover-only.
+    return (
+      <div
+        className={`fb fb--quiet ${className}`.trim()}
+        role="group"
+        aria-label={label}
+        data-feedback={active ? verdict : 'none'}
+      >
+        <div className="fb-q-row">
+          {VERDICTS.map((v) => {
+            const on = verdict === v.verdict;
+            return (
+              <button
+                key={v.id}
+                type="button"
+                className={`fb-q-btn${on ? ' is-on' : ''}`}
+                aria-pressed={on}
+                aria-label={on ? `${v.label} — tap again to withdraw` : v.label}
+                disabled={busy}
+                onClick={() => react(v.verdict as 'useful' | 'not_useful')}
+              >
+                <Thumb down={v.verdict === 'not_useful'} />
+                <span className="fb-q-label">{v.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={`fb-q-more${open ? ' is-open' : ''}${hasDetail ? ' has-detail' : ''}`}
+            aria-expanded={open}
+            aria-label={open ? 'Hide reasons and note' : 'Add a reason or note'}
+            onClick={openDetail}
+          >
+            {open ? 'Close' : hasDetail ? 'Detail' : 'Add detail'}
+          </button>
+          <span className="fb-status" role="status" aria-live="polite">{notice}</span>
+        </div>
+        {error ? <p className="fb-err">{error}</p> : null}
+        {detail}
+      </div>
+    );
+  }
+
   return (
     <div className={`fb ${className}`.trim()} role="group" aria-label={label}>
       <div className="fb-row">
@@ -180,50 +307,7 @@ export function FeedbackControl({ target, className = '', label = 'Feedback on t
         <span className="fb-status" role="status" aria-live="polite">{notice}</span>
       </div>
       {error ? <p className="fb-err">{error}</p> : null}
-      {open ? (
-        <div className="fb-detail">
-          {choices.length ? (
-            <div className="fb-reasons" role="group" aria-label="Optional reasons">
-              {choices.map((r) => {
-                const on = reasons.includes(r.id);
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className={`fb-reason${on ? ' is-on' : ''}`}
-                    aria-pressed={on}
-                    disabled={busy}
-                    onClick={() => toggleReason(r.id)}
-                  >
-                    {r.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="fb-hint">Pick Useful or Not useful to add a reason.</p>
-          )}
-          <label className="fb-note-label" htmlFor={`fb-note-${key}`}>Add a note (optional)</label>
-          <textarea
-            id={`fb-note-${key}`}
-            className="fb-note"
-            rows={2}
-            maxLength={4000}
-            value={comment}
-            disabled={busy}
-            placeholder="Anything the reaction doesn’t cover"
-            onChange={(e) => setComment(e.target.value)}
-          />
-          <div className="fb-detail-actions">
-            <button type="button" className="fb-save" disabled={busy} onClick={saveDetail}>
-              {busy ? 'Saving…' : 'Save'}
-            </button>
-            <button type="button" className="fb-cancel" disabled={busy} onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {detail}
     </div>
   );
 }

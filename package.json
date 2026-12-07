@@ -12,6 +12,7 @@
     "preview": "astro preview",
     "astro": "astro",
     "test:objects": "node --test tests/objects/*.test.mjs",
+    "test:browser:feedback": "node --test tests/browser/feedback-quiet.test.mjs",
     "dev:react": "node scripts/build-react-content.mjs && npm --prefix react run dev",
     "build:staging": "node scripts/build-react-content.mjs && npm --prefix react run build && node scripts/bundle-staging-assets.mjs",
     "migrate:staging": "bash scripts/migrate-staging.sh",

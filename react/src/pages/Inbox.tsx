@@ -189,10 +189,14 @@ export default function Inbox() {
           </div>
         ) : null}
         {/* Feedback sits below the queue actions and the optional detail: it must
-            never be the most prominent thing on an inbox item. */}
+            never be the most prominent thing on an inbox item. Quiet density keeps
+            the rating legible but small; reasons and notes stay collapsed until
+            asked for. */}
         <FeedbackControl
           target={targetFromInboxItem(item)}
           label={`Feedback on ${item.title}`}
+          variant="quiet"
+          className="fb--inbox"
         />
       </article>
     );

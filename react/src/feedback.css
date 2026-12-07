@@ -1,6 +1,8 @@
 /* Feedback — deliberately the quietest thing on the card.
-   Hairline pills, mono micro-labels, no fills until a reaction is chosen. Nothing here
-   may compete with a card's primary action (Move to Work, Work on this, Read). */
+   On the reading surfaces (Feed list, Inbox) it is a small muted mark: no pills, no
+   fills until a reaction is chosen, reasons and notes behind one disclosure. The full
+   control keeps hairline pills for a dispatch's own page. Nothing here may compete
+   with a card's primary action (Move to Work, Mark as Read). */
 
 .fb {
   --fb-line: #e4dfdb;
@@ -143,13 +145,68 @@
   cursor: pointer;
 }
 
+/* ---- Quiet density: the ordinary reading surfaces (Feed list, Inbox) ----
+   Two muted marks with no pill borders, alignment borrowed from the surrounding
+   text. The row is always present, never hover-only; only the optional reasons and
+   note are behind a disclosure. */
+.fb--quiet { margin-top: 10px; }
+.fb--quiet .fb-q-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-left: -8px;
+}
+
+.fb-q-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--fb-muted);
+  font: inherit;
+  font-size: .72rem;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-q-btn:hover { color: #4a4352; background: #f8f6f9; }
+.fb-q-btn.is-on { color: var(--fb-on-ink); background: var(--fb-on-bg); }
+.fb-q-btn.is-on .fb-qicon { stroke-width: 2; }
+.fb-q-btn:disabled { opacity: .55; cursor: default; }
+.fb-q-btn:focus-visible,
+.fb-q-more:focus-visible { outline: 2px solid #6d35c5; outline-offset: 2px; }
+.fb-qicon { flex: 0 0 auto; }
+.fb-q-label { white-space: nowrap; }
+
+.fb-q-more {
+  min-height: 30px;
+  margin-left: 2px;
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: #a49daa;
+  font: inherit;
+  font-size: .72rem;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.fb-q-more:hover { color: var(--fb-quiet); }
+.fb-q-more.has-detail { color: var(--fb-on-ink); }
+.fb--quiet .fb-status { font-size: .58rem; }
+.fb--quiet .fb-detail { margin-top: 8px; padding-left: 10px; border-left-color: #f0ecf5; }
+
 /* Feed rows: the reaction sits under the excerpt, quieter than the read time. */
-.fd-item .fb { margin-top: 10px; }
-.fd-item .fb-chip { border-color: #e9e5e2; }
+.fd-item .fb--quiet { margin-top: 8px; }
 
 /* Inbox rows: bottom of the item, below Details — evaluation after the queue action. */
-.ib-item .fb { margin-top: 16px; }
-.ib-item .fb-chip { min-height: 32px; }
+.ib-item .fb--quiet { margin-top: 14px; }
+.ib-item .fb-q-btn,
+.ib-item .fb-q-more { font-size: .7rem; }
 
 /* Narrow widths: keep the tap target comfortable without making it a button block. */
 @media (max-width: 430px) {
@@ -158,4 +215,9 @@
   .fb .fb-reason { min-height: 34px; padding: 0 11px; font-size: .78rem; }
   .fb .fb-note { font-size: .9rem; }
   .fb .fb-save { min-height: 40px; font-size: .82rem; }
+  /* Quiet density: a full-height target with no visible box — the whitespace around
+     the mark is the touch area, so the row still reads as a footnote. */
+  .fb--quiet .fb-q-row { margin-left: -9px; gap: 0; }
+  .fb .fb-q-btn { min-height: 44px; padding: 0 9px; font-size: .8rem; gap: 6px; }
+  .fb .fb-q-more { min-height: 44px; padding: 0 8px; font-size: .8rem; }
 }

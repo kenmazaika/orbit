@@ -100,7 +100,7 @@ async function clickChip(page, scope, index, label) {
   const clicked = await page.evaluate((sel, i, wanted) => {
     const item = document.querySelectorAll(sel)[i];
     if (!item) return false;
-    const btn = [...item.querySelectorAll('.fb-chip')]
+    const btn = [...item.querySelectorAll('.fb-chip, .fb-q-btn')]
       .find((b) => (b.textContent || '').includes(wanted));
     if (!btn) return false;
     btn.click();
@@ -112,7 +112,7 @@ async function clickChip(page, scope, index, label) {
 async function chipStates(page, scope, index) {
   return page.evaluate((sel, i) => {
     const item = document.querySelectorAll(sel)[i];
-    return [...item.querySelectorAll('.fb-chip')].map((b) => ({
+    return [...item.querySelectorAll('.fb-chip, .fb-q-btn')].map((b) => ({
       text: (b.textContent || '').replace(/\s+/g, ' ').trim(),
       pressed: b.getAttribute('aria-pressed') === 'true',
       height: b.getBoundingClientRect().height,
@@ -138,7 +138,7 @@ async function expectNoOverflow(page, where) {
 async function waitPressed(page, scope, index, label) {
   await page.waitForFunction((sel, i, wanted) => {
     const item = document.querySelectorAll(sel)[i];
-    const btn = [...(item?.querySelectorAll('.fb-chip') || [])].find((b) => (b.textContent || '').includes(wanted));
+    const btn = [...(item?.querySelectorAll('.fb-chip, .fb-q-btn') || [])].find((b) => (b.textContent || '').includes(wanted));
     return btn?.getAttribute('aria-pressed') === 'true';
   }, { timeout: 8000 }, scope, index, label);
 }
@@ -197,7 +197,7 @@ check('rating names the catalog version', ratings[0].tag_catalog_version === 'fe
 await shot(desktop, 'desktop-feed-useful.png', false);
 
 // Optional detail: a reason + a note is a correction of the same judgement.
-await desktop.evaluate((i) => document.querySelectorAll('.fd-item')[i].querySelector('.fb-more').click(), scanIdx);
+await desktop.evaluate((i) => document.querySelectorAll('.fd-item')[i].querySelector('.fb-more, .fb-q-more').click(), scanIdx);
 await desktop.waitForSelector('.fd-item .fb-detail');
 await desktop.evaluate((i) => {
   const panel = document.querySelectorAll('.fd-item')[i].querySelector('.fb-detail');
@@ -236,7 +236,7 @@ check('the new verdict replaced the old tag', live.tags.includes('fb.usefulness.
 await clickChip(desktop, '.fd-item', scanIdx, 'Not useful');
 await desktop.waitForFunction((i) => {
   const item = document.querySelectorAll('.fd-item')[i];
-  return [...item.querySelectorAll('.fb-chip')].every((b) => b.getAttribute('aria-pressed') !== 'true');
+  return [...item.querySelectorAll('.fb-chip, .fb-q-btn')].every((b) => b.getAttribute('aria-pressed') !== 'true');
 }, { timeout: 8000 }, scanIdx);
 await noDialog(desktop, 'withdraw on Feed');
 ratings = await ratingForRevision(scan.currentRevisionId);
@@ -269,7 +269,7 @@ const structure = await desktop.evaluate((i) => {
   const primary = item.querySelector('.ib-btn.primary');
   const read = item.querySelector('.ib-btn.ghost');
   const fb = item.querySelector('.fb');
-  const chip = fb.querySelector('.fb-chip');
+  const chip = fb.querySelector('.fb-chip, .fb-q-btn');
   const box = (el) => el.getBoundingClientRect();
   return {
     primaryLabel: (primary?.textContent || '').trim(),
@@ -309,7 +309,7 @@ check('inbox rating binds to the shown content hash', inboxRatings[0].content_ha
 check('inbox rating is content-hash bound', inboxRatings[0].binding === 'content-hash', inboxRatings[0].binding);
 await shot(desktop, 'desktop-inbox-useful.png', false);
 
-await desktop.evaluate((i) => document.querySelectorAll('.ib-item')[i].querySelector('.fb-more').click(), approvalIdx);
+await desktop.evaluate((i) => document.querySelectorAll('.ib-item')[i].querySelector('.fb-more, .fb-q-more').click(), approvalIdx);
 await desktop.waitForSelector('.ib-item .fb-detail');
 await desktop.evaluate((i) => {
   const panel = document.querySelectorAll('.ib-item')[i].querySelector('.fb-detail');
@@ -328,7 +328,7 @@ const inboxLive = inboxRatings.find((r) => !r.superseded_by);
 check('inbox detail save is a correction', inboxLive.feedback_kind === 'correction' && inboxRatings.length === 2, JSON.stringify({ n: inboxRatings.length, kind: inboxLive.feedback_kind }));
 check('inbox reasons and note are stored', inboxLive.tags.includes('fb.relevance.relevant_now') && inboxLive.comment === 'Useful now, not later.', JSON.stringify({ tags: inboxLive.tags, comment: inboxLive.comment }));
 const detailed = await desktop.waitForFunction((i) => document.querySelectorAll('.ib-item')[i]
-  ?.querySelector('.fb-more')?.textContent?.trim() === 'Detail', { timeout: 5000 }, approvalIdx)
+  ?.querySelector('.fb-more, .fb-q-more')?.textContent?.trim() === 'Detail', { timeout: 5000 }, approvalIdx)
   .then(() => true).catch(() => false);
 check('the control now offers the saved detail', detailed);
 
@@ -352,7 +352,7 @@ await expectNoOverflow(mobile, 'mobile feed');
 await shot(mobile, 'mobile-feed.png');
 await shot(mobile, 'mobile-feed-viewport.png', false);
 
-await mobile.evaluate((i) => document.querySelectorAll('.fd-item')[i].querySelector('.fb-more').click(), scanIdx);
+await mobile.evaluate((i) => document.querySelectorAll('.fd-item')[i].querySelector('.fb-more, .fb-q-more').click(), scanIdx);
 await mobile.waitForSelector('.fd-item .fb-detail');
 await expectNoOverflow(mobile, 'mobile feed detail open');
 await shot(mobile, 'mobile-feed-detail.png');
@@ -371,7 +371,7 @@ const mobileStructure = await mobile.evaluate((i) => {
     readFits: box(read).right <= window.innerWidth && box(read).left >= 0,
     primaryBeforeFeedback: box(primary).bottom <= box(fb).top,
     primaryHeight: box(primary).height,
-    chipHeight: box(fb.querySelector('.fb-chip')).height,
+    chipHeight: box(fb.querySelector('.fb-chip, .fb-q-btn')).height,
   };
 }, approvalIdx);
 check('mobile: Move to Work still fits its row', mobileStructure.primaryFits && mobileStructure.readFits, JSON.stringify(mobileStructure));
@@ -381,7 +381,7 @@ check('mobile: feedback is still quieter than the primary action', mobileStructu
 await shot(mobile, 'mobile-inbox.png');
 await shot(mobile, 'mobile-inbox-viewport.png', false);
 
-await mobile.evaluate((i) => document.querySelectorAll('.ib-item')[i].querySelector('.fb-more').click(), stagingIdx);
+await mobile.evaluate((i) => document.querySelectorAll('.ib-item')[i].querySelector('.fb-more, .fb-q-more').click(), stagingIdx);
 await mobile.waitForSelector('.ib-item .fb-detail');
 await expectNoOverflow(mobile, 'mobile inbox detail open');
 await shot(mobile, 'mobile-inbox-detail.png');

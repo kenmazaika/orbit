@@ -1072,6 +1072,10 @@ export async function publishReview(db: Db, principal: Principal, articleId: str
 export async function completeActionWithResult(db: Db, principal: Principal, id: string, input: {
   reply?: string; markdown?: string; review?: { summary?: string; findings?: unknown } | null;
   token?: string; dispositions?: unknown; provenance?: any; requireProvenance?: boolean;
+  // The hosted bridge publishes the revision itself (deterministic id) and then
+  // reports it here; without this the action completed with no revision link and
+  // the chat could not say which revision came from the request.
+  revisionId?: string | null;
 }) {
   const action: any = await first(db,
     'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
@@ -1126,6 +1130,14 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
     await recordEvent(db, principal, {
       objectId: object.id, type: 'revision.skipped', payload: { action_id: id, workflow: action.workflow },
     });
+  }
+  if (!revision && input.revisionId) {
+    // The bridge already published the revision; accept the association only if
+    // the revision really belongs to this artifact.
+    const row: any = await first(db,
+      'SELECT id, number, created_at FROM obj_revisions WHERE id = ? AND object_id = ?',
+      String(input.revisionId), object.id);
+    if (row) revision = { id: row.id, number: row.number, created_at: row.created_at };
   }
 
   await completeAction(db, principal, id, {
@@ -1258,7 +1270,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
     `SELECT id, data_json, created_at FROM obj_objects
       WHERE workspace_id = ? AND kind = ?
         AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.artifact_id') END = ?
-      ORDER BY created_at ASC`,
+      ORDER BY created_at ASC, rowid ASC`,
     principal.workspaceId, KINDS.message, object.id);
   const actions = await all(db,
     `SELECT * FROM obj_agent_actions WHERE workspace_id = ? AND object_id = ?
@@ -1267,7 +1279,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
   const last = actions.find((a) => ['completed', 'failed', 'stale', 'cancelled'].includes(a.status)) || null;
   const images = await all(db,
     `SELECT id, filename, mime, size, include_flag, instruction, created_at, role, resolved_role,
-            provider, reference_asset_id, asset_state, revision_id
+            provider, reference_asset_id, asset_state, revision_id, request_id
        FROM obj_assets WHERE object_id = ? ORDER BY created_at ASC`, object.id);
   const publicationRow: any = await first(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
@@ -1321,7 +1333,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
     mastheadCandidates: images.filter((i: any) => i.role === 'masthead').map(assetView),
     publication: publicationRow ? publicationView(publicationRow) : null,
     images: images.filter((i: any) => i.role !== 'masthead').map((i) => ({
-      ...assetView(i), request_id: null,
+      ...assetView(i), request_id: i.request_id || null,
     })),
   };
 }
@@ -1422,7 +1434,7 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   if (input.baseRevisionId && input.baseRevisionId !== object.currentRevisionId) {
     return { error: 'stale_base' as const, currentRevisionId: object.currentRevisionId };
   }
-  const existing = await first(db,
+  const existing: any = await first(db,
     'SELECT id, status FROM obj_agent_actions WHERE workspace_id = ? AND idempotency_key = ?',
     principal.workspaceId, input.idempotencyKey);
   // A terminal failure does not consume the key: a manual retry must be able to run.
@@ -1430,9 +1442,12 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   if (existing && !retryingFailed) {
     return { ok: true, requestId: existing.id, duplicate: true, status: existing.status };
   }
-  const idemKey = retryingFailed ? `${input.idempotencyKey}:retry:${uuid()}` : input.idempotencyKey;
 
-  const actionId = uuid();
+  // Retry re-opens the SAME action instead of minting a second one. The
+  // conversation message keeps its request_id, so a failure/retry cycle cannot
+  // fork the thread or duplicate the user's words, and the bridge's
+  // deterministic revision id (`revision_action_<id>`) stays idempotent.
+  const actionId = retryingFailed ? String((existing as any).id) : uuid();
   const at = nowIso();
   const payload = {
     text, workflow, kind, base_revision_id: input.baseRevisionId || object.currentRevisionId,
@@ -1441,21 +1456,37 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
     options: input.options && typeof input.options === 'object' ? input.options : {},
   };
   const baseId = input.baseRevisionId || object.currentRevisionId;
-  const stmts = [
-    stmt(db, `INSERT INTO obj_agent_actions
+  const stmts = [];
+  if (retryingFailed) {
+    // A manual retry starts a fresh attempt budget; the server-side backoff
+    // that produced the terminal failure must not block it.
+    stmts.push(stmt(db, `UPDATE obj_agent_actions
+        SET status = 'pending', error = NULL, reply = '', attempts = 0,
+            claim_token = NULL, lease_expires_at = NULL, next_attempt_at = NULL,
+            completed_at = NULL, started_at = NULL, input_json = ?, workflow = ?, request_kind = ?
+      WHERE id = ? AND workspace_id = ? AND status = 'failed'`,
+      JSON.stringify(payload), workflow, kind, actionId, principal.workspaceId));
+    // The base revision and linked review may have moved since the failed
+    // attempt; rewrite those edges so the new run is anchored to what it will
+    // actually revise.
+    stmts.push(stmt(db, `DELETE FROM obj_relationships
+      WHERE from_object_id = ? AND workspace_id = ? AND relation IN ('references', 'informed_by')`,
+      actionId, principal.workspaceId));
+  } else {
+    stmts.push(stmt(db, `INSERT INTO obj_agent_actions
         (id, workspace_id, object_id, agent, action, status, idempotency_key, input_json, created_at, request_kind, workflow)
        VALUES (?, ?, ?, 'openclaw', ?, 'pending', ?, ?, ?, ?, ?)`,
-      actionId, principal.workspaceId, object.id, kind, idemKey,
-      JSON.stringify(payload), at, kind, workflow),
-    stmt(db, `INSERT INTO obj_objects
+      actionId, principal.workspaceId, object.id, kind, input.idempotencyKey,
+      JSON.stringify(payload), at, kind, workflow));
+    stmts.push(stmt(db, `INSERT INTO obj_objects
         (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
        VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
       actionId, principal.workspaceId, KINDS.feedback, actionId,
       kind === 'workflow' ? `Run workflow: ${workflow}` : text.slice(0, 120),
-      JSON.stringify({ text, workflow, kind, action_id: actionId }), at, at, principal.id),
-    stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
-       VALUES (?, ?, ?, ?, 'targets', '{}', ?)`, uuid(), principal.workspaceId, actionId, object.id, at),
-  ];
+      JSON.stringify({ text, workflow, kind, action_id: actionId }), at, at, principal.id));
+    stmts.push(stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+       VALUES (?, ?, ?, ?, 'targets', '{}', ?)`, uuid(), principal.workspaceId, actionId, object.id, at));
+  }
   if (baseId) {
     stmts.push(stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
        VALUES (?, ?, ?, ?, 'references', '{}', ?)`,
@@ -1468,13 +1499,26 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   }
   await batch(db, stmts);
   for (const imgId of (input.imageIds || []).slice(0, 8)) {
-    await run(db, 'UPDATE obj_assets SET include_flag = 1 WHERE id = ? AND object_id = ?', imgId, object.id);
+    // An attached image belongs to the request that carried it, so the chat can
+    // show it under the exact message and a later submission does not re-send it.
+    await run(db,
+      'UPDATE obj_assets SET include_flag = 1, request_id = COALESCE(request_id, ?) WHERE id = ? AND object_id = ?',
+      actionId, imgId, object.id);
   }
-  await appendMessage(db, principal, object.id, {
-    role: 'user', text: kind === 'workflow' ? `Run workflow: ${workflow}` : text,
-    requestId: actionId, createdAt: at,
-  });
-  return { ok: true, requestId: actionId, duplicate: false, status: 'pending' };
+  // Write the person's words exactly once. A retry of the same request finds the
+  // message it already owns (request_id = action id) and never appends a second.
+  const alreadyStored: any = await first(db,
+    `SELECT id FROM obj_objects
+      WHERE workspace_id = ? AND kind = ?
+        AND CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.request_id') END = ?
+      LIMIT 1`, principal.workspaceId, KINDS.message, actionId);
+  if (!alreadyStored) {
+    await appendMessage(db, principal, object.id, {
+      role: 'user', text: kind === 'workflow' ? `Run workflow: ${workflow}` : text,
+      requestId: actionId, createdAt: at,
+    });
+  }
+  return { ok: true, requestId: actionId, duplicate: false, retried: retryingFailed, status: 'pending' };
 }
 
 export async function closeArtifact(db: Db, principal: Principal, articleId: string, closed: boolean) {
@@ -1620,6 +1664,7 @@ export function viewAction(a: any) {
     attempts: Number(a.attempts || 0), max_attempts: Number(a.max_attempts || 3),
     next_attempt_at: a.next_attempt_at || null, lease_expires_at: a.lease_expires_at || null,
     base_revision_id: input.base_revision_id || null, revision_id: output.revisionId || null,
+    idempotency_key: a.idempotency_key || null,
     asset_id: output.assetId || null,
     dispositions: Array.isArray(output.dispositions) ? output.dispositions : [],
   };

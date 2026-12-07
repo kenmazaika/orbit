@@ -696,6 +696,9 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 .bubble blockquote { margin: .4em 0; padding-left: .8em; border-left: 3px solid #e4ded8; color: #55504b; }
 .bubble.activity { display: inline-flex; align-items: center; gap: 9px; color: #55504b; }
 .bubble.failed { background: #fdf0ee; color: #8a2f1f; }
+.bubble-att { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.bubble-att a { display: block; line-height: 0; border-radius: 9px; overflow: hidden; border: 1px solid rgba(0,0,0,.08); }
+.bubble-att img { width: 96px; height: 72px; object-fit: cover; display: block; }
 
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: #6D35C5; animation: convo-pulse 1.15s ease-in-out infinite; flex: none; }
 @keyframes convo-pulse { 0%,100% { opacity: .3; transform: scale(.85); } 50% { opacity: 1; transform: scale(1); } }

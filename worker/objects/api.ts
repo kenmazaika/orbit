@@ -770,7 +770,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     }
     if (agentAct[2] === 'complete') {
       const result: any = await completeActionWithResult(db, principal, id, {
-        reply: body.reply, markdown: body.markdown, review: body.review || null, token,
+        reply: body.reply, markdown: body.markdown, review: body.review || null,
+        revisionId: body.revisionId || null, token,
       });
       if (result.error === 'claim_lost' || result.error === 'invalid_transition') return err(result.error, 409, result);
       if (result.error) return err(result.error, result.error === 'conflict' ? 409 : 400, result);

@@ -186,12 +186,29 @@ test('failure keeps the message visible and Retry does not duplicate it', { skip
     await new Promise((r) => setTimeout(r, 600));
 
     assert.deepEqual(await textOf(page, '.bubble.me'), [text], 'Retry did not append a second copy');
-    const after = await artifactState(db, principal, object.externalId);
+    let after = await artifactState(db, principal, object.externalId);
     assert.equal(after.events.filter((e) => e.role === 'user').length, 1);
     const live = after.activeRequest || after.lastRequest;
     assert.ok(live, 'the retried request is visible');
-    assert.equal(live.id, res.requestId);
+    // Merged contract (cards D + E): a manual retry queues its own attempt that
+    // records the failed request it retries, while the person's message stays one
+    // row. The failure stays on record instead of being rewritten in place.
+    assert.notEqual(live.id, res.requestId, 'the retry is a new attempt id');
     assert.equal(['pending', 'claimed', 'working'].includes(live.status), true, 'the retry re-opened the request');
+    const attempt = await db.prepare('SELECT input_json FROM obj_agent_actions WHERE id = ?').bind(live.id).first();
+    assert.equal(JSON.parse(attempt.input_json).retry_of, res.requestId, 'the attempt names the request it retries');
+
+    // A second failure and retry must still leave exactly one message: the attempt
+    // key is chained (`<key>:retry:<uuid>`), the message key is not.
+    const second = await claimAction(db, principal, live.id, 'test-bridge');
+    await failAction(db, principal, live.id, 'agent quota exhausted again', false, second.token);
+    const chained = await db.prepare('SELECT idempotency_key FROM obj_agent_actions WHERE id = ?').bind(live.id).first();
+    const again = await submitFeedback(db, principal, object.externalId, {
+      text, kind: 'feedback', baseRevisionId: revision.id, idempotencyKey: chained.idempotency_key,
+    });
+    assert.equal(again.status, 'pending');
+    after = await artifactState(db, principal, object.externalId);
+    assert.equal(after.events.filter((e) => e.role === 'user').length, 1, 'a retried retry still leaves one message');
   } finally { await browser.close(); await close(); }
 });
 

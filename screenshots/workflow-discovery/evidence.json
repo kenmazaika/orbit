@@ -1,0 +1,64 @@
+{
+  "definitions": [
+    {
+      "definitionId": "wfdef_personal-strategist",
+      "label": "Personal Strategist",
+      "destination": "feed",
+      "defaultFrequency": "daily",
+      "defaultTime": "07:30",
+      "defaultWeekday": 1,
+      "skillVersion": "1.0.0",
+      "skillContentHash": "sha256:preview-personal-strategist"
+    },
+    {
+      "definitionId": "wfdef_curiosity-loop",
+      "label": "Curiosity Loop",
+      "destination": "feed",
+      "defaultFrequency": "daily",
+      "defaultTime": "08:00",
+      "defaultWeekday": 1,
+      "skillVersion": "1.0.0",
+      "skillContentHash": "sha256:preview-curiosity-loop"
+    },
+    {
+      "definitionId": "wfdef_quick-wins",
+      "label": "Quick Wins",
+      "destination": "inbox",
+      "defaultFrequency": "daily",
+      "defaultTime": "09:00",
+      "defaultWeekday": 1,
+      "skillVersion": "1.0.0",
+      "skillContentHash": "sha256:preview-quick-wins"
+    },
+    {
+      "definitionId": "wfdef_papercut-finder",
+      "label": "Papercut Finder",
+      "destination": "inbox",
+      "defaultFrequency": "weekly",
+      "defaultTime": "09:00",
+      "defaultWeekday": 1,
+      "skillVersion": "1.0.0",
+      "skillContentHash": "sha256:preview-papercut-finder"
+    }
+  ],
+  "screenshots": [
+    "mobile-library-active.png",
+    "mobile-detail-personal-strategist.png",
+    "mobile-detail-personal-strategist-expanded.png",
+    "mobile-detail-curiosity-loop.png",
+    "mobile-library-empty.png",
+    "mobile-library-no-agent.png",
+    "mobile-detail-unavailable.png",
+    "mobile-setup-confirm.png",
+    "desktop-library.png",
+    "desktop-detail-strategist.png"
+  ],
+  "checks": [
+    {
+      "fourRowsSpanPx": 342
+    },
+    {
+      "installationsAfterAuthorizedSetup": 1
+    }
+  ]
+}

@@ -1591,9 +1591,14 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   const idemKey = retryingFailed ? `${input.idempotencyKey}:retry:${uuid()}` : input.idempotencyKey;
 
   const actionId = uuid();
-  // Deterministic per (workspace, artifact, idempotency key): a retry of the same
-  // request can never append a second copy of the person's text.
-  const messageId = await messageIdFor(principal.workspaceId, object.id, input.idempotencyKey);
+  // Deterministic per (workspace, artifact, base idempotency key): a retry of the
+  // same request can never append a second copy of the person's text. A retry
+  // attempt carries `<key>:retry:<uuid>` so each attempt is its own action row,
+  // but the message belongs to the person, not the attempt — derive it from the
+  // base key or a second manual retry would insert a duplicate row.
+  const messageId = await messageIdFor(
+    principal.workspaceId, object.id, input.idempotencyKey.replace(/:retry:.*$/, ''),
+  );
   const at = nowIso();
   const baseId = input.baseRevisionId || object.currentRevisionId;
   const baseRow: any = baseId
@@ -1817,6 +1822,10 @@ export function viewAction(a: any) {
   const output = json(a.output_json);
   return {
     id: a.id, article_id: a.object_id, kind: a.request_kind || a.action, workflow: a.workflow,
+    // The client needs this to re-open a failed request after a reload: Retry
+    // resubmits with the *same* key so the server returns the same request
+    // instead of appending a second copy of the person's message.
+    idempotency_key: a.idempotency_key || null,
     result_kind: a.workflow ? workflowResultKind(a.workflow) : 'revision',
     text: input.text || '', status: a.status, reply: a.reply || '', error: a.error,
     worker: a.agent, created_at: a.created_at, claimed_at: a.started_at, completed_at: a.completed_at,

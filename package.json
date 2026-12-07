@@ -15,7 +15,7 @@
     "test:browser": "node --test tests/browser/*.test.mjs",
     "test:browser:workflow-discovery": "node --test tests/browser/workflow-discovery.test.mjs",
     "test:browser:feedback": "node --test tests/browser/feedback-quiet.test.mjs",
-    "screens": "node scripts/marketing-screens.mjs --build",
+    "screens": "node scripts/marketing-screens.mjs --build && node scripts/build-react-content.mjs && npm --prefix react run build && node scripts/bundle-react-prod-assets.mjs",
     "dev:react": "node scripts/build-react-content.mjs && npm --prefix react run dev",
     "build:staging": "node scripts/build-react-content.mjs && npm --prefix react run build && node scripts/bundle-staging-assets.mjs",
     "migrate:staging": "bash scripts/migrate-staging.sh",

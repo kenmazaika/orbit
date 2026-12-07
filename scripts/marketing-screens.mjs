@@ -32,8 +32,13 @@
 //
 // Refresh after a product change:
 //
-//   npm run screens                                # build + capture + encode
-//   node scripts/bundle-react-prod-assets.mjs      # inline dist into the worker bundle
+//   npm run screens        # capture, encode, then rebuild react/dist and the
+//                          # worker's react-prod bundle from the new images
+//
+// The build order matters: `--build` renders the app from react/dist, so the
+// captures are encoded into react/public/screens *after* that build. Rebuilding
+// and re-bundling at the end is what keeps dist/screens and
+// worker/react-prod-assets.generated.js from carrying the previous images.
 //
 // Usage:
 //   node scripts/marketing-screens.mjs [--build] [--out <dir>] [--evidence <dir>]

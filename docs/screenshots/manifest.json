@@ -1,0 +1,87 @@
+{
+  "viewport": {
+    "width": 390,
+    "height": 760,
+    "dpr": 2
+  },
+  "workspace": "ws_orbit_demo",
+  "screens": {
+    "workflows-library": {
+      "src": "docs/screenshots/workflows-library-390.webp",
+      "route": "/workflows",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 68156,
+      "dpr": 2,
+      "sha256": "92b0bb15b3849a1404c58c27c9fb72a35a821b2cbdefe46b2042b559e7c8b309"
+    },
+    "workflow-detail-active": {
+      "src": "docs/screenshots/workflow-detail-active-390.webp",
+      "route": "/workflows/wfdef_personal-strategist",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 57850,
+      "dpr": 2,
+      "sha256": "3b5e785c85d8cc702934282b1ce2a03b4d39497a66691101710228615c45c70b"
+    },
+    "workflow-detail-available": {
+      "src": "docs/screenshots/workflow-detail-available-390.webp",
+      "route": "/workflows/wfdef_curiosity-loop",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 52988,
+      "dpr": 2,
+      "sha256": "73ca07011a3329c7f96285989cc34da1499227690b95cb9dd1887d934f6e3d46"
+    },
+    "workflow-setup-confirm": {
+      "src": "docs/screenshots/workflow-setup-confirm-390.webp",
+      "route": "/workflows/setup/wfdef_curiosity-loop",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 75556,
+      "dpr": 2,
+      "sha256": "bc6e9118f741815e7e0f164f98e00b9096d4085ee5cb38b535851a97a369bc81"
+    },
+    "workflow-create-guide": {
+      "src": "docs/screenshots/workflow-create-guide-390.webp",
+      "route": "/workflows/guide",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 109110,
+      "dpr": 2,
+      "sha256": "6ef1c04e19196deb317ecd16717c902dddd1bb7a0e06559334edcd4f4730b1dd"
+    },
+    "workflows-library-no-agent": {
+      "src": "docs/screenshots/workflows-library-no-agent-390.webp",
+      "route": "/workflows",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 68312,
+      "dpr": 2,
+      "sha256": "445fa4205a48b9c3e9738aad559fc734645270af1ac1a831eb8608718b72e156"
+    },
+    "workflow-detail-no-agent": {
+      "src": "docs/screenshots/workflow-detail-no-agent-390.webp",
+      "route": "/workflows/wfdef_personal-strategist",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 57682,
+      "dpr": 2,
+      "sha256": "3ac107c2a2f2ddcdac7b2296f86546dc1bc2e5925377e4a97983bc53d360be64"
+    }
+  }
+}

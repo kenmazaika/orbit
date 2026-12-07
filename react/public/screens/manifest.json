@@ -1,5 +1,4 @@
 {
-  "generatedAt": "2026-12-07T02:13:16.068Z",
   "viewport": {
     "width": 390,
     "height": 760,
@@ -9,43 +8,47 @@
   "screens": {
     "feed": {
       "src": "/screens/feed-390.webp",
+      "route": "/",
       "width": 390,
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 79716,
+      "bytes": 78590,
       "dpr": 2,
-      "capturedAt": "2026-12-07T02:13:13.861Z"
+      "sha256": "e537e09cf3d807bd7e71854eff924ea2e8768d0f23f77c4f2ee0f377f33dcefe"
     },
     "inbox": {
       "src": "/screens/inbox-390.webp",
+      "route": "/inbox",
       "width": 390,
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
-      "bytes": 70946,
+      "bytes": 72052,
       "dpr": 2,
-      "capturedAt": "2026-12-07T02:13:14.029Z"
+      "sha256": "5d9d1f1afbecbb84e9c9f909903a96975ed0a17ce097ffe08e9473d7b163d106"
     },
     "work": {
       "src": "/screens/work-390.webp",
+      "route": "/work/:workId",
       "width": 390,
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
       "bytes": 74632,
       "dpr": 2,
-      "capturedAt": "2026-12-07T02:13:14.213Z"
+      "sha256": "0b3f5e31939a90d28954ebe6f49803c767a3242503dbd70db658b41f11e064fb"
     },
     "artifact": {
       "src": "/screens/artifact-390.webp",
+      "route": "/artifacts/pricing-position",
       "width": 390,
       "height": 760,
       "pixelWidth": 780,
       "pixelHeight": 1520,
       "bytes": 89158,
       "dpr": 2,
-      "capturedAt": "2026-12-07T02:13:16.068Z"
+      "sha256": "9302cde94137bf1a63749a079916edad97ea49e8d4c4707e7415c8812b52908b"
     }
   }
 }

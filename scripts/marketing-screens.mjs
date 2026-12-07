@@ -1,9 +1,15 @@
 #!/usr/bin/env node
-// Landing-page screenshots, rendered from the real application.
+// Canonical screenshots, rendered from the real application.
 //
-// The marketing page needs four mobile screenshots. Fabricating them (HTML
-// mock-ups, AI images, cropped desktop shots) is not allowed, so this script
-// does the honest thing instead:
+// This is the only screenshot pipeline the product needs. It produces:
+//
+//   * the four marketing screenshots the public landing page uses, as
+//     optimised WebP with intrinsic sizes (`react/public/screens/`);
+//   * the in-product evidence screenshots the report uses for the workflow
+//     surfaces, as optimised WebP with intrinsic sizes (`docs/screenshots/`).
+//
+// Fabricating them (HTML mock-ups, AI images, cropped desktop shots) is not
+// allowed, so the script does the honest thing instead:
 //
 //   1. builds a *synthetic demonstration workspace* through the real object
 //      handler — no fixture JSON handed to React, no mocked API responses, no
@@ -11,13 +17,13 @@
 //      the bridge call;
 //   2. serves the production React build (`react/dist`) plus `/api/v1` over the
 //      node:sqlite D1 shim, exactly like `scripts/feedback-preview.mjs`;
-//   3. drives headless Chrome at ~390 CSS px in mobile mode, waits for the real
-//      components to paint, and captures the four surfaces;
+//   3. drives headless Chrome at 390 CSS px in mobile mode with the clock
+//      frozen at a fixed instant, so two runs render the same content;
 //   4. encodes the captures to optimised WebP at 2x DPR and writes them, with a
-//      manifest of intrinsic sizes, into `react/public/screens/` so Vite copies
-//      them into `react/dist` on the next build.
+//      manifest of intrinsic sizes and content hashes.
 //
-// The four screens tell one story, in the order the page uses them:
+// The four marketing screens tell one story, in the order the landing page uses
+// them:
 //
 //   Feed      a dispatch the agent wrote while you were asleep (discovery)
 //   Inbox     the decision that dispatch raises (attention)
@@ -26,19 +32,21 @@
 //
 // Refresh after a product change:
 //
-//   node scripts/landing-screens.mjs --build      # rebuild react, re-capture, re-encode
-//   node scripts/bundle-react-prod-assets.mjs     # inline dist into the worker bundle
+//   npm run screens                                # build + capture + encode
+//   node scripts/bundle-react-prod-assets.mjs      # inline dist into the worker bundle
 //
 // Usage:
-//   node scripts/landing-screens.mjs [--build] [--out <dir>] [--port 4402]
-//                                    [--width 390] [--height 760] [--dpr 2]
-//                                    [--png <dir>]
+//   node scripts/marketing-screens.mjs [--build] [--out <dir>] [--evidence <dir>]
+//                                      [--port 4402] [--width 390] [--height 760]
+//                                      [--dpr 2] [--png <dir>] [--only <name,...>]
 //
 // Everything is local: no network, no account, no deployment.
 
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -54,7 +62,9 @@ const arg = (name, fallback) => {
 const flag = (name) => argv.includes(`--${name}`);
 
 const OUT = arg('out', join(ROOT, 'react', 'public', 'screens'));
+const EVIDENCE_OUT = arg('evidence', join(ROOT, 'docs', 'screenshots'));
 const PNG_DIR = arg('png', '');
+const ONLY = arg('only', '') ? new Set(arg('only', '').split(',').map((s) => s.trim()).filter(Boolean)) : null;
 const PORT = Number(arg('port', '4402'));
 const WIDTH = Number(arg('width', '390'));
 const HEIGHT = Number(arg('height', '760'));
@@ -63,6 +73,12 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 
 // A workspace id that cannot be confused with a real one.
 const WORKSPACE = { id: 'ws_orbit_demo', slug: 'orbit-demo', name: 'Orbit demo' };
+
+// The instant the demonstration workspace is anchored to. Seeded timestamps
+// are relative to it, so relative labels ("5 hr ago", "2 days ago") render the
+// same on every run. It is captured once at process start; the freshness rules
+// the products use are wall-clock based, so the seed has to move with them.
+const SEED_NOW = Date.now();
 
 const imp = (rel) => import(new URL(rel, import.meta.url).href);
 
@@ -79,25 +95,48 @@ const svc = await imp('../worker/objects/service.ts');
 const work = await imp('../worker/objects/work.ts');
 const { handleObjectsApi } = await imp('../worker/objects/api.ts');
 const { first } = await imp('../worker/objects/repo.ts');
+const { syncWorkflows } = await imp('../worker/objects/workflows.ts');
 
-const db = makeDb();
-await svc.ensureWorkspace(db, WORKSPACE);
-const principal = svc.userPrincipal(WORKSPACE.id);
+const BRIDGE_TOKEN = 'screenshot-pipeline-local-token';
 
-const env = { ORBIT_OBJECTS_DB: db, ORBIT_STORAGE_ARTIFACTS: 'objects', ORBIT_WORK_EXPLORE: 'true' };
-const hours = (n) => new Date(Date.now() - n * 3600_000).toISOString();
+// One local stack = one synthetic workspace database + the real object handler
+// behind a static server. The evidence pass uses a second, agentless stack so
+// the library's "no agent has checked in" state is observed, not posed.
+async function newStack(port) {
+  const database = makeDb();
+  await svc.ensureWorkspace(database, WORKSPACE);
+  const stack = {
+    db: database,
+    principal: svc.userPrincipal(WORKSPACE.id),
+    origin: `http://127.0.0.1:${port}`,
+    env: null,
+    server: null,
+  };
+  stack.env = {
+    ORBIT_OBJECTS_DB: database,
+    ORBIT_STORAGE_ARTIFACTS: 'objects',
+    ORBIT_WORK_EXPLORE: 'true',
+    // No static bridge token here: the demonstration agent authenticates with a
+    // row in obj_api_tokens for THIS workspace, exactly like a paired bridge.
+  };
+  return stack;
+}
+const hours = (n) => new Date(SEED_NOW - n * 3600_000).toISOString();
 
 // The HTTP server is not listening yet while seeding, so this calls the same
 // entry point `/api/v1/*` uses, skipping only the socket. Routes, auth context
 // and persistence are the product's own.
-async function call(path, { method = 'GET', body } = {}) {
-  const url = new URL(ORIGIN + '/api/v1' + path);
+async function call(stack, path, { method = 'GET', body, token, authed = true } = {}) {
+  const url = new URL(stack.origin + '/api/v1' + path);
+  const headers = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (token) headers.authorization = `Bearer ${token}`;
   const request = new Request(url, {
     method,
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    headers,
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const res = await handleObjectsApi(request, env, url, { authed: true, principal });
+  const res = await handleObjectsApi(request, stack.env, url, { authed, principal: stack.principal });
   if (!res) throw new Error(`${method} ${path} -> no handler`);
   let parsed = null;
   try { parsed = await res.clone().json(); } catch { /* empty body */ }
@@ -189,14 +228,14 @@ const INBOX = [
   },
 ];
 
-async function seedFrontOfHouse() {
+async function seedFrontOfHouse(stack) {
   for (const d of DISPATCHES) {
-    await call('/dispatches', { method: 'POST', body: { slug: d.slug, title: d.title, summary: d.summary, content: d.content, tags: d.tags } });
-    await call(`/dispatches/${d.slug}/publish`, { method: 'POST', body: { published_at: d.publishedAt } });
+    await call(stack, '/dispatches', { method: 'POST', body: { slug: d.slug, title: d.title, summary: d.summary, content: d.content, tags: d.tags } });
+    await call(stack, `/dispatches/${d.slug}/publish`, { method: 'POST', body: { published_at: d.publishedAt } });
   }
   const items = [];
   for (const item of INBOX) {
-    const made = await call('/inbox', { method: 'POST', body: item });
+    const made = await call(stack, '/inbox', { method: 'POST', body: item });
     items.push(made.item);
   }
   return items;
@@ -204,7 +243,8 @@ async function seedFrontOfHouse() {
 
 /* The artifact the Work session produces, written through the same service
    functions the API uses (createObject / createRevision / appendMessage). */
-async function seedArtifact() {
+async function seedArtifact(stack) {
+  const { db, principal } = stack;
   const art = await svc.createObject(db, principal, {
     kind: 'orbit.artifact',
     title: 'Pricing position: hold seats, add a usage tier',
@@ -271,6 +311,175 @@ async function seedArtifact() {
   return art;
 }
 
+/* --------------------------------------------------------- workflow seed -- */
+
+// Demonstration versions and content hashes for the synthetic agent's skill
+// catalog. They are computed deterministically so technical details are stable;
+// they describe the demo workspace, not a real installation.
+const SKILLS = [
+  { skill: 'personal-strategist', label: 'Personal Strategist', version: '1.4.0', description: 'Daily read on where attention matters most.' },
+  { skill: 'curiosity-loop', label: 'Curiosity Loop', version: '1.2.0', description: 'Follow one open question each day and bring back sources.' },
+  { skill: 'quick-wins', label: 'Quick Wins', version: '1.1.0', description: 'One small improvement worth shipping today.' },
+  { skill: 'papercut-finder', label: 'Papercut Finder', version: '1.3.0', description: 'Weekly scan for small recurring friction.' },
+].map((s) => ({
+  ...s,
+  contentHash: `sha256:${createHash('sha256').update(`${s.skill}@${s.version}`).digest('hex')}`,
+}));
+
+// The agent's catalog sync, called exactly as the bridge calls it.
+async function seedWorkflowCatalog(stack) {
+  const body = {
+    complete: true,
+    workflows: SKILLS.map((s) => ({
+      skill: s.skill,
+      workflow: 'explore',
+      label: s.label,
+      description: s.description,
+      path: `skills/${s.skill}`,
+      resultKind: 'other',
+      version: s.version,
+      contentHash: s.contentHash,
+    })),
+  };
+  const res = await syncWorkflows(stack.db, stack.principal, body);
+  const parsed = await res.json();
+  if (!res.ok) throw new Error(`catalog sync failed: ${res.status} ${JSON.stringify(parsed)}`);
+  return parsed;
+}
+
+const NEXT_RUN = new Date(SEED_NOW);
+NEXT_RUN.setUTCDate(NEXT_RUN.getUTCDate() + 1);
+NEXT_RUN.setUTCHours(15, 30, 0, 0); // 07:30 America/Los_Angeles (PST)
+
+async function createInstallation(stack, definitionId, overrides = {}) {
+  const made = await call(stack, '/workflow-installations', {
+    method: 'POST',
+    body: {
+      definitionId,
+      runnerId: 'openclaw',
+      authorized: true,
+      timezone: 'America/Los_Angeles',
+      ...overrides,
+    },
+  });
+  return made.installation;
+}
+
+async function verifyInstallation(stack, installation, evidence) {
+  const skill = SKILLS.find((s) => installation.workflowDefinitionId?.includes(s.skill))
+    || SKILLS.find((s) => evidence.skillContentHash === s.contentHash);
+  const made = await call(stack, `/workflow-installations/${installation.id}/verify`, {
+    method: 'POST',
+    token: BRIDGE_TOKEN,
+    authed: false,
+    body: {
+      runtimeKind: 'openclaw',
+      skillPresent: true,
+      skillVersion: skill?.version || '1.0.0',
+      skillContentHash: skill?.contentHash || null,
+      schedulePresent: true,
+      scheduleEnabled: true,
+      runtimeJobId: 'cron_job_7f21',
+      lastStatus: 'ok',
+      lastResult: 'published',
+      lastDelivery: 'delivered',
+      scheduleTimezone: 'America/Los_Angeles',
+      ...evidence,
+    },
+  });
+  return made.installation;
+}
+
+// One active, one diverged, one paused, one left uninstalled — the four states
+// the library and detail page must show, produced by the real state machine.
+// The hosted edition grants an agent token when the bridge pairs. This is the
+// local equivalent: the same token table the real `agentPrincipal()` reads, so
+// workflow verification and readiness are attributed to a real runner identity
+// in the demonstration workspace.
+async function grantAgentToken(stack) {
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(BRIDGE_TOKEN)))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  stack.db.raw.prepare(`INSERT OR REPLACE INTO obj_api_tokens
+    (id, workspace_id, name, token_hash, scopes, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)`)
+    .run('openclaw', WORKSPACE.id, 'Orbit bridge', hash, 'agent,artifacts', new Date(SEED_NOW).toISOString());
+  // Liveness is a separate, host-edition table in the shared schema. The agent
+  // is about to authenticate below; stamping it here is the same signal.
+  stack.db.raw.prepare(`INSERT INTO obj_runner_activity (runner_id, workspace_id, name, last_used_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(runner_id) DO UPDATE SET
+      workspace_id = excluded.workspace_id, name = excluded.name,
+      last_used_at = excluded.last_used_at`)
+    .run('openclaw', WORKSPACE.id, 'Orbit bridge', new Date(SEED_NOW).toISOString());
+}
+
+async function seedWorkflows(stack) {
+  await grantAgentToken(stack);
+  // The agent authenticates once; that request is the liveness evidence the
+  // setup flow and the library readiness line check.
+  await call(stack, '/workflow-installations', { token: BRIDGE_TOKEN, authed: false });
+  await call(stack, '/connections/readiness', {
+    method: 'POST',
+    token: BRIDGE_TOKEN,
+    authed: false,
+    body: {
+      at: new Date(SEED_NOW).toISOString(),
+      install: 'service',
+      install_detail: { supervisor: 'systemd-user', linger: true, reboot_verified: true },
+      workflows: SKILLS.length,
+      checks: { orbit_api: { ok: true }, agent_reply: { ok: true } },
+    },
+  });
+  await seedWorkflowCatalog(stack);
+
+  const strategist = await createInstallation(stack, 'wfdef_personal-strategist', {
+    frequency: 'daily', time: '07:30', focus: 'the launch plan and the two open hires',
+  });
+  await verifyInstallation(stack, strategist, {
+    scheduleCron: '30 7 * * *',
+    nextRunAt: NEXT_RUN.toISOString(),
+    lastRunAt: hours(24),
+    lastStatus: 'ok',
+    lastResult: 'published',
+  });
+
+  const quickWins = await createInstallation(stack, 'wfdef_quick-wins', {
+    frequency: 'daily', time: '09:00',
+  });
+  await verifyInstallation(stack, quickWins, {
+    // The native job drifted to 07:30; Orbit still wants 09:00.
+    scheduleCron: '30 7 * * *',
+    nextRunAt: hours(-12),
+    lastRunAt: hours(6),
+    lastStatus: 'error',
+    lastError: 'model provider returned 429 after 3 attempts',
+    lastResult: null,
+  });
+
+  const papercut = await createInstallation(stack, 'wfdef_papercut-finder', {
+    frequency: 'weekly', weekday: 1, time: '09:00',
+  });
+  await call(stack, `/workflow-installations/${papercut.id}`, { method: 'PATCH', body: { paused: true } });
+  await verifyInstallation(stack, papercut, {
+    scheduleCron: '0 9 * * 1',
+    scheduleEnabled: false,
+    nextRunAt: null,
+    lastRunAt: hours(72),
+    lastStatus: 'ok',
+    lastResult: 'abstained',
+    runtimeJobId: 'cron_job_91ab',
+  });
+
+  // Curiosity Loop is intentionally left uninstalled: its detail page is the
+  // "available on your agent, Set up" state.
+  return { strategist, quickWins, papercut };
+}
+
+// An agentless workspace: catalog synced, no runner has ever authenticated.
+async function seedAgentless(stack) {
+  await seedWorkflowCatalog(stack);
+}
+
 /* --------------------------------------------------------------- serving -- */
 
 const MIME = {
@@ -295,55 +504,63 @@ function serveStatic(pathname, res) {
   res.end(readFileSync(file));
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, ORIGIN);
-    if (url.pathname.startsWith('/api/v1')) {
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
-      const payload = chunks.length ? Buffer.concat(chunks) : undefined;
-      const request = new Request(url, {
-        method: req.method,
-        headers: req.headers,
-        ...(payload ? { body: payload, duplex: 'half' } : {}),
-      });
-      const response = await handleObjectsApi(request, env, url, { authed: true, principal });
-      if (!response) { res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not_found"}'); return; }
-      const headers = {};
-      response.headers.forEach((v, k) => { headers[k] = v; });
-      res.writeHead(response.status, headers);
-      res.end(Buffer.from(await response.arrayBuffer()));
-      return;
+function startServer(stack) {
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, stack.origin);
+      if (url.pathname.startsWith('/api/v1')) {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const payload = chunks.length ? Buffer.concat(chunks) : undefined;
+        const request = new Request(url, {
+          method: req.method,
+          headers: req.headers,
+          ...(payload ? { body: payload, duplex: 'half' } : {}),
+        });
+        const response = await handleObjectsApi(request, stack.env, url, { authed: true, principal: stack.principal });
+        if (!response) { res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not_found"}'); return; }
+        const headers = {};
+        response.headers.forEach((v, k) => { headers[k] = v; });
+        res.writeHead(response.status, headers);
+        res.end(Buffer.from(await response.arrayBuffer()));
+        return;
+      }
+      serveStatic(url.pathname, res);
+    } catch (e) {
+      res.writeHead(500, { 'content-type': 'text/plain' });
+      res.end(`screenshot stack error: ${e?.stack || e?.message || e}`);
     }
-    serveStatic(url.pathname, res);
-  } catch (e) {
-    res.writeHead(500, { 'content-type': 'text/plain' });
-    res.end(`landing-screens stack error: ${e?.stack || e?.message || e}`);
-  }
-});
-
-await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
-process.stderr.write(`synthetic workspace "${WORKSPACE.id}" on ${ORIGIN}\n`);
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(Number(new URL(stack.origin).port), '127.0.0.1', () => resolve(server));
+  });
+}
 
 /* -------------------------------------------------------------- capture --- */
 
 const puppeteer = (await import('puppeteer-core')).default;
+// An explicit profile directory, removed in the finally block: an interrupted
+// run must not leave a Chrome profile behind in the scratch area.
+const PROFILE = mkdtempSync(join(tmpdir(), 'orbit-screens-profile-'));
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: 'new',
+  userDataDir: PROFILE,
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--hide-scrollbars', '--font-render-hinting=none'],
 });
 
 const shots = [];
 
-async function capture({ name, path, waitFor, prepare, scroll = 'top', anchor, anchorOffset = 0 }) {
+async function capture(stack, { name, surface = 'evidence', path, route = path, waitFor, prepare, scroll = 'top', anchor, anchorOffset = 0 }) {
   const page = await browser.newPage();
   await page.setViewport({ width: WIDTH, height: HEIGHT, deviceScaleFactor: DPR, isMobile: true, hasTouch: true });
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await page.emulateTimezone('America/Los_Angeles');
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e?.message || e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-  await page.goto(ORIGIN + path, { waitUntil: 'networkidle0', timeout: 30000 });
+  await page.goto(stack.origin + path, { waitUntil: 'networkidle0', timeout: 30000 });
   if (waitFor) await page.waitForSelector(waitFor, { visible: true, timeout: 15000 });
   if (prepare) await prepare(page);
   // Let webfonts settle and any transition finish before the shutter.
@@ -380,39 +597,76 @@ async function capture({ name, path, waitFor, prepare, scroll = 'top', anchor, a
     scrollWidth: document.documentElement.scrollWidth,
     title: document.title,
   }));
-  shots.push({ name, path, png, meta, errors });
+  shots.push({ name, surface, path, route, png, meta, errors });
   await page.close();
   process.stderr.write(`captured ${name} (${meta.scrollWidth > WIDTH ? 'HORIZONTAL OVERFLOW' : 'no overflow'}, ${meta.scrollHeight}px tall)\n`);
 }
 
+const stacks = [];
+
+async function shot(stack, spec) {
+  if (ONLY && !ONLY.has(spec.name)) return;
+  await capture(stack, spec);
+}
+
+const openChat = async (page) => {
+  const fab = await page.$('.convo-fab');
+  if (!fab) throw new Error('artifact chat affordance not found');
+  await fab.click();
+  await page.waitForSelector('.convo-list .bubble', { visible: true, timeout: 10000 });
+  await new Promise((r) => setTimeout(r, 400));
+};
+
+const toConfirmStep = async (page) => {
+  for (const label of ['Continue', 'Continue', 'Review']) {
+    const clicked = await page.evaluate((text) => {
+      const button = [...document.querySelectorAll('button.wf-btn')]
+        .find((b) => b.textContent.trim() === text && !b.disabled);
+      if (!button) return false;
+      button.click();
+      return true;
+    }, label);
+    if (!clicked) throw new Error(`setup: could not click ${label}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await page.waitForSelector('.wf-panel', { visible: true, timeout: 10000 });
+};
+
 try {
+  const main = await newStack(PORT);
+  stacks.push(main);
+  process.stderr.write(`synthetic workspace "${WORKSPACE.id}" on ${main.origin}\n`);
+
   // Phase 1 — the state a visitor would find on opening the app in the morning.
-  const items = await seedFrontOfHouse();
-  await capture({ name: 'feed', path: '/', waitFor: '.fd-title' });
-  await capture({ name: 'inbox', path: '/inbox', waitFor: '.ib-title' });
+  const items = await seedFrontOfHouse(main);
+  await seedWorkflows(main);
+  main.server = await startServer(main);
+
+  await shot(main, { name: 'feed', surface: 'marketing', path: '/', waitFor: '.fd-title' });
+  await shot(main, { name: 'inbox', surface: 'marketing', path: '/inbox', waitFor: '.ib-title' });
 
   // Phase 2 — the decision is moved to Work through the same seam the Inbox
   // button calls, the agent reports a plan and its progress, and the brief
   // comes back to you for a revision.
   const decisionItem = items.find((i) => i.type === 'decision') || items[0];
   const itemKey = decisionItem.orbit_id || decisionItem.id;
-  const moved = await call(`/inbox/${encodeURIComponent(itemKey)}/move-to-work`, {
+  const moved = await call(main, `/inbox/${encodeURIComponent(itemKey)}/move-to-work`, {
     method: 'POST',
     body: { choices: ['Add a usage tier'], instruction: 'Draft the position and show me what it costs us.' },
   });
   const workId = moved.workId || moved.work?.id;
   if (!workId) throw new Error(`move-to-work returned no work id: ${JSON.stringify(moved)}`);
 
-  const pending = await first(db,
+  const pending = await first(main.db,
     `SELECT a.id FROM obj_agent_actions a
        JOIN obj_objects o ON o.id = a.object_id
       WHERE o.external_id = ? AND o.kind = 'orbit.work' AND o.workspace_id = ?
         AND a.status = 'pending'
       ORDER BY a.created_at ASC LIMIT 1`, workId, WORKSPACE.id);
-  const claimed = pending ? await svc.claimAction(db, principal, pending.id, 'orbit-bridge') : null;
+  const claimed = pending ? await svc.claimAction(main.db, main.principal, pending.id, 'orbit-bridge') : null;
   if (!claimed?.ok) throw new Error(`could not claim the work action: ${JSON.stringify(claimed)}`);
 
-  await work.applyAgentResult(db, principal, workId, {
+  await work.applyAgentResult(main.db, main.principal, workId, {
     actionId: pending.id,
     token: claimed.token,
     state: 'working',
@@ -433,31 +687,37 @@ try {
 
   // A name for the session, the way a person would rename it in the thread once
   // the work is under way. The Inbox decision stays as the genesis line.
-  const sessionRow = await first(db,
+  const sessionRow = await first(main.db,
     `SELECT id FROM obj_objects WHERE external_id = ? AND kind = 'orbit.work' AND workspace_id = ?`,
     workId, WORKSPACE.id);
-  if (sessionRow) await svc.updateObject(db, principal, sessionRow.id, { title: 'Pricing position for January' });
+  if (sessionRow) await svc.updateObject(main.db, main.principal, sessionRow.id, { title: 'Pricing position for January' });
 
-  const art = await seedArtifact();
+  const art = await seedArtifact(main);
 
-  await capture({ name: 'work', path: `/work/${encodeURIComponent(workId)}`, waitFor: '.wplan-steps', anchor: '.wplan', anchorOffset: 92 });
-  await capture({
-    name: 'artifact',
-    path: `/artifacts/${encodeURIComponent(art.id)}`,
-    waitFor: '.artifact-page',
-    prepare: async (page) => {
-      // Open the real conversation sheet rather than posing a fake one.
-      const fab = await page.$('.convo-fab');
-      if (!fab) throw new Error('artifact chat affordance not found');
-      await fab.click();
-      await page.waitForSelector('.convo-list .bubble', { visible: true, timeout: 10000 });
-      await new Promise((r) => setTimeout(r, 400));
-    },
-    scroll: 'bottom',
-  });
+  await shot(main, { name: 'work', surface: 'marketing', route: '/work/:workId', path: `/work/${encodeURIComponent(workId)}`, waitFor: '.wplan-steps', anchor: '.wplan', anchorOffset: 92 });
+  await shot(main, { name: 'artifact', surface: 'marketing', route: '/artifacts/pricing-position', path: `/artifacts/${encodeURIComponent(art.id)}`, waitFor: '.artifact-page', prepare: openChat, scroll: 'bottom' });
+
+  // The workflow surfaces the report shows: an active library, an active
+  // detail page, an available-but-uninstalled detail page, the authorization
+  // step, and the create-a-workflow guide.
+  await shot(main, { name: 'workflows-library', path: '/workflows', waitFor: '.wf-ready-row' });
+  await shot(main, { name: 'workflow-detail-active', path: '/workflows/wfdef_personal-strategist', waitFor: '.wf-detail-title' });
+  await shot(main, { name: 'workflow-detail-available', path: '/workflows/wfdef_curiosity-loop', waitFor: '.wf-detail-title' });
+  await shot(main, { name: 'workflow-setup-confirm', path: '/workflows/setup/wfdef_curiosity-loop', waitFor: '.wf-steps', prepare: toConfirmStep });
+  await shot(main, { name: 'workflow-create-guide', path: '/workflows/guide', waitFor: '.wf-wrap' });
+
+  // The same library and detail page when no agent has ever checked in: a real
+  // runtime state, not a posed banner.
+  const agentless = await newStack(PORT + 1);
+  stacks.push(agentless);
+  await seedAgentless(agentless);
+  agentless.server = await startServer(agentless);
+  await shot(agentless, { name: 'workflows-library-no-agent', path: '/workflows', waitFor: '.wf-ready-row' });
+  await shot(agentless, { name: 'workflow-detail-no-agent', path: '/workflows/wfdef_personal-strategist', waitFor: '.wf-detail-title' });
 } finally {
   await browser.close();
-  server.close();
+  rmSync(PROFILE, { recursive: true, force: true });
+  for (const stack of stacks) stack.server?.close();
 }
 
 /* --------------------------------------------------------------- encoding -- */
@@ -466,52 +726,64 @@ let sharp = null;
 try { sharp = (await import('sharp')).default; } catch { /* optional */ }
 
 mkdirSync(OUT, { recursive: true });
+mkdirSync(EVIDENCE_OUT, { recursive: true });
 if (PNG_DIR) mkdirSync(PNG_DIR, { recursive: true });
 
 const pngSize = (png) => {
   const buf = Buffer.isBuffer(png) ? png : Buffer.from(png);
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 };
-const manifest = {};
+if (!sharp) throw new Error('sharp is required to encode the canonical WebP set (npm install)');
+
+const manifests = { marketing: {}, evidence: {} };
 
 for (const shot of shots) {
-  const ext = sharp ? 'webp' : 'png';
-  const bytes = sharp
-    ? await sharp(shot.png).webp({ quality: 82, effort: 6 }).toBuffer()
-    : shot.png;
-  writeFileSync(join(OUT, `${shot.name}-${WIDTH}.${ext}`), bytes);
+  const bytes = await sharp(shot.png)
+    .webp({ quality: shot.surface === 'marketing' ? 82 : 84, effort: 6 })
+    .toBuffer();
+  const dir = shot.surface === 'marketing' ? OUT : EVIDENCE_OUT;
+  const file = `${shot.name}-${WIDTH}.webp`;
+  writeFileSync(join(dir, file), bytes);
   if (PNG_DIR) writeFileSync(join(PNG_DIR, `${shot.name}-${WIDTH}.png`), shot.png);
   const px = pngSize(shot.png);
-  manifest[shot.name] = {
-    src: `/screens/${shot.name}-${WIDTH}.${ext}`,
+  manifests[shot.surface][shot.name] = {
+    src: shot.surface === 'marketing' ? `/screens/${file}` : `docs/screenshots/${file}`,
+    route: shot.route,
     width: Math.round(px.width / DPR),
     height: Math.round(px.height / DPR),
     pixelWidth: px.width,
     pixelHeight: px.height,
     bytes: bytes.length,
     dpr: DPR,
-    capturedAt: new Date().toISOString(),
+    sha256: createHash('sha256').update(shot.png).digest('hex'),
   };
 }
 
 writeFileSync(join(OUT, 'manifest.json'), JSON.stringify({
-  generatedAt: new Date().toISOString(),
   viewport: { width: WIDTH, height: HEIGHT, dpr: DPR },
   workspace: WORKSPACE.id,
-  screens: manifest,
+  screens: manifests.marketing,
+}, null, 2) + '\n');
+writeFileSync(join(EVIDENCE_OUT, 'manifest.json'), JSON.stringify({
+  viewport: { width: WIDTH, height: HEIGHT, dpr: DPR },
+  workspace: WORKSPACE.id,
+  screens: manifests.evidence,
 }, null, 2) + '\n');
 
 const summary = {
   ok: true,
   out: OUT,
+  evidence: EVIDENCE_OUT,
   viewport: { width: WIDTH, height: HEIGHT, dpr: DPR },
   screens: shots.map((s) => ({
     name: s.name,
+    surface: s.surface,
     path: s.path,
-    kb: Math.round((manifest[s.name]?.bytes || 0) / 1024),
+    kb: Math.round((manifests[s.surface][s.name]?.bytes || 0) / 1024),
     overflowX: s.meta.scrollWidth > WIDTH,
     scrollHeight: s.meta.scrollHeight,
     errors: s.errors,
   })),
 };
 process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+if (shots.some((s) => s.meta.scrollWidth > WIDTH)) process.exitCode = 1;

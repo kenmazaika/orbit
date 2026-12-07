@@ -39,6 +39,28 @@ export function isExternal(row) {
 }
 
 /**
+ * A Work session is not a dispatch, even though both carry a slug and a title.
+ * Dispatches carry a publication `status` (draft/published/archived); sessions
+ * carry a work `state` plus session-only fields such as `attention` and
+ * `lastActivity`. If a future API or client merge ever mixes the two, the Feed
+ * must drop the session rather than list routine Work progress. Feed is for
+ * intentionally published dispatches; Work is its own destination.
+ */
+export const WORK_SESSION_STATES = new Set([
+  'preparing', 'awaiting_direction', 'working', 'exploring', 'awaiting_feedback',
+  'awaiting_authorization', 'awaiting_manual', 'blocked', 'completed', 'cancelled',
+]);
+
+export function isWorkSessionRow(row) {
+  if (!row || typeof row !== 'object') return false;
+  const kind = String(row.kind || row.objectKind || row.object_kind || '').toLowerCase();
+  if (kind === 'work' || kind === 'orbit.work' || kind === 'orbit.work_session') return true;
+  if (!WORK_SESSION_STATES.has(String(row.state || ''))) return false;
+  return row.attention !== undefined || row.lastActivity !== undefined
+    || row.last_line !== undefined || row.lastLine !== undefined;
+}
+
+/**
  * Turn workspace dispatch rows from `/api/v1/dispatches` into Feed rows.
  * Everything here is this workspace's own content — the API is workspace-scoped — so every
  * row is stamped with the workspace provenance. A row that arrives flagged public/shared is
@@ -47,7 +69,7 @@ export function isExternal(row) {
 export function feedRows(dispatches) {
   const list = Array.isArray(dispatches) ? dispatches : [];
   return list
-    .filter((d) => d && d.slug && d.title)
+    .filter((d) => d && !isWorkSessionRow(d) && d.slug && d.title)
     .map((d) => {
       const shared = d.public === true || d.shared === true || d.visibility === 'public';
       return {

@@ -3,6 +3,18 @@ import React from 'react';
 /** Formatting helpers shared by the workflow pages. Every value comes from the
  *  API response; nothing here computes a schedule or a next-run time. */
 
+/** A restrained mark for a workflow row or detail header. Decoration only: the
+ *  definition's name and copy carry the meaning, so no per-workflow metadata is
+ *  duplicated in the client. */
+export function WorkflowMark({ className = '' }: { className?: string }) {
+  return <span className={`wf-mark ${className}`.trim()} aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <ellipse cx="12" cy="12" rx="9.2" ry="4.1" transform="rotate(-18 12 12)" />
+      <circle cx="12" cy="12" r="2.4" />
+    </svg>
+  </span>;
+}
+
 export function fmtWhen(iso?: string | null): string {
   if (!iso) return '';
   const t = new Date(iso);

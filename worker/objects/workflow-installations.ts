@@ -53,6 +53,11 @@ export type WorkflowDefinition = {
   destination: 'feed' | 'inbox';
   resultKind: string;
   runtimeWorkflow: 'explore' | 'artifact';
+  // Discovery copy shown on the workflow detail page. It lives with the
+  // definition so the library and the detail page can never disagree about
+  // what a workflow produces; `example` is optional and only rendered when set.
+  outcome: string;
+  example?: string;
 };
 
 // Product copy for the four shipped workflows. This is discovery copy, not the
@@ -70,6 +75,8 @@ export const WORKFLOW_CATALOG: WorkflowDefinition[] = [
     destination: 'feed',
     resultKind: 'other',
     runtimeWorkflow: 'explore',
+    outcome: 'A short daily note in Feed naming where your attention matters most, what is waiting on you, and what can wait.',
+    example: '“The launch plan is the only thing that needs you today. The two open hires are waiting on a decision you already have enough information to make. Everything else can wait until Thursday.”',
   },
   {
     definitionId: 'wfdef_curiosity-loop',
@@ -82,6 +89,8 @@ export const WORKFLOW_CATALOG: WorkflowDefinition[] = [
     destination: 'feed',
     resultKind: 'other',
     runtimeWorkflow: 'explore',
+    outcome: 'One open question from your work, followed to something concrete and sourced, delivered to Feed.',
+    example: '“You kept asking whether the new onboarding copy changes activation. Here is what the last release shows, and the one chart that would settle it.”',
   },
   {
     definitionId: 'wfdef_quick-wins',
@@ -94,6 +103,8 @@ export const WORKFLOW_CATALOG: WorkflowDefinition[] = [
     destination: 'inbox',
     resultKind: 'other',
     runtimeWorkflow: 'explore',
+    outcome: 'One small, concrete improvement you could ship today, sent to Inbox only when it is worth your time.',
+    example: '“The weekly report still asks you to paste the same three numbers. A saved view would remove that step in about ten minutes.”',
   },
   {
     definitionId: 'wfdef_papercut-finder',
@@ -106,6 +117,8 @@ export const WORKFLOW_CATALOG: WorkflowDefinition[] = [
     destination: 'inbox',
     resultKind: 'other',
     runtimeWorkflow: 'explore',
+    outcome: 'A weekly pattern of recurring friction, with the fix you keep making by hand, delivered to Inbox.',
+    example: '“You have renamed the same export five weeks running. The pattern is the date prefix; a small script would remove the rename entirely.”',
   },
 ];
 
@@ -570,6 +583,8 @@ function definitionPayload(def: WorkflowDefinition) {
     destination: def.destination,
     resultKind: def.resultKind,
     runtimeWorkflow: def.runtimeWorkflow,
+    outcome: def.outcome,
+    example: def.example || null,
     prompt: workflowPrompt(def),
   };
 }
@@ -727,14 +742,25 @@ async function getRow(db: Db, workspaceId: string, id: string) {
 
 async function catalogView(db: Db, principal: Principal, agents: any[], installations: any[]) {
   let skills = new Set<string>();
+  // The canonical version and content hash of the distributed skill package,
+  // reported by the agent's own catalog sync. Discovery surfaces them only in
+  // technical details, but it must never invent them: an absent row stays null.
+  const skillMeta = new Map<string, { version: string | null; contentHash: string | null }>();
   try {
     const rows = await all(db,
       'SELECT skill, version, content_hash FROM obj_workflows WHERE workspace_id = ? AND active = 1',
       principal.workspaceId) as any[];
     skills = new Set(rows.map((r) => String(r.skill)));
+    for (const r of rows) {
+      skillMeta.set(String(r.skill), {
+        version: r.version || null,
+        contentHash: r.content_hash || null,
+      });
+    }
   } catch { /* pre-catalog install: discovery still renders */ }
   return WORKFLOW_CATALOG.map((def) => {
     const adopted = installations.filter((i) => i.workflowDefinitionId === def.definitionId && i.mode === 'adopted' && i.status !== 'removed');
+    const meta = skillMeta.get(def.skill);
     return {
       ...definitionPayload(def),
       defaultFrequency: def.defaultFrequency,
@@ -744,6 +770,8 @@ async function catalogView(db: Db, principal: Principal, agents: any[], installa
       // An adopted workflow does not need an Orbit-marked skill package on the
       // agent: the person's own job is the workflow, and it is registered here.
       availableOnAgent: skills.has(def.skill) || adopted.length > 0,
+      skillVersion: meta?.version ?? null,
+      skillContentHash: meta?.contentHash ?? null,
       adoptedOn: adopted.map((i) => ({ id: i.id, runnerId: i.runnerId, nativeJobId: i.nativeJobId, status: i.status })),
       installed: installations
         .filter((i) => i.workflowDefinitionId === def.definitionId && i.status !== 'removed')

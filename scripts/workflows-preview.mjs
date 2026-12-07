@@ -214,7 +214,10 @@ async function seedAdopted() {
   }
 }
 
-await seed();
+// `offline` is a real runtime state: no agent has ever authenticated, so no
+// agent is checking in. The workspace is still readable, which is exactly what
+// the library and detail pages must render honestly.
+if (scenario !== 'offline') await seed();
 if (scenario === 'full') await seedFull();
 if (scenario === 'adopted') await seedAdopted();
 

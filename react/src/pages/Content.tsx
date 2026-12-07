@@ -69,7 +69,13 @@ export default function Feed() {
                 {(n.description || n.summary) ? <p className="fd-excerpt">{n.description || n.summary}</p> : null}
                 {n.minutes ? <span className="fd-time">{n.minutes} min read</span> : null}
               </Link>
-              <FeedbackControl target={targetFromFeedRow(n)} label={`Feedback on ${n.title}`} />
+              {/* Reading, not grading: quiet marks under the excerpt. */}
+              <FeedbackControl
+                target={targetFromFeedRow(n)}
+                label={`Feedback on ${n.title}`}
+                variant="quiet"
+                className="fb--feed"
+              />
             </div>
           );
         })}

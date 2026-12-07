@@ -183,6 +183,12 @@ export default function ArtifactDetail() {
   const [notice, setNotice] = React.useState('');
   const [now, setNow] = React.useState(Date.now());
   const applied = React.useRef<string | null>(null);
+  // The last submission, kept so Retry re-opens the same server request (same
+  // idempotency key) instead of appending a second copy of the message.
+  const lastSubmitRef = React.useRef<{
+    idempotencyKey: string; text: string; kind: 'feedback' | 'workflow';
+    workflow: string; imageIds: string[]; baseRevisionId: string;
+  } | null>(null);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const [uploadMasthead, setUploadMasthead] = React.useState(false);
   const [trayOpen, setTrayOpen] = React.useState(false);
@@ -268,11 +274,17 @@ export default function ArtifactDetail() {
   // Conversation timeline: persisted messages and persisted revision events, merged by
   // timestamp. Ids are stable, so polling/refresh cannot duplicate an event.
   const timeline = React.useMemo(() => {
-    type Item = { kind: 'msg' | 'rev'; id: string; at: string; role?: string; text?: string; revId?: string; num?: number };
+    type Item = { kind: 'msg' | 'rev'; id: string; at: string; role?: string; text?: string; revId?: string; num?: number; requestId?: string };
     const items: Item[] = [];
-    for (const e of (s?.events || [])) items.push({ kind: 'msg', id: e.id, at: e.created_at || '', role: e.role, text: e.text });
+    for (const e of (s?.events || [])) items.push({ kind: 'msg', id: e.id, at: e.created_at || '', role: e.role, text: e.text, requestId: e.request_id || undefined });
     for (const r of (s?.revisions || [])) items.push({ kind: 'rev', id: `rev-event-${r.id}`, at: r.created_at || '', revId: r.id, num: r.number });
-    return items.sort((a, b) => (a.at === b.at ? (a.kind === 'rev' ? -1 : 1) : a.at.localeCompare(b.at)));
+    return items.sort((a, b) => {
+      if (a.at !== b.at) return a.at.localeCompare(b.at);
+      // Same millisecond: keep messages in arrival order, and put a revision that
+      // shares the timestamp after the message that prompted it.
+      if (a.kind !== b.kind) return a.kind === 'rev' ? 1 : -1;
+      return 0;
+    });
   }, [s]);
   const relTime = (iso?: string) => {
     if (!iso) return '';
@@ -344,18 +356,52 @@ export default function ArtifactDetail() {
   const wordCount = bodyMarkdown.trim() ? bodyMarkdown.trim().split(/\s+/).length : 0;
   const send = async (retry = false) => {
     if (busy) return;
-    const useWorkflow = !!workflow;
-    if (!useWorkflow && !text.trim()) { setNotice('Write feedback or pick a workflow.'); return; }
+    // Retry re-opens the request that failed. After a reload the in-memory copy is
+    // gone, so the persisted action (its idempotency key, text and attached
+    // images) is the fallback — never a brand-new key.
+    const persisted = retry && active ? {
+      idempotencyKey: active.idempotency_key || '',
+      text: active.text || '',
+      kind: (active.kind === 'workflow' ? 'workflow' : 'feedback') as 'feedback' | 'workflow',
+      workflow: active.workflow || '',
+      imageIds: (s?.images || []).filter((i) => i.request_id && i.request_id === active.id).map((i) => i.id),
+      baseRevisionId: active.base_revision_id || '',
+    } : null;
+    const prior = retry ? (lastSubmitRef.current || persisted) : null;
+    if (retry && (!prior || !prior.idempotencyKey)) { setNotice('Nothing to retry.'); return; }
+    const useWorkflow = prior ? prior.kind === 'workflow' : !!workflow;
+    const messageText = prior ? prior.text : text;
+    if (!useWorkflow && !messageText.trim()) { setNotice('Write feedback or pick a workflow.'); return; }
     if (!isCurrent) { setNotice('Viewing an older revision — switch to the current one to submit.'); return; }
     setBusy(true); setNotice(''); setDismissedActionId(null);
     let fresh = s;
     try { fresh = await api(`/artifacts/${encodeURIComponent(id)}`) as ArtifactState; qc.setQueryData(['artifact', id], fresh); }
     catch (e: any) { setBusy(false); setNotice(`Could not refresh: ${e.message}`); return; }
-    const payload = { articleId: id, baseRevisionId: fresh.currentRevisionId, text, kind: useWorkflow ? 'workflow' : 'feedback',
-      workflow: useWorkflow ? workflow : undefined, idempotencyKey: crypto.randomUUID(),
-      imageIds: (fresh.images || []).filter((i) => i.include_flag && !(i as any).request_id).map((i) => i.id) };
+    const payload = {
+      articleId: id, baseRevisionId: prior ? (prior.baseRevisionId || fresh.currentRevisionId) : fresh.currentRevisionId,
+      text: prior ? prior.text : text,
+      kind: useWorkflow ? 'workflow' : 'feedback',
+      workflow: useWorkflow ? (prior ? prior.workflow : workflow) : undefined,
+      idempotencyKey: prior ? prior.idempotencyKey : crypto.randomUUID(),
+      imageIds: prior ? prior.imageIds
+        : (fresh.images || []).filter((i) => i.include_flag && !i.request_id).map((i) => i.id),
+    };
+    if (!retry) {
+      lastSubmitRef.current = {
+        idempotencyKey: payload.idempotencyKey, text: payload.text,
+        kind: payload.kind as 'feedback' | 'workflow', workflow: payload.workflow || '',
+        imageIds: payload.imageIds, baseRevisionId: payload.baseRevisionId,
+      };
+    }
     try {
       const res: any = await api(`/artifacts/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: JSON.stringify(payload) });
+      // The feedback is persisted before this response, so read the conversation
+      // back now: the person's exact words appear immediately, not only after the
+      // agent finishes. A retry returns the same request id, so this cannot duplicate.
+      try {
+        const after = await api(`/artifacts/${encodeURIComponent(id)}`) as ArtifactState;
+        qc.setQueryData(['artifact', id], after);
+      } catch { /* the action poll below still reconciles */ }
       if (res.requestId) { setActionId(res.requestId); setConvoOpen(true); }
       if (!retry) setText('');
     } catch (e: any) {
@@ -535,8 +581,14 @@ export default function ArtifactDetail() {
                 </button>;
               }
               const mine = /human|user|owner/i.test(it.role || '');
+              const atts = it.requestId ? (s?.images || []).filter((a) => a.request_id === it.requestId) : [];
               return <div key={it.id} className={`bubble ${mine ? 'me' : 'them'}`}>
                 {mine ? <p>{it.text}</p> : <Markdown body={it.text || ''} />}
+                {atts.length > 0 && <div className="bubble-att">
+                  {atts.map((a) => <a key={a.id} href={`/api/v1/images/${a.id}`} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
+                    <img src={`/api/v1/images/${a.id}`} alt={a.filename} loading="lazy" />
+                  </a>)}
+                </div>}
               </div>;
             })}
             {active && !TERMINAL.includes(active.status) && <div className="bubble them activity" aria-live="polite">

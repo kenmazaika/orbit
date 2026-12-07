@@ -1204,6 +1204,10 @@ export async function publishReview(db: Db, principal: Principal, articleId: str
 export async function completeActionWithResult(db: Db, principal: Principal, id: string, input: {
   reply?: string; markdown?: string; review?: { summary?: string; findings?: unknown } | null;
   token?: string; dispositions?: unknown; provenance?: any; requireProvenance?: boolean;
+  // The hosted bridge publishes the revision itself (deterministic id) and then
+  // reports it here; without this the action completed with no revision link and
+  // the chat could not say which revision came from the request.
+  revisionId?: string | null;
 }) {
   const action: any = await first(db,
     'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
@@ -1258,6 +1262,14 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
     await recordEvent(db, principal, {
       objectId: object.id, type: 'revision.skipped', payload: { action_id: id, workflow: action.workflow },
     });
+  }
+  if (!revision && input.revisionId) {
+    // The bridge already published the revision; accept the association only if
+    // the revision really belongs to this artifact.
+    const row: any = await first(db,
+      'SELECT id, number, created_at FROM obj_revisions WHERE id = ? AND object_id = ?',
+      String(input.revisionId), object.id);
+    if (row) revision = { id: row.id, number: row.number, created_at: row.created_at };
   }
 
   await completeAction(db, principal, id, {
@@ -1394,7 +1406,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
   const last = actions.find((a) => ['completed', 'failed', 'stale', 'cancelled'].includes(a.status)) || null;
   const images = await all(db,
     `SELECT id, filename, mime, size, include_flag, instruction, created_at, role, resolved_role,
-            provider, reference_asset_id, asset_state, revision_id
+            provider, reference_asset_id, asset_state, revision_id, request_id
        FROM obj_assets WHERE object_id = ? ORDER BY created_at ASC`, object.id);
   const publicationRow: any = await first(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
@@ -1456,7 +1468,7 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
     mastheadCandidates: images.filter((i: any) => i.role === 'masthead').map(assetView),
     publication: publicationRow ? publicationView(publicationRow) : null,
     images: images.filter((i: any) => i.role !== 'masthead').map((i) => ({
-      ...assetView(i), request_id: null,
+      ...assetView(i), request_id: i.request_id || null,
     })),
   };
 }
@@ -1652,7 +1664,11 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   }
   await batch(db, stmts);
   for (const imgId of (input.imageIds || []).slice(0, 8)) {
-    await run(db, 'UPDATE obj_assets SET include_flag = 1 WHERE id = ? AND object_id = ?', imgId, object.id);
+    // An attached image belongs to the request that carried it, so the chat can
+    // show it under the exact message and a later submission does not re-send it.
+    await run(db,
+      'UPDATE obj_assets SET include_flag = 1, request_id = COALESCE(request_id, ?) WHERE id = ? AND object_id = ?',
+      actionId, imgId, object.id);
   }
   // A retry reuses the same message row (ON CONFLICT DO NOTHING above); keep its
   // execution mirror pointed at the attempt that is actually queued now.

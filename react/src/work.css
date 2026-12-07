@@ -279,7 +279,7 @@ textarea{flex:1;min-height:24px;max-height:30vh;resize:none;border:0;outline:non
 
 /* src/pages/artifacts/index.astro */
 .awrap{max-width:760px;margin:0 auto;padding:26px 16px 90px}
-    .ahead h1{font-family:'Literata',Georgia,serif;font-size:2rem;margin:0 0 6px;letter-spacing:-.02em}
+    .ahead h1{font-family:var(--serif);font-size:2rem;margin:0 0 6px;letter-spacing:-.02em}
     .ahead p{color:#6f6878;font-size:.88rem;margin:0 0 18px}
     .atabs{display:flex;gap:6px;margin-bottom:14px}
     .atabs button{border:1px solid #e8e1dc;background:#fff;border-radius:999px;padding:6px 12px;font:inherit;font-size:.78rem;color:#6f6878;cursor:pointer}
@@ -287,7 +287,7 @@ textarea{flex:1;min-height:24px;max-height:30vh;resize:none;border:0;outline:non
     .alist{display:flex;flex-direction:column;gap:10px}
     .acard{display:flex;align-items:center;gap:8px;border:1px solid #e8e1dc;background:#fff;border-radius:12px;padding:10px 12px}
     .amain{flex:1;min-width:0;text-decoration:none;color:inherit;display:flex;flex-direction:column;gap:5px}
-    .atitle{font-family:'Literata',Georgia,serif;font-size:1.02rem;line-height:1.25;overflow:hidden;text-overflow:ellipsis}
+    .atitle{font-family:var(--serif);font-size:1.02rem;line-height:1.25;overflow:hidden;text-overflow:ellipsis}
     .ameta{display:flex;align-items:center;gap:8px;color:#8b8394;font-size:.72rem}
     .achip{border:1px solid #e2d8f3;background:#f7f3fe;color:#6D35C5;border-radius:999px;padding:2px 7px;font-size:.66rem;font-weight:600}
     .aclose{border:1px solid #e8e1dc;background:#fff;border-radius:9px;padding:6px 9px;font:inherit;font-size:.72rem;color:#6f6878;cursor:pointer}
@@ -397,3 +397,22 @@ select.work-wf-select { height: 32px; box-sizing: border-box; padding: 0 26px 0 
 @media (max-width: 480px) { .work-hint { display: none; } .work-new { padding: 9px 10px; } }
 @media (max-width: 400px) { .work-wf-label { display: none; } .work-controls { gap: 8px; } }
 @media (max-width: 360px) { .work-controls .work-mode-pick button { padding: 0 9px; } .work-controls-sep { display: none; } }
+
+/* Mobile Safari zooms the page when a focused control is under 16px, which
+   breaks the Work composer and the artifact workflow picker. Desktop sizes are
+   untouched; phone and tablet (the widths that use touch keyboards) get 16px. */
+@media (max-width: 1023px) {
+  .work-new textarea,
+  .notewrap textarea,
+  .artifact-page .inputrow textarea,
+  .artifact-page .composer textarea,
+  .artifact-page .toolrow .select,
+  .artifact-page select.work-wf-pick,
+  .artifact-page select.work-wf-select,
+  .artifact-page .sheet select { font-size: 16px; }
+}
+@media (max-width: 759px) {
+  .work-controls .work-mode-pick { height: 44px; }
+  .work-controls .work-mode-pick button { height: 38px; }
+  .work-new-row .primary { min-height: 44px; }
+}

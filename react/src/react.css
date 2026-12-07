@@ -269,7 +269,7 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .navmenu { position: relative; margin-left: auto; display: flex; align-items: center; }
 .masthead-in .navmenu { margin-left: auto; }
 .masthead-in .private-pill { margin-left: 2px; }
-.navmenu-btn { width: 36px; height: 34px; display: grid; place-items: center; padding: 0; cursor: pointer;
+.navmenu-btn { width: 44px; height: 44px; display: grid; place-items: center; padding: 0; cursor: pointer;
   border: 1px solid var(--line); background: #fff; border-radius: 10px; color: #3d3746; }
 .navmenu-btn:hover { background: #f7f3fe; }
 .navmenu-btn svg { width: 18px; height: 18px; }
@@ -844,3 +844,20 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 }
 
 .wplan-status.applied { color: #2f8f74; }
+
+/* Focused controls under 16px make iOS Safari zoom. The Work creation box and
+   the conversation workflow picker are defined in this file, so raise them here. */
+@media (max-width: 1023px) {
+  .work-new textarea { font-size: 16px; }
+  #convo-workflow, .convo select { font-size: 16px; }
+}
+/* Touch targets for the Work mode switch, the artifact reading toolbar and the
+   conversation close/control row. */
+@media (max-width: 759px) {
+  .work-controls .work-mode-pick { height: auto; padding: 3px; }
+  .work-controls .work-mode-pick button { height: 44px; }
+  .modes { padding: 3px; }
+  .mode { min-height: 44px; padding: 0 13px; }
+  .iconbtn { width: 44px; height: 44px; }
+  .convo-close { min-width: 44px; min-height: 44px; }
+}

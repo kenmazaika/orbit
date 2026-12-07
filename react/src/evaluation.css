@@ -53,3 +53,11 @@
   .ev-btn{width:100%}
   .ev-output{max-height:36vh}
 }
+
+@media (max-width: 759px) {
+  .ib-view-btn { min-height: 44px; }
+}
+
+@media (max-width: 1023px) {
+  .ev-comment { font-size: 16px; }
+}

@@ -18,6 +18,7 @@ export async function api(path: string, opts: RequestInit = {}) {
 export type Asset = {
   id: string; filename: string; mime: string; size: number; role: string;
   state: string; provider?: string | null; include_flag?: number; instruction?: string | null;
+  request_id?: string | null;
   created_at?: string;
 };
 export type Action = {

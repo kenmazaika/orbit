@@ -45,3 +45,7 @@
 .ib-wrap{overflow-x:hidden;max-width:100%}
 .ib-dbody a,.ib-dbody li,.ib-dbody p,.ib-body{overflow-wrap:anywhere;word-break:break-word}
 .ib-dbody ul,.ib-dbody ol{padding-left:18px}
+
+@media (max-width: 759px) {
+  .ib-dtoggle { min-height: 44px; }
+}

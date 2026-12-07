@@ -221,3 +221,13 @@
   .fb .fb-q-btn { min-height: 44px; padding: 0 9px; font-size: .8rem; gap: 6px; }
   .fb .fb-q-more { min-height: 44px; padding: 0 8px; font-size: .8rem; }
 }
+
+/* Same iOS rule for the reason/note field behind Add detail. The .fb prefix is
+   required: an existing mobile rule sets `.fb .fb-note` to .9rem. */
+@media (max-width: 1023px) {
+  .fb .fb-note { font-size: 16px; }
+}
+@media (max-width: 759px) {
+  .fb .fb-save { min-height: 44px; }
+  .fb .fb-cancel { min-height: 44px; padding: 0 8px; }
+}

@@ -6,6 +6,7 @@ import { plainText } from '../plain-text.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
 import { EvaluationView } from '../evaluation-ui';
+import { CopyId } from '../copy-id';
 import '../inbox.css';
 
 /* Inbox is a triage queue with three outcomes, not a form.
@@ -356,7 +357,10 @@ export default function Inbox() {
         {item.outcome === 'execute' && proposal?.description ? (
           <p className="ib-proposal"><span>Will do</span> {proposal.description}</p>
         ) : null}
-        <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+        <div className="ib-metarow">
+          <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+          <CopyId id={item.orbit_id || item.id} kind="inbox item" />
+        </div>
         {item.status === 'submitted' || item.status === 'processing' ? executionLine(item) : null}
         {item.execution?.status === 'failed' ? executionLine(item) : null}
         {renderActions(item)}

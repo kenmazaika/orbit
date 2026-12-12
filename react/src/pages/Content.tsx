@@ -6,6 +6,7 @@ import { FeedbackControl } from '../feedback';
 import { targetFromFeedRow } from '../feedback-model.js';
 import { startWorkFromSource } from './Work';
 import { Markdown, fmtDate, useSaved } from '../lib';
+import { CopyId } from '../copy-id';
 import '../feed.css';
 
 // No publication content is imported here. The Feed, Archive and Saved surfaces read the
@@ -76,6 +77,8 @@ export default function Feed() {
                 variant="quiet"
                 className="fb--feed"
               />
+              {/* The canonical dispatch object id, copyable without showing it. */}
+              <CopyId id={n.id} kind="dispatch" className="copyid--feed-row" />
             </div>
           );
         })}
@@ -109,8 +112,9 @@ export function Saved() {
 }
 
 
-function ArticleHeader({ type, date, title, summary, body, metaRight }: {
+function ArticleHeader({ type, date, title, summary, body, metaRight, objectId }: {
   type: string; date: string; title: string; summary?: string; body?: string; metaRight: string;
+  objectId?: string | null;
 }) {
   const mins = Math.max(1, Math.round(String(body || '').split(/\s+/).filter(Boolean).length / 220));
   return (
@@ -122,7 +126,8 @@ function ArticleHeader({ type, date, title, summary, body, metaRight }: {
       <span className="fd-accent" aria-hidden="true" />
       <p className="fd-readmeta">
         <span aria-hidden="true">◷</span><span>{mins} min read</span><i />
-        <span aria-hidden="true">✦</span><span>{metaRight}</span>
+        <span aria-hidden="true">✦</span><span>{metaRight}</span><i />
+        <CopyId id={objectId} kind="dispatch" className="copyid--meta" />
       </p>
       <hr className="fd-rule" />
     </>
@@ -171,6 +176,7 @@ export function NotePage() {
       <ArticleHeader
         type={note.category || 'Dispatch'} date={fmtDate(note.pubDate)} title={note.title}
         summary={note.description} body={note.body} metaRight={note.category || 'Note'}
+        objectId={remote?.id || null}
       />
       <Markdown body={note.body} className="fd-body" />
       <div className="article-foot">
@@ -213,6 +219,7 @@ export function ReportPage() {
         type="Daily Report" date={fmtDate(report.pubDate)} title={report.title}
         summary={report.description || ''}
         body={report.body} metaRight="Daily summary"
+        objectId={remote?.id || null}
       />
       <Markdown body={report.body} className="fd-body" />
     </article>

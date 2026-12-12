@@ -7,6 +7,7 @@ import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import NavMenu from '../components/NavMenu';
 import Dock from '../components/Dock';
 import { MastheadNav } from '../components/PrimaryNav';
+import { CopyId } from '../copy-id';
 import { ChatList, ChatTurn, ChatNote, ChatComposer, ChatStatus } from '../chat-ui';
 
 type WorkMode = 'guided' | 'explore';
@@ -126,12 +127,15 @@ export function WorkList() {
     </div>
     <div className="feed work-feed">
       {isLoading ? <p className="empty">Loading…</p> : visible.length === 0 ? <p className="empty">{closed.length ? 'No open sessions. Use “Show completed” to see closed ones.' : 'No sessions yet. Start one above, or press “Work on this” on a note.'}</p> :
-        visible.map((w) => <Link className="feed-item work-item" key={w.id} to={`/work/${w.id}`}>
-          <div className="feed-meta"><span>{fmtDate(w.lastActivity || w.updatedAt)} <span className="sep">·</span> {workStateLabel(w)}</span>
-            {w.attention && <span className="work-dot" aria-label={w.awaitingReview ? 'Ready for review' : 'Needs attention'} />}</div>
-          <h2 className="feed-title">{w.title}</h2>
-          {summaryOf(w) && <p className="feed-excerpt">{summaryOf(w)}</p>}
-        </Link>)}
+        visible.map((w) => <div className="work-item-row" key={w.id}>
+          <Link className="feed-item work-item" to={`/work/${w.id}`}>
+            <div className="feed-meta"><span>{fmtDate(w.lastActivity || w.updatedAt)} <span className="sep">·</span> {workStateLabel(w)}</span>
+              {w.attention && <span className="work-dot" aria-label={w.awaitingReview ? 'Ready for review' : 'Needs attention'} />}</div>
+            <h2 className="feed-title">{w.title}</h2>
+            {summaryOf(w) && <p className="feed-excerpt">{summaryOf(w)}</p>}
+          </Link>
+          <CopyId id={w.id} kind="work session" className="copyid--work-row" />
+        </div>)}
       {closed.length > 0 && <p className="work-more">
         <button className="work-more-link" type="button" onClick={() => setShowClosed((v) => !v)} aria-pressed={showClosed}>
           {showClosed ? 'Hide completed' : `Show completed (${closed.length})`}
@@ -639,10 +643,13 @@ export default function WorkThread() {
     <div className="work-scroll" ref={scroller} onScroll={onScroll}>
       <main className="work-main">
         <h1 className="work-title">{w.title}</h1>
-        {w.genesis && <p className="work-meta">
-          {w.genesis.url ? <a href={w.genesis.url} target="_blank" rel="noreferrer">{w.genesis.title || w.genesis.ref}</a> : (w.genesis.title || w.genesis.ref || 'Blank session')}
-          {w.genesis.captured_at ? ` · captured ${fmtDate(w.genesis.captured_at)}` : ''}
-        </p>}
+        <p className="work-meta">
+          <CopyId id={w.id} kind="work session" className="copyid--work-head" />
+          {w.genesis && <>
+            {w.genesis.url ? <a href={w.genesis.url} target="_blank" rel="noreferrer">{w.genesis.title || w.genesis.ref}</a> : (w.genesis.title || w.genesis.ref || 'Blank session')}
+            {(w.genesis as any).captured_at ? ` · captured ${fmtDate((w.genesis as any).captured_at)}` : ''}
+          </>}
+        </p>
         {s.brief?.content && <BriefCard brief={s.brief} />}
         <ChatList>
         {s.messages.map((m) => <React.Fragment key={m.id}>

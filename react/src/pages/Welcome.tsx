@@ -12,6 +12,33 @@ import {
 
 type Check = { ok: boolean; label: string; detail: string };
 
+/* The four shipped skills, in the words the rest of the product uses. Welcome
+   is reachable before an agent has ever checked in, so this list cannot come
+   from /workflow-installations yet — it is the same promise, adapted to one
+   line each, with the destination named. */
+const STARTER_SKILLS = [
+  {
+    name: 'Personal Strategist',
+    where: 'Feed · private',
+    promise: 'A fresh perspective on what matters to you — insight that could change how you think about your goals, including the ones you have been neglecting.',
+  },
+  {
+    name: 'Curiosity',
+    where: 'Feed · private',
+    promise: 'Inspiration from outside your bubble: concrete examples from other fields that share something with your own ambitions.',
+  },
+  {
+    name: 'Quick Wins',
+    where: 'Inbox → Work',
+    promise: 'Opportunities you wouldn’t have thought of, with as much of the work as possible already underway.',
+  },
+  {
+    name: 'Papercuts',
+    where: 'Inbox → Work',
+    promise: 'Recurring friction in how you work with your agent, traced to its root cause and paired with one focused fix.',
+  },
+];
+
 function ago(iso?: string | null) {
   if (!iso) return '';
   const t = new Date(iso).getTime();
@@ -221,13 +248,6 @@ export default function Welcome() {
           <p className="wel-note wel-starter">A welcome note in Feed — and an Inbox item, when setup found something worth a decision — is optional starter content. It is separate from the connection above.</p>
         </>}
 
-        <section className="wel-workflows">
-          <h2>Recurring work</h2>
-          <p>Orbit becomes more useful when your agent can do recurring work independently. Choose a workflow today, and your agent can have something useful waiting for you tomorrow.</p>
-          <Link className="wel-btn ghost" to="/workflows">Browse workflows</Link>
-          <p className="wel-note" style={{ marginTop: 10 }}>Nothing runs until you choose an agent and confirm a schedule.</p>
-        </section>
-
         {!failing && <button className="wel-btn" type="button" onClick={() => nav('/')}>Enter Orbit</button>}
       </> : <>
         <p className="wel-sub">Your personal workspace is ready. Connect your agent once, then start working.</p>
@@ -259,6 +279,23 @@ export default function Welcome() {
         {err && <p className="wel-err">{err}</p>}
         <button className="wel-skip" type="button" onClick={skip}>Skip for now</button>
       </>}
+
+      <section className="wel-start" aria-labelledby="wel-start-title">
+        <h2 id="wel-start-title">Give your agent a useful starting point.</h2>
+        <p className="wel-start-intro">These four skills are optional starting points. Turn on what sounds useful now; you can change it later.</p>
+        <ul className="wel-start-list">
+          {STARTER_SKILLS.map((s) => <li key={s.name}>
+            <span className="wel-start-top">
+              <b>{s.name}</b>
+              <span className="wel-start-where">{s.where}</span>
+            </span>
+            <span className="wel-start-what">{s.promise}</span>
+          </li>)}
+        </ul>
+        <p className="wel-note">Enabling a skill does not give your agent permission to publish, contact people or change production systems on your behalf.</p>
+        <p className="wel-note">Context like your goals, current projects and a knowledge vault makes the results more relevant. It is recommended, not required.</p>
+        <Link className="wel-start-link" to="/workflows">See the four skills and their schedules</Link>
+      </section>
     </div>
   </div>;
 }

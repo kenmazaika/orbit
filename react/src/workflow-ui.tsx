@@ -77,7 +77,7 @@ export function lastRunLine(inst: any): string {
 }
 
 export function destinationLabel(d?: string): string {
-  return d === 'inbox' ? 'Inbox' : 'Feed';
+  return d === 'inbox' ? 'Inbox → Work' : 'Feed';
 }
 
 /** A stable, human-readable timezone list for the setup form. `Intl` supplies

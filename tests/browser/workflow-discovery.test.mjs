@@ -43,9 +43,9 @@ const skip = CHROME ? (hasPuppeteer ? false : 'puppeteer-core is not installed')
 
 const EXPECTED = [
   { id: 'wfdef_personal-strategist', label: 'Personal Strategist' },
-  { id: 'wfdef_curiosity-loop', label: 'Curiosity Loop' },
+  { id: 'wfdef_curiosity-loop', label: 'Curiosity' },
   { id: 'wfdef_quick-wins', label: 'Quick Wins' },
-  { id: 'wfdef_papercut-finder', label: 'Papercut Finder' },
+  { id: 'wfdef_papercut-finder', label: 'Papercuts' },
 ];
 
 let browser;
@@ -224,7 +224,7 @@ test('the library and detail pages use the real definitions', { skip }, async ()
 
   await goto(mobile, bases.full, '/workflows');
   await expectText(mobile, 'Workflows', 'library');
-  await expectText(mobile, 'Set up recurring work for your agent. Useful findings appear in Feed or Inbox.', 'library');
+  await expectText(mobile, 'Four optional ways for your agent to work proactively. Read what lands in Feed; act on what lands in Inbox.', 'library');
   await expectText(mobile, 'Create a workflow', 'library');
   await expectText(mobile, 'Your workflows', 'library');
   await expectText(mobile, 'Ready to use', 'library');
@@ -260,7 +260,7 @@ test('the library and detail pages use the real definitions', { skip }, async ()
   // Your workflows shows compact, server-derived status rows with Manage.
   const mine = await mobile.$$eval('.wf-mine', (items) => items.map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim()));
   assert.equal(mine.length, full.workflows.length, 'library: one compact row per installation');
-  for (const name of ['Personal Strategist', 'Quick Wins', 'Papercut Finder']) {
+  for (const name of ['Personal Strategist', 'Quick Wins', 'Papercuts']) {
     assert.ok(mine.some((t) => t.includes(name)), `your workflows: missing ${name}`);
   }
   assert.ok(mine.every((t) => t.includes('Manage')), 'your workflows: every row needs Manage');
@@ -276,7 +276,7 @@ test('the library and detail pages use the real definitions', { skip }, async ()
     await expectText(mobile, def.label, `detail ${id}`);
     await expectText(mobile, def.summary, `detail ${id} what it does`);
     await expectText(mobile, expectedWhen(def), `detail ${id} when it runs`);
-    await expectText(mobile, def.destination === 'inbox' ? 'Inbox' : 'Feed', `detail ${id} destination`);
+    await expectText(mobile, def.destination === 'inbox' ? 'Inbox → Work' : 'Feed', `detail ${id} destination`);
     await expectText(mobile, def.outcome, `detail ${id} what you get`);
     await expectText(mobile, `Set up ${def.label}`, `detail ${id} CTA`);
     const backHref = await mobile.$eval('a.wf-back', (a) => a.getAttribute('href'));
@@ -349,7 +349,7 @@ test('empty and unavailable libraries stay compact and honest', { skip }, async 
   await expectText(mobile, 'No agent is checking in right now.', 'unavailable detail');
   await expectText(mobile, 'Settings', 'unavailable detail path');
   await expectGone(mobile, 'Ready on', 'unavailable detail');
-  await expectText(mobile, 'Set up Curiosity Loop', 'unavailable detail CTA');
+  await expectText(mobile, 'Set up Curiosity', 'unavailable detail CTA');
   await shot(mobile, 'mobile-detail-unavailable.png');
 
   assert.equal(await rowCount(bases.offline), 0);
@@ -362,13 +362,13 @@ test('Set up still requires the confirmation flow and authorization', { skip }, 
 
   // The detail CTA is only a hand-off; it does not install anything.
   await mobile.evaluate(() => {
-    const cta = [...document.querySelectorAll('a')].find((a) => (a.textContent || '').trim() === 'Set up Curiosity Loop');
+    const cta = [...document.querySelectorAll('a')].find((a) => (a.textContent || '').trim() === 'Set up Curiosity');
     if (!cta) throw new Error('no detail CTA');
     cta.click();
   });
   await settle(mobile);
   assert.match(mobile.url(), /\/workflows\/setup\/wfdef_curiosity-loop$/);
-  await expectText(mobile, 'Curiosity Loop', 'setup step 1');
+  await expectText(mobile, 'Curiosity', 'setup step 1');
   assert.equal(await rowCount(bases.empty), 0, 'setup created an installation before confirmation');
 
   await clickButton(mobile, 'Continue'); // workflow

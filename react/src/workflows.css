@@ -502,21 +502,36 @@
 .wf-example span { display: block; color: var(--muted); font-size: .84rem; line-height: 1.5; }
 
 /* welcome entry (existing .wel-* vocabulary) */
-.wel-workflows {
-  margin: 18px 0 4px;
-  padding-top: 16px;
+.wel-start {
+  margin: 26px 0 4px;
+  padding-top: 20px;
   border-top: 1px solid var(--rule, #DDD8D6);
 }
-.wel-workflows h2 {
+.wel-start h2 {
   margin: 0 0 6px;
-  font-family: var(--mono);
-  font-size: .56rem;
-  letter-spacing: .14em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-family: var(--serif);
+  font-size: 1.12rem;
+  font-weight: 600;
+  letter-spacing: -.01em;
 }
-.wel-workflows p { margin: 0 0 10px; color: var(--dim); font-size: .9rem; line-height: 1.55; }
-.wel-workflows .wel-btn { display: inline-block; text-decoration: none; }
+.wel-start-intro { margin: 0 0 12px; color: var(--dim); font-size: .9rem; line-height: 1.5; }
+.wel-start-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.wel-start-list li { padding: 11px 0; border-top: 1px solid var(--line); }
+.wel-start-list li:last-child { border-bottom: 1px solid var(--line); }
+.wel-start-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.wel-start-top b { font-size: .9rem; font-weight: 600; }
+.wel-start-where {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: .54rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--violet);
+  white-space: nowrap;
+}
+.wel-start-what { display: block; margin-top: 3px; font-size: .84rem; line-height: 1.5; color: var(--dim); }
+.wel-start-link { display: inline-block; font-size: .82rem; color: var(--violet); text-decoration: none; }
+.wel-start-link:hover { text-decoration: underline; }
 
 @media (min-width: 760px) {
   .wf-wrap { padding-top: 30px; }

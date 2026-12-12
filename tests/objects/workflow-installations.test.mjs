@@ -610,6 +610,6 @@ test('discovery carries the canonical skill version/hash and the definition copy
     'wfdef_personal-strategist', 'wfdef_curiosity-loop', 'wfdef_quick-wins', 'wfdef_papercut-finder',
   ]);
   assert.deepEqual(body.discover.map((d) => d.label), [
-    'Personal Strategist', 'Curiosity Loop', 'Quick Wins', 'Papercut Finder',
+    'Personal Strategist', 'Curiosity', 'Quick Wins', 'Papercuts',
   ]);
 });

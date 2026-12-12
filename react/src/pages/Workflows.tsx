@@ -23,7 +23,7 @@ function Header() {
   return <header className="wf-head">
     <p className="wf-kicker">Orbit</p>
     <h1>Workflows</h1>
-    <p className="wf-lede">Set up recurring work for your agent. Useful findings appear in Feed or Inbox.</p>
+    <p className="wf-lede">Four optional ways for your agent to work proactively. Read what lands in Feed; act on what lands in Inbox.</p>
     <Link className="wf-primary" to="/workflows/guide">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
         <path d="M12 5v14M5 12h14" />
@@ -93,7 +93,7 @@ export default function Workflows() {
     <section className="wf-sec" aria-labelledby="wf-ready">
       <div className="wf-sec-head">
         <h2 id="wf-ready">Ready to use</h2>
-        <span className="wf-sec-note">Four to start with</span>
+        <span className="wf-sec-note">All four are optional</span>
       </div>
 
       <nav className="wf-ready" aria-label="Ready to use workflows">

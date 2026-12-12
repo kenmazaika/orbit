@@ -1,15 +1,29 @@
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, InboxItem } from '../api';
+import { api, InboxItem, InboxOutcomeName } from '../api';
 import { plainText } from '../plain-text.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
 import { EvaluationView } from '../evaluation-ui';
 import '../inbox.css';
 
-/* Inbox is a triage queue, not a decision form. Two outcomes: Move to Work, or
-   Mark as Read. Supporting context lives behind Details; options are secondary. */
+/* Inbox is a triage queue with three outcomes, not a form.
+ *
+ *   Mark as read                     informational, no Work, no execution
+ *   Mark as read and move to Work    explore / plan / collaborate / approve
+ *   Mark as read and execute         one bounded, low-risk action, already approved
+ *
+ * FYIs are compact: a title, a meta line, a quiet text button. Actionable items get
+ * one prominent contextual action and secondary ones behind progressive disclosure.
+ * No item ever shows three equally prominent buttons.
+ *
+ * The server decides which outcomes an item offers (`item.outcomes`) and whether a
+ * direct execution is authorized. This surface renders that decision; it never
+ * invents one. `?inbox_variant=` keeps the three researched layouts reachable for
+ * the UX comparison captured in evidence/inbox/UX-DECISION.md; the default is the
+ * selected layout.
+ */
 
 const keyOf = (i: InboxItem) => i.orbit_id || i.id;
 
@@ -49,6 +63,33 @@ const noteBehavior = (item: InboxItem, signal: string, metadata?: Record<string,
   }).catch(() => {});
 };
 
+type Variant = 'a' | 'b' | 'c';
+const VARIANTS: Variant[] = ['a', 'b', 'c'];
+
+/** Expanded "details" body: the same context for all three outcomes. */
+function ItemDetails({ item }: { item: InboxItem }) {
+  const d = item.details || {};
+  const next = steps(d.next_steps);
+  const body = plain(item.body);
+  return (
+    <div className="ib-dbody">
+      {d.why ? (<section><h4>Why this matters</h4><p>{d.why}</p></section>) : null}
+      {d.goal ? (<section><h4>Goal</h4><p>{d.goal}</p></section>) : null}
+      {d.effort ? (<section><h4>Effort</h4><p>{d.effort}</p></section>) : null}
+      {d.expected ? (<section><h4>Expected outcome</h4><p>{d.expected}</p></section>) : null}
+      {next.length ? (
+        <section><h4>Next steps</h4><ol>{next.map((s, i) => <li key={i}>{s}</li>)}</ol></section>
+      ) : null}
+      {body ? (<section><h4>More context</h4><p className="ib-body">{body}</p></section>) : null}
+      {(d.links || []).length ? (
+        <section><h4>Links</h4><ul>{d.links!.map((l: any, i: number) => (
+          <li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label || l.url}</a></li>
+        ))}</ul></section>
+      ) : null}
+    </div>
+  );
+}
+
 export default function Inbox() {
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -58,10 +99,13 @@ export default function Inbox() {
   const [note, setNote] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState<Record<string, string>>({});
   const [err, setErr] = React.useState<Record<string, string>>({});
+  const [denied, setDenied] = React.useState<Record<string, boolean>>({});
 
   // Evaluation is a filtered view inside Inbox, behind the workspace gate. The
   // default view is always the ordinary inbox, and nothing here forces a session.
   const [params, setParams] = useSearchParams();
+  const rawVariant = String(params.get('inbox_variant') || 'b') as Variant;
+  const variant: Variant = VARIANTS.includes(rawVariant) ? rawVariant : 'b';
   const evalStatus = useQuery({
     queryKey: ['eval-status'],
     queryFn: () => api('/evaluation/status'),
@@ -82,40 +126,209 @@ export default function Inbox() {
     return { ...p, [k]: [...cur] };
   });
 
-  const move = async (item: InboxItem) => {
+  const offers = (item: InboxItem, outcome: InboxOutcomeName) =>
+    (item.outcomes || []).some((o) => o.outcome === outcome);
+
+  const labelFor = (item: InboxItem, outcome: InboxOutcomeName) =>
+    (item.outcomes || []).find((o) => o.outcome === outcome)?.label
+    || (outcome === 'read' ? 'Mark as read' : outcome === 'work' ? 'Mark as read and move to Work' : 'Mark as read and execute');
+
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: ['inbox'] });
+    await qc.invalidateQueries({ queryKey: ['work'] });
+  };
+
+  const act = async (item: InboxItem, outcome: InboxOutcomeName) => {
     const k = keyOf(item);
     if (busy[k]) return;
     const choices = picked[k] || [];
     const instruction = (note[k] || '').trim();
-    if (choices.some((c) => FREE_TEXT.test(c)) && !instruction) {
+    if (outcome === 'work' && choices.some((c) => FREE_TEXT.test(c)) && !instruction) {
       setErr((e) => ({ ...e, [k]: 'Add your instruction before moving this to Work.' })); return;
     }
-    setBusy((b) => ({ ...b, [k]: 'work' })); setErr((e) => ({ ...e, [k]: '' }));
+    setBusy((b) => ({ ...b, [k]: outcome }));
+    setErr((e) => ({ ...e, [k]: '' }));
+    setDenied((d) => ({ ...d, [k]: false }));
     try {
-      const r = await api(`/inbox/${encodeURIComponent(k)}/move-to-work`, {
-        method: 'POST', body: JSON.stringify({ choices, instruction }),
+      const r = await api(`/inbox/${encodeURIComponent(k)}/outcome`, {
+        method: 'POST',
+        body: JSON.stringify({
+          outcome,
+          ...(outcome === 'work' ? { choices, instruction } : {}),
+          ...(outcome === 'read' ? { instruction } : {}),
+        }),
       });
-      noteBehavior(item, 'moved_to_work', { work_id: r.workId });
-      await qc.invalidateQueries({ queryKey: ['inbox'] });
-      await qc.invalidateQueries({ queryKey: ['work'] });
-      nav(`/work/${encodeURIComponent(r.workId)}`);
+      if (outcome === 'work') {
+        noteBehavior(item, 'moved_to_work', { work_id: r.workId });
+        await refresh();
+        if (r.workId) nav(`/work/${encodeURIComponent(r.workId)}`);
+      } else if (outcome === 'read') {
+        noteBehavior(item, 'marked_read');
+        await refresh();
+      } else {
+        noteBehavior(item, 'executed');
+        await refresh();
+      }
     } catch (e: any) {
-      setErr((x) => ({ ...x, [k]: e?.message === 'human_only'
-        ? 'This action needs a signed-in session.' : 'Could not move this to Work. Try again.' }));
+      const body = e?.body || {};
+      if (e?.message === 'escalate_to_work') {
+        // A typed refusal the server owns. Render it and offer the safe outcome.
+        setDenied((d) => ({ ...d, [k]: true }));
+        setErr((x) => ({ ...x, [k]: body.message || 'This action needs Guided Work.' }));
+      } else if (e?.message === 'human_only') {
+        setErr((x) => ({ ...x, [k]: 'This action needs a signed-in session.' }));
+      } else if (e?.message === 'read_only') {
+        setErr((x) => ({ ...x, [k]: body.message || 'This item can only be marked read.' }));
+      } else {
+        setErr((x) => ({ ...x, [k]: 'That did not go through. Nothing was lost — try again.' }));
+      }
     } finally { setBusy((b) => ({ ...b, [k]: '' })); }
   };
 
-  const read = async (item: InboxItem) => {
+  const readOnlyRead = (item: InboxItem) => act(item, 'read');
+
+  /** The prominent action for an actionable item: execute when offered, else Work. */
+  const primaryOutcome = (item: InboxItem): InboxOutcomeName | null =>
+    offers(item, 'execute') ? 'execute' : offers(item, 'work') ? 'work' : null;
+
+  const actionText = (item: InboxItem, outcome: InboxOutcomeName) => {
+    if (outcome === 'execute') return busy[item.orbit_id || item.id] === 'execute' ? 'Starting…' : 'Do it now';
+    return busy[item.orbit_id || item.id] === 'work' ? 'Opening…' : 'Move to Work';
+  };
+
+  const executionLine = (item: InboxItem) => {
+    const ex = item.execution;
+    if (!ex) return null;
+    if (ex.status === 'queued') return <p className="ib-exec queued">Queued for your agent. You will see the result here.</p>;
+    if (ex.status === 'running') return <p className="ib-exec queued">Your agent is carrying this out…</p>;
+    if (ex.status === 'failed') {
+      return (
+        <p className="ib-exec failed">
+          {ex.error || 'The action did not complete.'}{' '}
+          {ex.retryable ? (
+            <button type="button" className="ib-link" onClick={() => act(item, 'execute')}>Retry</button>
+          ) : null}
+        </p>
+      );
+    }
+    return null;
+  };
+
+  const renderFyi = (item: InboxItem) => {
     const k = keyOf(item);
-    if (busy[k]) return;
-    setBusy((b) => ({ ...b, [k]: 'read' })); setErr((e) => ({ ...e, [k]: '' }));
-    try {
-      await api(`/inbox/${encodeURIComponent(k)}/dismiss`, { method: 'POST', body: '{}' });
-      noteBehavior(item, 'marked_read');
-      await qc.invalidateQueries({ queryKey: ['inbox'] });
-    } catch {
-      setErr((x) => ({ ...x, [k]: 'Could not mark this read. Try again.' }));
-    } finally { setBusy((b) => ({ ...b, [k]: '' })); }
+    const label = (item.label || 'FYI').toUpperCase();
+    const unread = item.status === 'pending' && !item.submitted_at;
+    return (
+      <article className="ib-item ib-item--fyi" key={k}>
+        <div className="ib-fyi-row">
+          <div className="ib-fyi-main">
+            <div className="ib-head">
+              {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
+              <h2 className="ib-title">{item.title}</h2>
+            </div>
+            <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+          </div>
+          <button type="button" className="ib-read" disabled={Boolean(busy[k])}
+            onClick={() => readOnlyRead(item)}
+            aria-label={`Mark “${item.title}” as read`}>
+            {busy[k] === 'read' ? 'Marking…' : 'Mark as read'}
+          </button>
+        </div>
+        {item.summary ? <p className="ib-fyi-summary">{item.summary}</p> : null}
+        {err[k] ? <p className="ib-error">{err[k]}</p> : null}
+      </article>
+    );
+  };
+
+  const renderActions = (item: InboxItem) => {
+    const k = keyOf(item);
+    const primary = primaryOutcome(item);
+    const busyHere = Boolean(busy[k]);
+    const detailsOpen = open.has(k);
+    const isDenied = Boolean(denied[k]);
+    const secondaryWork = primary === 'execute' && offers(item, 'work');
+    const dToggle = (
+      <button type="button" className="ib-link ib-dtoggle" aria-expanded={detailsOpen} onClick={() => toggleOpen(k)}>
+        {detailsOpen ? 'Hide details' : 'Details'}
+      </button>
+    );
+
+    if (variant === 'b') {
+      // Inline primary + overflow menu: one prominent action, the rest one tap away.
+      return (
+        <div className="ib-actions ib-actions--inline">
+          {primary ? (
+            <button type="button" className="ib-btn primary" disabled={busyHere || isDenied}
+              onClick={() => act(item, primary)}>{actionText(item, primary)}</button>
+          ) : null}
+          <details className="ib-menu">
+            <summary className="ib-menu-btn" aria-label="More actions">•••</summary>
+            <div className="ib-menu-body">
+              {secondaryWork ? (
+                <button type="button" className="ib-menu-item" disabled={busyHere} onClick={() => act(item, 'work')}>
+                  Move to Work instead
+                </button>
+              ) : null}
+              <button type="button" className="ib-menu-item" disabled={busyHere} onClick={() => act(item, 'read')}>
+                Mark as read
+              </button>
+              <button type="button" className="ib-menu-item" onClick={() => toggleOpen(k)}>
+                {detailsOpen ? 'Hide details' : 'Details'}
+              </button>
+            </div>
+          </details>
+        </div>
+      );
+    }
+
+    if (variant === 'c') {
+      // Disclosure: the item stays a compact line until you open it.
+      return (
+        <>
+          <div className="ib-actions ib-actions--disclose">
+            <button type="button" className="ib-btn primary" aria-expanded={detailsOpen} onClick={() => toggleOpen(k)}>
+              {detailsOpen ? 'Close' : primary === 'execute' ? 'Review and run' : 'Review'}
+            </button>
+            <button type="button" className="ib-read" disabled={busyHere} onClick={() => act(item, 'read')}>
+              Mark as read
+            </button>
+          </div>
+          {detailsOpen ? (
+            <div className="ib-disclosure">
+              {item.summary ? <p className="ib-summary">{item.summary}</p> : null}
+              {primary ? (
+                <button type="button" className="ib-btn primary" disabled={busyHere || isDenied}
+                  onClick={() => act(item, primary)}>{actionText(item, primary)}</button>
+              ) : null}
+              {secondaryWork ? (
+                <button type="button" className="ib-btn ghost" disabled={busyHere} onClick={() => act(item, 'work')}>
+                  Move to Work instead
+                </button>
+              ) : null}
+              <ItemDetails item={item} />
+            </div>
+          ) : null}
+        </>
+      );
+    }
+
+    // variant 'a': one prominent primary with a quiet secondary beside it.
+    return (
+      <div className="ib-actions ib-actions--bar">
+        {primary ? (
+          <button type="button" className="ib-btn primary" disabled={busyHere || isDenied}
+            onClick={() => act(item, primary)}>{actionText(item, primary)}</button>
+        ) : null}
+        <button type="button" className="ib-btn ghost" disabled={busyHere} onClick={() => act(item, 'read')}>
+          Mark as read
+        </button>
+        {secondaryWork ? (
+          <button type="button" className="ib-link" disabled={busyHere} onClick={() => act(item, 'work')}>
+            Move to Work instead
+          </button>
+        ) : null}
+      </div>
+    );
   };
 
   const renderItem = (item: InboxItem) => {
@@ -125,46 +338,46 @@ export default function Inbox() {
     const actions = item.actions || [];
     const choices = picked[k] || [];
     const needsText = choices.some((c) => FREE_TEXT.test(c));
-    const body = plain(item.body);
-    const hasDetails = Boolean(d.why || d.goal || d.effort || d.expected || next.length || (d.links || []).length || actions.length || body);
+    const hasDetails = Boolean(d.why || d.goal || d.effort || d.expected || next.length || (d.links || []).length || actions.length || plain(item.body));
     const unread = item.status === 'pending' && !item.submitted_at;
     const label = (item.label || (item.type === 'decision' ? 'Decision' : 'Update')).toUpperCase();
     const isOpen = open.has(k);
+    const fyi = !item.actionable && !offers(item, 'execute') && !offers(item, 'work');
+    if (fyi) return renderFyi(item);
+
+    const proposal = item.execution_proposal;
     return (
-      <article className="ib-item" key={k}>
+      <article className="ib-item ib-item--action" key={k}>
         <div className="ib-head">
           {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
           <h2 className="ib-title">{item.title}</h2>
         </div>
-        {item.summary ? <p className="ib-summary">{item.summary}</p> : null}
+        {variant !== 'c' && item.summary ? <p className="ib-summary">{item.summary}</p> : null}
+        {item.outcome === 'execute' && proposal?.description ? (
+          <p className="ib-proposal"><span>Will do</span> {proposal.description}</p>
+        ) : null}
         <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
-        <div className="ib-actions">
-          <button type="button" className="ib-btn primary" disabled={Boolean(busy[k]) || item.status === 'submitted'}
-            onClick={() => move(item)}>{busy[k] === 'work' ? 'Opening…' : 'Move to Work'}</button>
-          <button type="button" className="ib-btn ghost" disabled={Boolean(busy[k])}
-            onClick={() => read(item)}>{busy[k] === 'read' ? 'Marking…' : 'Mark as Read'}</button>
-        </div>
-        {err[k] ? <p className="ib-error">{err[k]}</p> : null}
-        {hasDetails ? (
+        {item.status === 'submitted' || item.status === 'processing' ? executionLine(item) : null}
+        {item.execution?.status === 'failed' ? executionLine(item) : null}
+        {renderActions(item)}
+        {err[k] ? (
+          <p className="ib-error">
+            {err[k]}
+            {denied[k] && offers(item, 'work') ? (
+              <button type="button" className="ib-link ib-error-action" onClick={() => act(item, 'work')}>
+                Move it to Work instead
+              </button>
+            ) : null}
+          </p>
+        ) : null}
+        {variant === 'a' && hasDetails ? (
           <div className="ib-details">
             <button type="button" className="ib-dtoggle" aria-expanded={isOpen} onClick={() => toggleOpen(k)}>
               Details <span aria-hidden="true">{isOpen ? '⌃' : '⌄'}</span>
             </button>
             {isOpen ? (
-              <div className="ib-dbody">
-                {d.why ? (<section><h4>Why this matters</h4><p>{d.why}</p></section>) : null}
-                {d.goal ? (<section><h4>Goal</h4><p>{d.goal}</p></section>) : null}
-                {d.effort ? (<section><h4>Effort</h4><p>{d.effort}</p></section>) : null}
-                {d.expected ? (<section><h4>Expected outcome</h4><p>{d.expected}</p></section>) : null}
-                {next.length ? (
-                  <section><h4>Next steps</h4><ol>{next.map((s, i) => <li key={i}>{s}</li>)}</ol></section>
-                ) : null}
-                {body ? (<section><h4>More context</h4><p className="ib-body">{body}</p></section>) : null}
-                {(d.links || []).length ? (
-                  <section><h4>Links</h4><ul>{d.links!.map((l, i) => (
-                    <li key={i}><a href={l.url} target="_blank" rel="noopener noreferrer">{l.label || l.url}</a></li>
-                  ))}</ul></section>
-                ) : null}
+              <>
+                <ItemDetails item={item} />
                 {actions.length ? (
                   <section className="ib-options">
                     <h4>Options</h4>
@@ -184,8 +397,32 @@ export default function Inbox() {
                     ) : null}
                   </section>
                 ) : null}
-              </div>
+              </>
             ) : null}
+          </div>
+        ) : null}
+        {variant !== 'c' && actions.length && isOpen ? (
+          <section className="ib-options">
+            <h4>Options</h4>
+            {actions.map((a: any) => {
+              const optionLabel = String(a.label || '');
+              return (
+                <label key={optionLabel} className="ib-option">
+                  <input type="checkbox" checked={choices.includes(optionLabel)} onChange={() => toggleChoice(k, optionLabel)} />
+                  <span>{optionLabel}</span>
+                </label>
+              );
+            })}
+            {needsText ? (
+              <textarea className="ib-input" rows={3} value={note[k] || ''}
+                placeholder="Add your instruction — required for this option"
+                onChange={(e) => setNote((n) => ({ ...n, [k]: e.target.value }))} />
+            ) : null}
+          </section>
+        ) : null}
+        {variant === 'b' && isOpen ? (
+          <div className="ib-details">
+            <ItemDetails item={item} />
           </div>
         ) : null}
         {/* Feedback sits below the queue actions and the optional detail: it must
@@ -206,10 +443,10 @@ export default function Inbox() {
   if (q.error) return <div className="ib-wrap"><p className="ib-empty">Could not load the inbox.</p></div>;
 
   return (
-    <div className="ib-wrap">
+    <div className={`ib-wrap ib-variant-${variant}`}>
       <header className="ib-header">
         <h1>Inbox</h1>
-        <p>Short, actionable items for your attention.</p>
+        <p>What your agent found, and what it needs from you.</p>
         <span className="ib-rule" aria-hidden="true" />
       </header>
       {evalEnabled ? (

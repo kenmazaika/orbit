@@ -18,6 +18,7 @@ import {
   patchDispatch, archiveDispatch,
   assetBytes,
 } from './service.ts';
+import { recordInboxOutcome } from './inbox-outcomes.ts';
 import {
   backfillArtifacts, reconcileArtifacts, exportLegacy, queueForBridge,
   backfillInbox, reconcileInbox,
@@ -458,6 +459,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       instruction: body.instruction == null ? null : String(body.instruction),
       externalId: body.externalId == null ? null : String(body.externalId), source: body.source,
       details: body.details, label: body.label == null ? undefined : String(body.label),
+      // New contract: an item may declare which of the three outcomes applies and,
+      // for direct execute, present the exact bounded action. Unknown outcome
+      // strings are accepted and degrade to read-only rather than failing the write.
+      outcome: body.outcome == null ? null : String(body.outcome),
+      execution: body.execution,
     });
     return 'error' in result ? err(result.error) : json(result, 201);
   }
@@ -490,21 +496,57 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     return json(result);
   }
 
+  // The three outcomes, as one explicit contract. Human-only, like every other
+  // resolution: an agent may create the item, never decide it.
+  const inboxOutcome = route.match(/^\/inbox\/([^/]+)\/outcome$/);
+  if (inboxOutcome && request.method === 'POST') {
+    if (agent) return err('human_only', 403);
+    let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const id = decodeURIComponent(inboxOutcome[1]);
+    const result: any = await recordInboxOutcome(db, principal, id, {
+      outcome: String(body.outcome || ''),
+      choices: Array.isArray(body.choices) ? body.choices.map(String) : Array.isArray(body.actions) ? body.actions.map(String) : undefined,
+      instruction: body.instruction === undefined ? undefined : String(body.instruction),
+      idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : String(request.headers.get('Idempotency-Key') || ''),
+      action: body.action,
+    });
+    if (result.error) {
+      const status = result.status
+        || (result.error === 'not_found' ? 404
+          : result.error === 'unknown_outcome' || result.error === 'bad_outcome' ? 400
+            : result.error === 'queue_failed' ? 500 : 409);
+      return err(result.error, status, {
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.reasons ? { reasons: result.reasons } : {}),
+        ...(result.message ? { message: result.message } : {}),
+        ...(result.suggested_outcome ? { suggested_outcome: result.suggested_outcome } : {}),
+        ...(result.allowed ? { allowed: result.allowed } : {}),
+        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.declared_outcome ? { declared_outcome: result.declared_outcome } : {}),
+        ...(result.execution ? { execution: result.execution } : {}),
+      });
+    }
+    const { error, status, ...ok } = result;
+    return json({ ...ok, item: await getInboxItem(db, principal, id) });
+  }
+
   const inboxMove = route.match(/^\/inbox\/([^/]+)\/move-to-work$/);
   if (inboxMove && request.method === 'POST') {
     // Inbox is triage; Work is where it is processed. The handoff is human-only,
     // like submit/close: an agent may create the card, never resolve it.
     if (agent) return err('human_only', 403);
     let body: any; try { body = await request.json(); } catch { body = {}; }
-    const result = await moveInboxToWork(db, principal, decodeURIComponent(inboxMove[1]), {
+    const result: any = await recordInboxOutcome(db, principal, decodeURIComponent(inboxMove[1]), {
+      outcome: 'work',
       choices: Array.isArray(body.choices) ? body.choices.map(String) : undefined,
       instruction: body.instruction === undefined ? '' : String(body.instruction),
     });
-    if ('error' in result) {
-      const code = String((result as any).error);
+    if (result.error) {
+      const code = String(result.error);
       return err(code, code === 'not_found' ? 404 : code === 'not_actionable' ? 409 : 400);
     }
-    return json(result);
+    const { error, status, ...ok } = result;
+    return json(ok);
   }
   const inboxSubmit = route.match(/^\/inbox\/([^/]+)\/submit$/);
   if (inboxSubmit && request.method === 'POST') {
@@ -527,8 +569,15 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   if (inboxTransition && request.method === 'POST') {
     // Dismissing/closing resolves a decision without approving it — also human-only.
     if (agent) return err('human_only', 403);
-    const result = await closeInboxItem(db, principal, decodeURIComponent(inboxTransition[1]),
-      inboxTransition[2] === 'dismiss' ? 'dismissed' : 'closed');
+    const id = decodeURIComponent(inboxTransition[1]);
+    if (inboxTransition[2] === 'dismiss') {
+      // "Mark as read" is the read outcome; it records the disposition instead of
+      // only moving the row, so the outcome is observable after the fact.
+      const result: any = await recordInboxOutcome(db, principal, id, { outcome: 'read' });
+      if (result.error) return err(result.error, result.error === 'not_found' ? 404 : 409);
+      return json({ ok: true, duplicate: Boolean(result.duplicate), item: await getInboxItem(db, principal, id) });
+    }
+    const result = await closeInboxItem(db, principal, id, 'closed');
     return result ? json(result) : err('not_found', 404);
   }
 

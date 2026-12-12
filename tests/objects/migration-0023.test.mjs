@@ -84,7 +84,9 @@ test('0023 is idempotent-safe: applying it twice on the shim database is refused
   // The migration file itself is not re-runnable (ALTER ADD COLUMN), which is why
   // the pointer exists. A database already at 0023 must simply never re-run it.
   const db = makeDb();
-  assert.equal(db.raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0023');
+  // The shim now applies through the newest migration (0024); 0023's pointer is
+  // historical. What matters here is that 0023 cannot run twice.
+  assert.equal(db.raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0024');
   assert.throws(() => db.raw.exec(SQL), /duplicate column name/i);
 });
 

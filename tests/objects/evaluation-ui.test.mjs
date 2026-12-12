@@ -82,7 +82,7 @@ test('evaluation is a filtered view inside Inbox, behind the gate, with no new n
   assert.match(inbox, /\{evalEnabled \? \(/);
   // The ordinary inbox and its primary actions are untouched.
   assert.match(inbox, /Move to Work/);
-  assert.match(inbox, /Mark as Read/);
+  assert.match(inbox, /Mark as read/);
   assert.match(inbox, /<FeedbackControl/);
   // No Evaluation entry in primary navigation is asserted by the absence of a
   // dedicated route/tab: App.tsx has no /evaluation route.

@@ -399,13 +399,22 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
     const input = json(a.input_json);
     if (a.action === 'inbox.decision') {
       const object = await first(db, `SELECT title, data_json FROM obj_objects
-        WHERE id = ? AND workspace_id = ? AND kind = ?`, a.object_id, principal.workspaceId, KINDS.decision);
+        WHERE id = ? AND workspace_id = ? AND kind IN (?, ?)`,
+        a.object_id, principal.workspaceId, KINDS.decision, KINDS.inbox);
       if (!object) continue;
       const data = json(object.data_json);
+      const outcome = input.outcome === 'execute' ? 'execute' : 'decision';
       out.push({
         id: a.id, action: 'inbox.decision', kind: 'inbox.decision', object_id: a.object_id,
         title: object.title, body: data.body || '', choices: input.choices || [],
         instruction: input.instruction || '', status: a.status, attempts: a.attempts || 0,
+        // Which of the three outcomes this action carries. Older bridges ignore the
+        // extra fields and still run the item, because an inbox.decision has always
+        // meant "carry out what the person approved".
+        outcome,
+        execution_id: input.execution_id || null,
+        bounded_action: input.bounded_action || null,
+        action_hash: input.action_hash || null,
       });
       continue;
     }

@@ -47,9 +47,18 @@ export type ArtifactState = {
 export type ArtifactRow = {
   id: string; title: string; current_number?: number; updated_at?: string; closed_at?: string | null;
 };
+export type InboxOutcomeName = 'read' | 'work' | 'execute';
+export type InboxOutcomeChoice = { outcome: InboxOutcomeName; label: string; short: string };
+export type InboxExecution = {
+  id: string; outcome: string; status: string; attempt: number; max_attempts: number;
+  error?: string | null; result?: any; policy?: any; action_id?: string | null;
+  created_at?: string; updated_at?: string; started_at?: string | null;
+  completed_at?: string | null; retryable?: boolean;
+};
 export type InboxItem = {
   id: string; orbit_id: string; object_id?: string; type: 'message' | 'decision'; title: string; body: string;
   summary?: string; choices: any[]; actions: any[]; instruction?: string | null;
+  actionable?: boolean;
   selections?: any[]; selected_instruction?: string; status: string; folder?: string; outbox?: boolean;
   created_at?: string; submitted_at?: string | null; processed_at?: string | null;
   /** Content identity of the projection as shown; feedback attaches to this hash. */
@@ -57,6 +66,14 @@ export type InboxItem = {
   /** Supporting context behind the card's Details disclosure. */
   details?: any;
   label?: string;
+  /** The three-outcome contract, resolved server-side. */
+  outcome?: InboxOutcomeName | null;
+  outcomes?: InboxOutcomeChoice[];
+  read_only?: boolean;
+  declared_outcome?: string | null;
+  execution_proposal?: { kind?: string | null; label?: string | null; description?: string | null; reversible?: boolean; external?: boolean } | null;
+  execution?: InboxExecution | null;
+  work_id?: string | null;
 };
 export type ContentNote = {
   slug: string; title: string; description?: string; category: string; pubDate: string;

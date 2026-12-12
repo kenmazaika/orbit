@@ -141,7 +141,7 @@ export async function sha256(text) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function json(value, fallback = {}) {
+export function json(value: any, fallback: any = {}) {
   try {
     const parsed = JSON.parse(value);
     return parsed === null ? fallback : parsed;

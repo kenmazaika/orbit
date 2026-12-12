@@ -14,6 +14,10 @@ import {
   MESSAGE_KINDS, artifactMessages, messageView, messageStatement, messageIdFor, messageIdOfAction,
   baseRevisionOfAction, findRequestMessage, setMessageExecution, conversationIdFor,
 } from './conversation.ts';
+import {
+  normalizeOutcome, outcomesFor, OUTCOME_LABELS, OUTCOME_SHORT_LABELS,
+  type InboxOutcome,
+} from './inbox-policy.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -581,10 +585,20 @@ export async function claimAction(db: Db, principal: Principal, id: string, work
   const changes = res?.meta?.changes ?? res?.changes ?? 0;
   if (!changes) return { ok: false, reason: 'not_claimable' };
   const action: any = await first(db,
-    'SELECT action, object_id, attempts, max_attempts FROM obj_agent_actions WHERE id = ?', id);
+    'SELECT action, object_id, attempts, max_attempts, input_json FROM obj_agent_actions WHERE id = ?', id);
   if (action?.action === 'inbox.decision' && action.object_id) {
     const object = await getObject(db, principal, action.object_id);
     if (object) await updateObject(db, principal, object.id, { status: 'processing', data: { processed_at: at } });
+  }
+  // A queued direct execution records the start of the attempt here, so attempt
+  // count and started_at live on the execution record, not only on the action.
+  const execId = json(action?.input_json)?.execution_id;
+  if (execId) {
+    const exec = await first(db,
+      'SELECT id, attempt FROM obj_inbox_executions WHERE id = ? AND workspace_id = ?', execId, principal.workspaceId);
+    if (exec) await updateInboxExecution(db, principal, exec.id, {
+      status: 'running', attempt: Number(exec.attempt || 0) + 1, startedAt: at,
+    });
   }
   return {
     ok: true, id, token, claimedAt: at, leaseExpiresAt: lease,
@@ -652,12 +666,37 @@ export async function completeAction(db: Db, principal: Principal, id: string, i
   const changes = res?.meta?.changes ?? res?.changes ?? 0;
   if (!changes) return { ok: false, reason: 'claim_lost' };
   if (action.action === 'inbox.decision' && action.object_id) {
+    const actInput = json(action.input_json) || {};
     const object = await getObject(db, principal, action.object_id);
     if (object) {
+      const outcome = actInput.outcome === 'execute' ? 'execute' : null;
       await updateObject(db, principal, object.id, {
-        status: 'completed', data: { outbox: true, completed_at: at, disposition: clampText(input.reply, 8000) },
+        status: 'completed',
+        data: outcome
+          ? { outbox: true, completed_at: at, outcome, disposition: `Executed: ${clampText(actInput.bounded_action?.label || object.title, 300)}` }
+          : { outbox: true, completed_at: at, disposition: clampText(input.reply, 8000) },
       });
-      await recordEvent(db, principal, { objectId: object.id, type: 'inbox.completed', payload: { action_id: id } });
+      await recordEvent(db, principal, {
+        objectId: object.id,
+        type: outcome ? 'inbox.executed' : 'inbox.completed',
+        payload: { action_id: id, execution_id: actInput.execution_id || null },
+      });
+    }
+    // Mark read *and executed* in one record: a direct execution is never a bare read.
+    if (actInput.execution_id) {
+      const exec = await first(db,
+        'SELECT id, outcome FROM obj_inbox_executions WHERE id = ? AND workspace_id = ?',
+        actInput.execution_id, principal.workspaceId);
+      if (exec) {
+        await updateInboxExecution(db, principal, exec.id, {
+          status: 'succeeded', completedAt: at, error: null,
+          result: { reply: clampText(input.reply, 8000), revisionId: input.revisionId || null, assetId: input.assetId || null },
+        });
+        await createInboxExecution(db, principal, {
+          objectId: action.object_id, outcome: 'read', status: 'succeeded',
+          actorId: principal.id, actorKind: 'system', result: { via: 'execute', execution_id: exec.id },
+        });
+      }
     }
   }
   if (action.action !== 'inbox.decision' && action.object_id && input.reply) {
@@ -739,8 +778,30 @@ export async function failAction(db: Db, principal: Principal, id: string, error
   if (action?.action === 'inbox.decision' && action.object_id) {
     const object = await getObject(db, principal, action.object_id);
     if (object) await updateObject(db, principal, object.id, {
-      status: canRetry ? 'submitted' : 'blocked', data: { action_error: clampText(error, 800) },
+      status: canRetry ? 'submitted' : 'blocked', data: { action_error: clampText(error, 800), execution_failed: !canRetry },
     });
+  }
+  // A direct execution that fails is never discarded: the record keeps the error,
+  // stays linked to the item, and reports whether a retry is still possible.
+  const execId = json(row?.input_json)?.execution_id;
+  if (execId) {
+    const exec = await first(db,
+      'SELECT id, attempt, max_attempts FROM obj_inbox_executions WHERE id = ? AND workspace_id = ?',
+      execId, principal.workspaceId);
+    if (exec) {
+      const exhausted = !canRetry || Number(exec.attempt || 0) >= Number(exec.max_attempts || MAX_ATTEMPTS);
+      await updateInboxExecution(db, principal, exec.id, {
+        status: exhausted ? 'failed' : 'queued',
+        error: clampText(error, 800),
+        completedAt: exhausted ? at : null,
+      });
+      if (exhausted && row.object_id) {
+        await recordEvent(db, principal, {
+          objectId: row.object_id, type: 'inbox.execution_failed',
+          payload: { execution_id: exec.id, error: clampText(error, 800) },
+        });
+      }
+    }
   }
   // Mirror the outcome onto the conversation. The action row stays authoritative;
   // this is what keeps a failed run visible after a later request displaces it as
@@ -809,15 +870,29 @@ export async function inboxSourceHash(title: string, data: any = {}) {
     label: String(data.label || ''),
     details: data.details ?? null,
     actions: actions.map((a: any) => String(a?.label ?? a ?? '')),
+    // The declared outcome and the proposed action are part of what a person is
+    // evaluating, so changing them changes the item's identity.
+    outcome: data.outcome ?? null,
+    execution: data.execution ? JSON.stringify(data.execution) : null,
   });
   return sha256(payload);
 }
 
-export function inboxView(object: any) {
+export function inboxView(object: any, execution: any = null) {
   const d = object.data || {};
   const outbox = Boolean(d.outbox) || ['completed', 'closed', 'dismissed', 'outboxed'].includes(object.status);
   const choices = choiceRows(d.actions || d.choices);
   const actionable = choices.length > 0 || Boolean(String(d.instruction || '').trim());
+  // The declared outcome is the item's own contract. An item that declares one this
+  // release does not know is read-only: it can be dismissed, never executed or moved.
+  const declared = d.outcome === undefined || d.outcome === null ? null : String(d.outcome);
+  const known = normalizeOutcome(declared);
+  const readOnly = declared !== null && known === null;
+  const proposal = d.execution && typeof d.execution === 'object' ? d.execution : null;
+  const outcomes = readOnly ? ['read' as InboxOutcome]
+    : outcomesFor({ actionable, declaredOutcome: declared, executionProposal: proposal, knownOutcome: known });
+  const currentOutcome = known || (outbox ? 'read' : null);
+  const exec = executionView(execution);
   return {
     id: object.id,
     orbit_id: object.externalId || object.id,
@@ -850,7 +925,121 @@ export function inboxView(object: any) {
     label: d.label || '',
     work_id: d.work_id || null,
     outbox,
+    // The three outcomes, resolved server-side. The UI renders this list; it never
+    // invents an outcome the API would refuse.
+    outcome: currentOutcome,
+    outcomes: outcomes.map((o) => ({ outcome: o, label: OUTCOME_LABELS[o], short: OUTCOME_SHORT_LABELS[o] })),
+    read_only: readOnly,
+    declared_outcome: declared,
+    execution_proposal: proposal ? {
+      kind: proposal.kind || null,
+      label: proposal.label || null,
+      description: proposal.description || null,
+      reversible: proposal.reversible === true,
+      external: proposal.external === true,
+    } : null,
+    execution: exec,
   };
+}
+
+/** Public projection of an execution row. No internal policy hashes leak here. */
+export function executionView(row: any) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    outcome: row.outcome,
+    status: row.status,
+    attempt: Number(row.attempt || 0),
+    max_attempts: Number(row.max_attempts || 5),
+    error: row.error || null,
+    result: json(row.result_json, null),
+    policy: json(row.policy_json, null),
+    action_id: row.action_id || null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    started_at: row.started_at || null,
+    completed_at: row.completed_at || null,
+    // A failed execution stays recoverable; the UI needs to know it may retry.
+    retryable: row.status === 'failed' && Number(row.attempt || 0) < Number(row.max_attempts || 5),
+  };
+}
+
+export async function getInboxExecution(db: Db, principal: Principal, objectId: string, outcome: string) {
+  return first(db,
+    `SELECT * FROM obj_inbox_executions WHERE workspace_id = ? AND object_id = ? AND outcome = ?`,
+    principal.workspaceId, objectId, outcome);
+}
+
+export async function latestInboxExecutions(db: Db, principal: Principal) {
+  const rows = await all(db,
+    `SELECT * FROM obj_inbox_executions WHERE workspace_id = ? ORDER BY updated_at DESC`,
+    principal.workspaceId);
+  const byObject = new Map<string, any>();
+  for (const row of rows) if (!byObject.has(row.object_id)) byObject.set(row.object_id, row);
+  return byObject;
+}
+
+/**
+ * Create the one execution record for an item+outcome.
+ *
+ * INSERT OR IGNORE against the unique identity index is the idempotency guarantee:
+ * two simultaneous clicks, a retry after a dropped response, or a bridge restart
+ * cannot produce a second record. `created` tells the caller whether it owns the
+ * new row or is looking at an existing attempt.
+ */
+export async function createInboxExecution(db: Db, principal: Principal, input: {
+  objectId: string; outcome: InboxOutcome; status: string; actorId?: string; actorKind?: string;
+  idempotencyKey?: string; boundedAction?: any; actionHash?: string | null; policy?: any;
+  result?: any; error?: string | null; maxAttempts?: number;
+}) {
+  const at = nowIso();
+  const id = `inx_${uuid()}`;
+  const key = input.idempotencyKey || `inbox:${input.objectId}:${input.outcome}`;
+  const res = await run(db,
+    `INSERT INTO obj_inbox_executions
+      (id, workspace_id, object_id, outcome, status, idempotency_key, actor, actor_kind,
+       attempt, max_attempts, bounded_action_json, action_hash, policy_json, result_json,
+       error, created_at, updated_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workspace_id, object_id, outcome) DO NOTHING`,
+    id, principal.workspaceId, input.objectId, input.outcome, input.status, key,
+    input.actorId || principal.id, input.actorKind || (principal.kind === 'agent' ? 'agent' : 'human'),
+    input.maxAttempts || 5,
+    input.boundedAction ? JSON.stringify(input.boundedAction) : null, input.actionHash || null,
+    input.policy ? JSON.stringify(input.policy) : null,
+    input.result ? JSON.stringify(input.result) : null, input.error || null, at, at,
+    input.status === 'succeeded' || input.status === 'denied' || input.status === 'declined' ? at : null);
+  const changes = res?.meta?.changes ?? res?.changes ?? 0;
+  const row = await getInboxExecution(db, principal, input.objectId, input.outcome);
+  return { row, created: Number(changes) > 0, id };
+}
+
+export async function updateInboxExecution(db: Db, principal: Principal, id: string, patch: {
+  status?: string; actionId?: string | null; attempt?: number; startedAt?: string | null;
+  completedAt?: string | null; error?: string | null; result?: any; policy?: any;
+}) {
+  const at = nowIso();
+  await run(db,
+    `UPDATE obj_inbox_executions SET
+       status = COALESCE(?, status),
+       action_id = COALESCE(?, action_id),
+       attempt = COALESCE(?, attempt),
+       started_at = COALESCE(?, started_at),
+       completed_at = ?,
+       error = ?,
+       result_json = COALESCE(?, result_json),
+       policy_json = COALESCE(?, policy_json),
+       updated_at = ?
+     WHERE id = ? AND workspace_id = ?`,
+    patch.status ?? null, patch.actionId === undefined ? null : patch.actionId,
+    patch.attempt === undefined ? null : patch.attempt,
+    patch.startedAt === undefined ? null : patch.startedAt,
+    patch.completedAt === undefined ? null : patch.completedAt,
+    patch.error === undefined ? null : patch.error,
+    patch.result === undefined ? null : JSON.stringify(patch.result),
+    patch.policy === undefined ? null : JSON.stringify(patch.policy),
+    at, id, principal.workspaceId);
+  return first(db, 'SELECT * FROM obj_inbox_executions WHERE id = ?', id);
 }
 
 async function findInboxByExternal(db: Db, principal: Principal, externalId: string) {
@@ -865,6 +1054,10 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
   type: 'message' | 'decision'; title: string; body?: string; summary?: string; choices?: any[];
   instruction?: string | null; externalId?: string | null; source?: string;
   details?: any; label?: string;
+  /** Declared outcome (read | work | execute). Unknown values are stored and degrade to read-only. */
+  outcome?: string | null;
+  /** The bounded action a direct execution would perform, when one is proposed. */
+  execution?: any;
 }) {
   const choices = choiceRows(input.choices);
   if (input.type === 'decision' && !choices.length && !String(input.instruction || '').trim()) {
@@ -873,7 +1066,7 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
   // F2: retry-safe creation. A repeated externalId returns the existing card.
   if (input.externalId) {
     const existing = await findInboxByExternal(db, principal, input.externalId);
-    if (existing) return { item: inboxView(existing), already_exists: true };
+    if (existing) return { item: inboxView(existing, await getInboxExecution(db, principal, existing.id, 'execute')), already_exists: true };
   }
   let object: any;
   const title = clampText(input.title, 500) || '(untitled)';
@@ -883,6 +1076,10 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
     selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
     details: input.details && typeof input.details === 'object' ? input.details : null,
     label: clampText(input.label || '', 80),
+    // Stored verbatim, even when this release does not know it: the item must stay
+    // readable. `inboxView` degrades an unknown declaration to read-only.
+    outcome: input.outcome == null ? null : clampText(input.outcome, 40).toLowerCase() || null,
+    execution: input.execution && typeof input.execution === 'object' ? input.execution : null,
   };
   // The projection's content identity, so a first rating can attach to what is shown.
   const created = { ...data, source_hash: await inboxSourceHash(title, data) };
@@ -932,7 +1129,8 @@ export async function listInbox(db: Db, principal: Principal, scope = 'all') {
   const rows = await all(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND deleted_at IS NULL AND kind IN (?, ?)
       ORDER BY created_at DESC, id ASC LIMIT 500`, principal.workspaceId, KINDS.inbox, KINDS.decision);
-  const items = rows.map((r) => inboxView(hydrate(r)));
+  const executions = await latestInboxExecutions(db, principal);
+  const items = rows.map((r: any) => inboxView(hydrate(r), executions.get(r.id) || null));
   const active = items.filter((x) => !x.outbox && !['dismissed', 'closed'].includes(x.status));
   const outbox = items.filter((x) => x.outbox || ['dismissed', 'closed'].includes(x.status));
   if (scope === 'active') return { items: active, count: active.length };
@@ -942,7 +1140,11 @@ export async function listInbox(db: Db, principal: Principal, scope = 'all') {
 
 export async function getInboxItem(db: Db, principal: Principal, id: string) {
   const object = await getInboxObject(db, principal, id);
-  return object ? inboxView(object) : null;
+  if (!object) return null;
+  const execution = await first(db,
+    `SELECT * FROM obj_inbox_executions WHERE workspace_id = ? AND object_id = ?
+      ORDER BY updated_at DESC LIMIT 1`, principal.workspaceId, object.id);
+  return inboxView(object, execution);
 }
 
 export async function patchInboxSelections(db: Db, principal: Principal, id: string, input: {

@@ -183,7 +183,7 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .work-new textarea { width: 100%; border: 0; outline: none; resize: vertical; background: transparent; font: inherit; font-size: .95rem; min-height: 42px; color: var(--ink); }
 .work-new-row { display: flex; align-items: center; gap: 8px; }
 .work-hint { font-family: var(--mono); font-size: .58rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.work-list .intro { border-bottom: 1px solid var(--line); }
+.work-list .intro { border-bottom: 0; }
 .work-item .feed-meta { align-items: center; }
 .work-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--violet); display: inline-block; }
 .work-page { height: calc(100dvh - var(--dock, 64px) - var(--work-kb, 0px)); overflow: hidden; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: var(--sans); }
@@ -424,6 +424,82 @@ body.artifact-body { overflow-x: clip; }
 .work-feed .work-item .feed-excerpt { margin: 0; color: var(--dim); font-size: .9rem; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
+/* ------------------------------------------------- work list surface --- */
+/* Card I: the Work index is the same editorial list as Inbox and Artifacts —
+   one background, one rhythm, one type scale — while the row still says what a
+   session is (date · state, attention dot, outcome line) rather than what to do. */
+.work-list.wrap {
+  max-width: var(--surface-measure, 760px);
+  padding: var(--surface-pad-top, 30px) var(--surface-pad-x, 22px)
+           calc(var(--surface-pad-bottom, 96px) + env(safe-area-inset-bottom, 0px));
+  background: var(--surface, #fff);
+}
+.work-list .intro { padding: 0; }
+.work-list .intro h1 {
+  font-size: var(--surface-display, 2.4rem); font-weight: 600; letter-spacing: -.01em;
+  line-height: 1.1; margin: 0 0 6px;
+}
+.work-list .intro-sub {
+  font-family: var(--sans); font-size: var(--surface-lede, .95rem); line-height: 1.45;
+  color: var(--surface-sub, #5c5563); margin: 0;
+}
+.work-list .wrule {
+  display: block; width: var(--surface-rule-w, 44px); height: var(--surface-rule-h, 3px);
+  background: var(--purple, #6D35C5); margin: 14px 0 0; border-radius: 2px;
+}
+.work-list .work-new { border: 0; border-radius: 0; background: none; padding: 0; margin: 22px 0 0; }
+.work-list .work-new textarea {
+  border: 1px solid var(--surface-field, #d8d2dd); border-radius: 10px; padding: 11px 12px;
+  background: var(--surface, #fff); font-size: var(--surface-lede, .95rem); min-height: 56px;
+}
+.work-list .work-new textarea:focus {
+  outline: none; border-color: var(--purple-line, #d8ccef); box-shadow: 0 0 0 3px rgba(109,53,197,.1);
+}
+.work-list .work-new-row { justify-content: flex-end; margin-top: 8px; }
+.work-list .primary {
+  background: var(--purple, #6D35C5); color: #fff; border: 1px solid var(--purple, #6D35C5);
+  border-radius: var(--surface-control-r, 7px); min-height: var(--surface-control-h, 46px);
+  padding: 0 16px; font-size: .9rem; font-weight: 600;
+}
+.work-list .work-feed { margin-top: 18px; padding-bottom: 0; }
+/* The row is the padding box, so the Copy ID control sits on the same line as the
+   metadata it belongs beside — the link cannot own the padding without dropping
+   its sibling control 26px above the text. */
+.work-list .work-item-row {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: var(--surface-row-pad, 26px) 0;
+  border-bottom: 1px solid var(--surface-hairline, #e9e5e2);
+}
+.work-list .work-item-row:last-of-type { border-bottom: 0; }
+.work-list .work-item { padding: 0; border-top: 0; border-bottom: 0; }
+.work-list .work-feed .work-item:first-child { padding-top: 0; border-top: 0; }
+.work-list .work-item .feed-meta {
+  font-family: var(--mono); font-size: var(--surface-meta-size, .63rem); letter-spacing: .1em;
+  text-transform: uppercase; color: var(--surface-meta, #8b8394);
+  display: flex; align-items: center; justify-content: flex-start; gap: 7px;
+}
+.work-list .work-item .feed-title {
+  font-family: var(--serif); font-size: var(--surface-title, 1.16rem); font-weight: 700;
+  line-height: 1.35; letter-spacing: -.01em; margin: 8px 0 0;
+}
+.work-list .work-item .feed-excerpt {
+  margin: 8px 0 0; color: var(--surface-body, #3a353f); font-size: var(--surface-lede, .95rem); line-height: 1.55;
+}
+.work-list .work-item-row > .copyid-wrap { margin-top: 0; }
+.work-list .work-more { margin: 4px 0 0; }
+@media (max-width: 1023px) {
+  /* Keep the iOS focus-zoom guard the 16px rule in work.css provides — the token
+     rule above would otherwise win on specificity and drop it to 15.2px. */
+  .work-list .work-new textarea { font-size: 16px; }
+}
+@media (max-width: 430px) {
+  .work-list.wrap {
+    padding: var(--surface-pad-top-sm, 22px) var(--surface-pad-x-sm, 16px)
+             calc(var(--surface-pad-bottom, 96px) + env(safe-area-inset-bottom, 0px));
+  }
+  .work-list .intro h1 { font-size: var(--surface-display-sm, 2rem); }
+}
+
 /* Inbound documents render as content, not as one giant purple bubble.
    The rule lives with the shared chat primitives (chat.css, .bubble.me.doc). */
 
@@ -524,10 +600,7 @@ body.artifact-body { overflow-x: clip; }
   background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 9px; overflow-x: auto;
   white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; }
 .set-empty { color: var(--muted); font-size: .9rem; padding: 12px 0; }
-.anew { display: flex; gap: 8px; margin: 0 0 12px; }
-.anew input { flex: 1; min-width: 0; padding: 9px 11px; border: 1px solid #e8e1dc; border-radius: 10px; font: inherit; font-size: .9rem; background: #fff; }
-.anew button { font: inherit; font-size: .82rem; font-weight: 600; padding: 9px 14px; border: 0; border-radius: 10px; background: #171619; color: #fff; cursor: pointer; }
-.anew button:disabled { opacity: .45; }
+/* Artifacts list styles moved to work.css with the shared --surface-* tokens (card I). */
 .aerror { color: #a83b3b; font-size: .82rem; margin: 0 0 10px; }
 /* ------------------------------------------------------------ welcome --- */
 .wel-wrap { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px calc(104px + env(safe-area-inset-bottom, 0px)); background: var(--bg); }

@@ -99,7 +99,8 @@ export function WorkList() {
   const visible = showClosed ? [...openRows, ...closed] : openRows;
   return <div className="wrap work-list">
     <section className="intro"><h1>Work</h1>
-      <p className="intro-sub">Hand the agent an observation. It plans, works, and brings you in when your judgment matters.</p></section>
+      <p className="intro-sub">Hand the agent an observation. It plans, works, and brings you in when your judgment matters.</p>
+      <span className="wrule" aria-hidden="true" /></section>
 
     <div className="work-new">
       <div className="work-controls">

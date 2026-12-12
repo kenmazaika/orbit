@@ -22,6 +22,34 @@
   --maxw: 700px;
   --readw: 660px;
   --dock-h: 88px;
+
+  /* ── list surfaces ─────────────────────────────────────────────────────
+     One definition for the four main surfaces (Feed, Inbox, Artifacts, Work).
+     Inbox is the reference; its values are named here once and consumed by
+     inbox.css, work.css (Artifacts) and react.css (Work) so a background, a
+     spacing step or a type size is chosen in one place, not three. */
+  --surface: #fff;
+  --surface-sub: #5c5563;
+  --surface-body: #3a353f;
+  --surface-meta: #8b8394;
+  --surface-hairline: #e9e5e2;
+  --surface-field: #d8d2dd;
+  --surface-measure: 760px;
+  --surface-pad-top: 30px;
+  --surface-pad-x: 22px;
+  --surface-pad-bottom: 96px;
+  --surface-pad-top-sm: 22px;
+  --surface-pad-x-sm: 16px;
+  --surface-row-pad: 26px;
+  --surface-rule-w: 44px;
+  --surface-rule-h: 3px;
+  --surface-display: 2.4rem;
+  --surface-display-sm: 2rem;
+  --surface-title: 1.16rem;
+  --surface-lede: .95rem;
+  --surface-meta-size: .63rem;
+  --surface-control-h: 46px;
+  --surface-control-r: 7px;
 }
 
 * { box-sizing: border-box; }

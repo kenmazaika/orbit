@@ -6,7 +6,7 @@ import { first, all, run, stmt, batch, type Db } from './repo.ts';
 import { nowIso, uuid, json, clampText, LEASE_MS, MAX_ATTEMPTS } from './types.ts';
 import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, resolveArtifact } from './service.ts';
 import type { Principal } from './service.ts';
-import { resolveWorkflow } from './workflows.ts';
+import { resolveWorkflow, listWorkflows } from './workflows.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
 
 export const WORK_KINDS = Object.freeze({
@@ -21,6 +21,12 @@ export const WORK_STATES = Object.freeze([
   'preparing', 'awaiting_direction', 'working', 'exploring', 'awaiting_feedback',
   'awaiting_authorization', 'awaiting_manual', 'blocked', 'completed', 'cancelled',
 ]);
+
+// The general authoring default: the portable working-draft package ships in the
+// bridge bundle, so a fresh install can draft without the operator's private
+// blog-author. A workspace with no artifact workflow at all refuses cleanly
+// instead of inventing a path it cannot execute.
+export const DRAFT_DEFAULT_SKILL = 'working-draft';
 
 const ACTIVE_ACTION = ['pending', 'claimed', 'working', 'needs_input'];
 const TERMINAL_ACTION = ['completed', 'failed', 'stale', 'cancelled'];
@@ -119,6 +125,9 @@ function sessionView(row: any, awaitingReview = false) {
     exploreWorkflow: d.explore_workflow || null,
     pendingMode: d.pending_mode === 'explore' ? 'explore' : (d.pending_mode === 'guided' ? 'guided' : null),
     briefId: d.brief_id || null,
+    playbook: d.playbook === 'editorial' ? 'editorial' : null,
+    draft: d.draft && typeof d.draft === 'object' ? d.draft : null,
+    draftError: d.draft_error && typeof d.draft_error === 'object' ? d.draft_error : null,
     attention: Boolean(d.attention),
     lastActivity: d.last_activity || s.updatedAt,
     genesis: d.genesis || null,
@@ -293,16 +302,32 @@ function listOf(value: any, maxItems = 20, maxLen = 500, objects = false) {
 
 function normalizeBrief(brief: any) {
   const b = brief && typeof brief === 'object' ? brief : {};
+  // The editorial brief is the same object as before plus the fields an author
+  // actually needs: who it is for, the central argument and the alternatives that
+  // were rejected, what is in and out of scope, and the sources it rests on.
+  // Everything is additive — an older brief keeps its exact shape.
   return {
     working_thesis: clean(b.working_thesis || b.emerging_thesis || b.thesis || '', 2000),
     tension: clean(b.tension || '', 2000),
     angle: clean(b.angle || b.current_direction || b.direction || '', 2000),
+    audience: clean(b.audience || b.reader || b.readers || b.intended_audience || '', 2000),
+    argument: clean(b.argument || b.central_argument || b.claim || '', 2000),
     evidence: listOf(b.evidence || b.context, 8, 400),
     decisions: listOf(b.decisions, 12, 400, true),
     unresolved: listOf(b.unresolved || b.open_questions || b.questions, 8, 400),
     not_pursuing: listOf(b.not_pursuing, 8, 400),
     reader_takeaway: clean(b.reader_takeaway || '', 2000),
     boundaries: listOf(b.boundaries || b.constraints, 8, 400),
+    in_scope: listOf(b.in_scope || b.whats_in || b.includes, 12, 400),
+    out_of_scope: listOf(b.out_of_scope || b.whats_out || b.excludes, 8, 400),
+    alternatives: listOf(b.alternatives || b.angles_considered || b.options_considered, 8, 400),
+    sources: listOf(b.sources || b.source_material, 12, 400),
+    // The editorial-explorer contract from an installed explore skill: what the
+    // piece is for, why now, and what the reader should be able to do after it.
+    intended_outcome: clean(b.intended_outcome || b.outcome || '', 2000),
+    motivation: clean(b.motivation || b.why_now || '', 2000),
+    success_criteria: clean(b.success_criteria || b.success || '', 2000),
+    supporting_material: listOf(b.supporting_material || b.material, 12, 400),
   };
 }
 
@@ -387,6 +412,10 @@ function actionView(row: any) {
   return {
     id: row.id, status: row.status, action: row.action,
     mode: input.mode || null, reply: row.reply || '', error: row.error || null,
+    // Additive: a draft action is a distinct kind of execute step, and the pane
+    // says "writing the draft" instead of "working" because of it.
+    kind: input.draft === true ? 'draft' : null,
+    workflow: input.workflow || row.workflow || null,
     createdAt: row.created_at, claimedAt: row.started_at || null, completedAt: row.completed_at || null,
     attempts: Number(row.attempts || 0), maxAttempts: Number(row.max_attempts || 3),
     nextAttemptAt: row.next_attempt_at || null,
@@ -399,11 +428,14 @@ async function actionsFor(db: Db, principal: Principal, sessionId: string) {
       ORDER BY created_at DESC, rowid DESC`, principal.workspaceId, sessionId);
 }
 
-async function createAction(db: Db, principal: Principal, session: any, mode: 'plan' | 'execute' | 'explore', input: any, idem: string) {
+async function createAction(db: Db, principal: Principal, session: any, mode: 'plan' | 'execute' | 'explore', input: any, idem: string, actionWorkflow?: string | null) {
   // A closed session must never gain new work, including from continuation or feedback.
   if (['completed', 'cancelled'].includes(String(session.data?.state))) return null;
   const actionId = uuid();
   const at = nowIso();
+  // A draft step names the skill that will write it. Every other step inherits the
+  // session's workflow, so the column keeps meaning "what ran this turn".
+  const workflow = actionWorkflow === undefined ? (session.data?.workflow || null) : (actionWorkflow || null);
   try {
     await run(db,
       `INSERT INTO obj_agent_actions
@@ -411,8 +443,8 @@ async function createAction(db: Db, principal: Principal, session: any, mode: 'p
        VALUES (?, ?, ?, 'openclaw', ?, 'pending', ?, ?, ?, 'work', ?)`,
       actionId, principal.workspaceId, session.id, `work.${mode}`,
       `${session.externalId}:${mode}:${idem}`,
-      JSON.stringify({ mode, ...input, workflow: session.data?.workflow || null }), at,
-      session.data?.workflow || null);
+      JSON.stringify({ mode, ...input, workflow }), at,
+      workflow);
   } catch (error: any) {
     if (/UNIQUE|constraint/i.test(String(error?.message))) {
       const existing: any = await first(db,
@@ -431,7 +463,7 @@ async function createAction(db: Db, principal: Principal, session: any, mode: 'p
     `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
      VALUES (?, ?, ?, 'work.action', ?, ?, ?)`,
     uuid(), principal.workspaceId, session.id, principal.id,
-    JSON.stringify({ action_id: actionId, mode }), at);
+    JSON.stringify({ action_id: actionId, mode, workflow }), at);
   // Automatic linking: a work action that names its target artifact ties the
   // exploration record to it. No artifact id, no link.
   const targetArtifact = String(input?.artifact_id || input?.artifactId || '');
@@ -516,6 +548,12 @@ export async function createWork(db: Db, principal: Principal, input: any) {
     ? await resolveWorkflow(db, principal, workflowInput, mode === 'explore' ? 'explore' : 'artifact')
     : null;
   if (workflowInput && !workflowRow) return { error: 'invalid_workflow' as const };
+  // The editorial playbook is a property of how the session talks, not a second
+  // engine: the editorial explore skill implies it, and a caller may declare it.
+  // Nothing here depends on it — it only lets the prompt and the pane say what
+  // kind of conversation this is.
+  const playbook = input?.playbook === 'editorial' || (workflowRow && /editorial/i.test(workflowRow.skill))
+    ? 'editorial' : null;
   // Resolve the genesis artifact at session creation. This records a stable
   // target id and the revision the session started from, so later writes do not
   // depend on the caller re-sending the right reference.
@@ -526,6 +564,7 @@ export async function createWork(db: Db, principal: Principal, input: any) {
   const data = {
     goal: clean(input?.goal || genesis?.summary || message, 4000),
     mode,
+    playbook,
     workflow: workflowRow ? workflowRow.skill : null,
     explore_workflow: mode === 'explore' && workflowRow ? workflowRow.skill : null,
     state: mode === 'explore' ? 'exploring' : 'preparing',
@@ -621,7 +660,7 @@ async function casSessionState(db: Db, id: string, expectedState: string, data: 
 export async function settleWorkSession(db: Db, principal: Principal, sessionId: string) {
   const row = await sessionRow(db, principal, sessionId);
   if (!row) return null;
-  const session = hydrate(row);
+  const session = hydrate(row) as any;
   const state = String(session.data.state || '');
   if (!LIVE_WORK_STATES.includes(state)) return null;
 
@@ -661,6 +700,31 @@ export async function settleWorkSession(db: Db, principal: Principal, sessionId:
   const queuedMode = Boolean(session.data.pending_mode);
   const queuedFeedback = Boolean(session.data.feedback_pending);
   const reason = String(newest.error || '').trim();
+  // A draft step that died is not an ordinary failure: the person explicitly asked
+  // for a document, and nothing was published. Say that, and leave a retry marker
+  // the pane can act on, instead of the generic "check the current state".
+  const draftStep = parse(newest.input_json, {}).draft === true;
+  if (draftStep) {
+    const text = 'Writing the draft did not finish, so no artifact was created and nothing was published. '
+      + 'This Work is still open and the brief is unchanged — start the draft again when you are ready.'
+      + (reason ? `\n\nLast error: ${reason}` : '');
+    const settled: any = {
+      ...session.data, state: 'blocked', attention: true, active_action_id: null,
+      feedback_pending: false, last_activity: nowIso(),
+      draft_error: { code: 'agent_failed', workflow: parse(newest.input_json, {}).workflow || null, at: nowIso(), message: 'Writing the draft did not finish.' },
+    };
+    if (settled.pending_mode) { settled.pending_mode = null; settled.pending_mode_at = null; }
+    if (!(await casSessionState(db, row.id, state, settled))) return null;
+    await appendMessage(db, principal, session, { role: 'system', kind: 'draft_failed', text });
+    await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+      VALUES (?, ?, ?, 'work.draft_failed', ?, ?, ?)`,
+      uuid(), principal.workspaceId, session.id, principal.id,
+      JSON.stringify({
+        action_id: newest.id, action: newest.action || null, status,
+        attempts, max_attempts: maxAttempts, reason: reason || null,
+      }), nowIso());
+    return settled;
+  }
   const lead = running
     ? 'Orbit lost contact with the agent after this step started'
     : 'The agent stopped before reporting a result';
@@ -1046,6 +1110,149 @@ export async function setWorkWorkflow(db: Db, principal: Principal, id: string, 
   return { ok: true, workflow: skill, label: found.label };
 }
 
+// ------------------------------------------------------- editorial draft ------
+// The explicit hand-off from an editorial Explore conversation to an authoring
+// skill. Two reads and one write path:
+//
+//   draftOptions()  — what could be drafted and why not (the picker's truth)
+//   startDraft()    — the person's explicit authorization, recorded
+//
+// Draft creation is not publication. The action carries `draft: true` to the
+// bridge, which loads the chosen skill, writes from the brief carried in the
+// action, and returns a document. The deliverable is an Orbit artifact inside
+// the workspace; nothing is sent anywhere.
+
+async function currentBrief(db: Db, principal: Principal, session: any) {
+  const briefs = (await briefRows(db, principal, session.id)).map(briefView);
+  if (!briefs.length) return null;
+  const wanted = session.data?.brief_id;
+  if (wanted) {
+    const match = briefs.find((b: any) => b.objectId === wanted || b.id === wanted);
+    if (match) return match;
+  }
+  return briefs[briefs.length - 1];
+}
+
+export async function draftOptions(db: Db, principal: Principal, id: string) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return null;
+  const session = hydrate(row) as any;
+  const state = String(session.data.state || '');
+  const brief = await currentBrief(db, principal, session);
+  const catalog = await listWorkflows(db, principal, 'artifact');
+  const eligible = catalog.workflows;
+  const defaultSkill = eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
+    ? DRAFT_DEFAULT_SKILL
+    : (eligible[0]?.skill || null);
+  const actions = await actionsFor(db, principal, row.id);
+  const busy = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
+  const draft = session.data.draft && typeof session.data.draft === 'object' ? session.data.draft : null;
+  // One blocker at a time, in the order the person would hit it. The pane renders
+  // the first true reason a draft cannot start, so a missing skill never hides
+  // behind a missing brief.
+  let blocker: string | null = null;
+  if (state === 'cancelled') blocker = 'cancelled';
+  else if (state === 'completed') blocker = draft?.artifact_id ? 'already_created' : 'already_closed';
+  else if (modeOf(session) !== 'explore') blocker = 'not_explore';
+  else if (!brief) blocker = 'brief_required';
+  else if (!eligible.length) blocker = 'no_authoring_skill';
+  else if (busy) blocker = 'busy';
+  return {
+    ok: true,
+    canCreate: !blocker,
+    blocker,
+    state,
+    eligible,
+    default: defaultSkill,
+    brief,
+    briefRevision: brief?.revision || 0,
+    draft,
+    draftError: session.data.draft_error || null,
+    activeActionId: busy?.id || null,
+  };
+}
+
+export async function startDraft(db: Db, principal: Principal, id: string, input: any) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return { error: 'not_found' as const };
+  const session = hydrate(row) as any;
+  const state = String(session.data.state || '');
+  if (state === 'cancelled') return { error: 'cancelled' as const };
+  if (state === 'completed') {
+    const done = session.data.draft && typeof session.data.draft === 'object' ? session.data.draft : null;
+    if (done?.artifact_id) return { ok: true, duplicate: true, draft: done };
+    return { error: 'work_closed' as const };
+  }
+  if (modeOf(session) !== 'explore') return { error: 'not_explore' as const };
+
+  // The brief is the hand-off. Without one there is nothing to execute, and the
+  // fix is to keep talking — never to draft from a half-formed conversation.
+  const brief = await currentBrief(db, principal, session);
+  if (!brief) return { error: 'brief_required' as const };
+
+  const catalog = await listWorkflows(db, principal, 'artifact');
+  const eligible = catalog.workflows;
+  if (!eligible.length) return { error: 'no_authoring_skill' as const, eligible: [] };
+  const requested = clean(input?.workflow || '', 120).trim();
+  const skill = requested || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
+    ? DRAFT_DEFAULT_SKILL
+    : String(eligible[0].skill));
+  // Eligibility is the synchronized installed catalog, not a name the caller made
+  // up. An uninstalled skill is a clean refusal that leaves the Work open.
+  const found = await resolveWorkflow(db, principal, skill, 'artifact');
+  if (!found) return { error: 'authoring_skill_unavailable' as const, skill, eligible: eligible.map((w: any) => w.skill) };
+
+  const actions = await actionsFor(db, principal, row.id);
+  const active = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
+  if (active) {
+    const ai = parse(active.input_json, {});
+    if (ai.draft === true) return { ok: true, duplicate: true, actionId: active.id };
+    return { error: 'busy' as const, actionId: active.id };
+  }
+
+  // Duplicate clicks collapse onto one action: the default key is derived from the
+  // content (brief revision + skill + attempt number), so two requests that race
+  // compute the same key and the second resolves to the first action instead of
+  // queueing a second draft. A deliberate retry after a failure gets attempt N+1,
+  // which is a new action — and still the same artifact, because the bridge's
+  // artifact id is derived from the session.
+  const attempts = actions.filter((a: any) => parse(a.input_json, {}).draft === true).length;
+  const idem = clean(input?.idempotencyKey || '', 120).trim() || `draft:${skill}:r${brief.revision}:${attempts + 1}`;
+  const actionId = await createAction(db, principal, session, 'execute', {
+    reason: 'create_draft',
+    draft: true,
+    brief_id: brief.id,
+    brief_revision: brief.revision,
+    // The brief travels with the action: the bridge does not need to be told, and
+    // the person never copies context into a second conversation.
+    brief: brief.content,
+    title: session.title,
+  }, idem, skill);
+  if (!actionId) return { error: 'work_closed' as const };
+
+  await touch(db, session, {
+    draft: {
+      workflow: skill,
+      label: found.label || skill,
+      brief_id: brief.id,
+      brief_revision: brief.revision,
+      action_id: actionId,
+      authorized_at: nowIso(),
+    },
+    draft_error: null,
+    attention: false,
+  });
+  await appendMessage(db, principal, session, {
+    role: 'system', kind: 'draft_authorized',
+    text: `Draft authorised with ${found.label || skill} — writing from the current brief (rev ${brief.revision}). Nothing is published.`,
+  });
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.draft_authorized', ?, ?, ?)`,
+    uuid(), principal.workspaceId, session.id, principal.id,
+    JSON.stringify({ action_id: actionId, workflow: skill, brief_revision: brief.revision }), nowIso());
+  return { ok: true, actionId, workflow: skill, label: found.label || skill, briefRevision: brief.revision };
+}
+
 // The bridge is the only caller. It has already parsed/validated the model output.
 export async function applyAgentResult(db: Db, principal: Principal, id: string, input: any) {
   const row = await sessionRow(db, principal, id);
@@ -1255,6 +1462,99 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       }
     }
   }
+
+  // ---- editorial draft: deliver, link, close — or stay open ------------------
+  // A draft action's outcome is not prose, it is an artifact. Only a confirmed
+  // delivery closes the Work. A failed write leaves the Work open and retryable:
+  // closing it would hide the failure and strand the conversation.
+  if (actionInput.draft === true) {
+    const delivery = result?.delivery && typeof result.delivery === 'object' ? result.delivery : null;
+    const artifactRef = String(delivery?.artifactId || '').trim();
+    const artifact = delivery?.confirmed === true && artifactRef
+      ? await resolveArtifact(db, principal, artifactRef)
+      : null;
+    const now = nowIso();
+    if (artifact) {
+      // Work → artifact linkage, explicit and readable: the session produced this
+      // document. The artifact also carries the work_session_id set at creation.
+      await addRelation(db, principal, row.id, {
+        toObjectId: artifact.id,
+        relation: 'produced',
+        metadata: {
+          workflow: actionInput.workflow || null,
+          action_id: actionId || null,
+          brief_revision: actionInput.brief_revision || null,
+        },
+      });
+      patch.draft = {
+        workflow: String(actionInput.workflow || session.data.draft?.workflow || ''),
+        label: session.data.draft?.label || null,
+        brief_id: actionInput.brief_id || null,
+        brief_revision: actionInput.brief_revision || null,
+        artifact_id: artifact.id,
+        artifact_title: artifact.title,
+        revision_id: delivery.revisionId || null,
+        revision_number: delivery.number ?? null,
+        created_at: now,
+      };
+      patch.draft_error = null;
+      // The lifecycle ends here: a delivered draft closes the Work. The artifact
+      // remains in Artifacts for chat and revision.
+      patch.state = 'completed';
+      patch.attention = false;
+      patch.feedback_pending = false;
+      patch.pending_mode = null;
+      patch.pending_mode_at = null;
+      patch.closed_at = now;
+      patch.result = {
+        ...(patch.result || {}),
+        artifactId: artifact.id,
+        delivery: { confirmed: true, artifactId: artifact.id, revisionId: delivery.revisionId || null },
+        summary: (patch.result && patch.result.summary) || `Draft created: ${artifact.title}`,
+      };
+      await supersedeOpenInteractions(db, principal, row.id, 'draft delivered; work closed');
+      await run(db,
+        `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
+                claim_token = NULL, next_attempt_at = NULL
+          WHERE workspace_id = ? AND object_id = ? AND status = 'pending'`,
+        now, principal.workspaceId, row.id);
+      await appendMessage(db, principal, session, {
+        role: 'system', kind: 'draft_created',
+        text: 'Draft created in Artifacts — Work closed. The artifact stays available for chat and revision.',
+      });
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.draft_created', ?, ?, ?)`,
+        uuid(), principal.workspaceId, session.id, principal.id,
+        JSON.stringify({
+          action_id: actionId || null, workflow: patch.draft.workflow || null,
+          brief_revision: patch.draft.brief_revision || null,
+          artifact_id: artifact.id, revision_id: delivery.revisionId || null,
+        }), now);
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`,
+        uuid(), principal.workspaceId, session.id, principal.id, now);
+    } else {
+      const reason = String(delivery?.reason || 'no_artifact').trim();
+      patch.state = 'awaiting_feedback';
+      patch.attention = true;
+      patch.feedback_pending = false;
+      patch.draft_error = {
+        code: reason,
+        workflow: String(actionInput.workflow || ''),
+        at: now,
+        message: 'The draft was not created, so nothing was published.',
+      };
+      patch.result = { ...(patch.result || {}), delivery: { confirmed: false, reason } };
+      await appendMessage(db, principal, session, {
+        role: 'system', kind: 'draft_failed',
+        text: `The draft was not created (${reason}), so this Work stays open and nothing was published. Try again when you are ready — the brief is still here.`,
+      });
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.draft_failed', ?, ?, ?)`,
+        uuid(), principal.workspaceId, session.id, principal.id,
+        JSON.stringify({ action_id: actionId || null, workflow: actionInput.workflow || null, reason }), now);
+    }
+  }
   await touch(db, session, patch);
 
   // Apply queued feedback only at a safe boundary: after this run completes.
@@ -1361,6 +1661,27 @@ export async function handleWorkApi(
     const result = await setWorkWorkflow(db, principal, decodeURIComponent(workflowRoute[1]), body);
     if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 409);
     return ok(result);
+  }
+
+  // Editorial draft: the explicit hand-off from Explore to an authoring skill.
+  // GET states what is eligible and why a draft cannot start; POST records the
+  // person's authorization and queues exactly one generation step.
+  const draftRoute = route.match(/^\/work\/([^/]+)\/draft$/);
+  if (draftRoute) {
+    const workId = decodeURIComponent(draftRoute[1]);
+    if (request.method === 'GET') {
+      const options = await draftOptions(db, principal, workId);
+      return options ? ok(options) : bad('not_found', 404);
+    }
+    if (request.method === 'POST') {
+      let body: any; try { body = await request.json(); } catch { body = {}; }
+      const result = await startDraft(db, principal, workId, body);
+      if ('error' in result) {
+        const code = String((result as any).error);
+        return bad(code, code === 'not_found' ? 404 : 409, result);
+      }
+      return ok(result, 202);
+    }
   }
 
   const accept = route.match(/^\/work\/([^/]+)\/plan\/accept$/);

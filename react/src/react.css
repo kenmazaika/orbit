@@ -812,3 +812,27 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 @media (max-width: 1023px) {
   .convo-close { min-width: 44px; min-height: 44px; }
 }
+
+/* Draft hand-off — one compact card between the brief and the conversation.
+   It is an action, not a section: quieter than a plan, and it says what is
+   missing instead of showing a button that cannot work. */
+.wdraft { border: 1px solid var(--line, #e8e1dc); background: #fff; border-radius: 12px; margin: 0 0 16px; padding: 12px 14px; }
+.wdraft-head { display: flex; align-items: center; gap: 10px; }
+.wdraft-kicker { font-family: var(--mono); font-size: .56rem; letter-spacing: .14em; text-transform: uppercase; color: var(--muted, #8b8394); }
+.wdraft-state { margin-left: auto; font-family: var(--mono); font-size: .56rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #8b8394); }
+.wdraft-line { font-size: .86rem; line-height: 1.55; color: var(--ink, #3d3746); margin: 8px 0 0; }
+.wdraft-error { font-size: .82rem; line-height: 1.5; color: #8a2f2f; margin: 8px 0 0; }
+.wdraft-controls { display: flex; align-items: flex-end; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.wdraft-pick { display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: .54rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted, #8b8394); }
+.wdraft-pick select { font-family: inherit; font-size: .82rem; letter-spacing: 0; text-transform: none; padding: 7px 9px;
+  border: 1px solid var(--line, #e8e1dc); border-radius: 8px; background: #fff; color: var(--ink, #171619); }
+.wdraft-controls .primary { margin-left: auto; }
+.wdraft-actions { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.wdraft-open { font-size: .86rem; font-weight: 600; color: #6D35C5; text-decoration: none; }
+.wdraft-open:hover { text-decoration: underline; }
+.wdraft-skill { margin-left: auto; font-family: var(--mono); font-size: .54rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted, #8b8394); }
+.wdraft-done { border-color: #dcd3ea; }
+@media (max-width: 430px) {
+  .wdraft-controls { align-items: stretch; }
+  .wdraft-controls .primary { margin-left: 0; width: 100%; }
+}

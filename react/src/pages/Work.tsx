@@ -30,10 +30,12 @@ type WorkBrief = {
     supporting_material?: string[];
     current_direction?: string; emerging_thesis?: string; working_thesis?: string;
     tension?: string; angle?: string; reader_takeaway?: string;
+    audience?: string; argument?: string;
     decisions?: ({ text: string; status?: string } | string)[];
     evidence?: string[]; context?: string[];
     unresolved?: string[]; open_questions?: string[];
     not_pursuing?: string[]; boundaries?: string[]; constraints?: string[];
+    in_scope?: string[]; out_of_scope?: string[]; alternatives?: string[]; sources?: string[];
   };
 };
 type WorkMessage = { id: string; role: string; text: string; kind?: string; createdAt: string };
@@ -44,15 +46,38 @@ type WorkInteraction = {
   options?: { id: string; label: string }[]; payload?: any; response?: any;
 };
 type WorkState = {
-  work: WorkRow & { result?: any; results?: any[]; feedbackPending?: boolean; planId?: string };
+  work: WorkRow & {
+    result?: any; results?: any[]; feedbackPending?: boolean; planId?: string;
+    playbook?: 'editorial' | null;
+    draft?: WorkDraft | null;
+    draftError?: { code: string; message?: string; workflow?: string | null } | null;
+  };
   messages: WorkMessage[];
   plans: WorkPlan[];
   currentPlan: WorkPlan | null;
   interactions: WorkInteraction[];
   brief?: WorkBrief | null;
   briefRevision?: number;
-  activeAction?: { id: string; status: string; mode?: string; createdAt?: string } | null;
+  activeAction?: { id: string; status: string; mode?: string; kind?: string | null; workflow?: string | null; createdAt?: string } | null;
   lastAction?: { id: string; status: string; reply?: string; error?: string; attempts?: number; maxAttempts?: number; nextAttemptAt?: string | null } | null;
+};
+
+type WorkDraft = {
+  workflow?: string; label?: string | null;
+  artifact_id?: string; artifact_title?: string;
+  revision_id?: string | null; revision_number?: number | null;
+  brief_revision?: number | null; authorized_at?: string; created_at?: string;
+};
+type DraftOptions = {
+  canCreate: boolean;
+  blocker: string | null;
+  state: string;
+  eligible: WorkflowOption[];
+  default: string | null;
+  briefRevision: number;
+  draft: WorkDraft | null;
+  draftError: { code: string; message?: string } | null;
+  activeActionId?: string | null;
 };
 
 const TERMINAL = ['completed', 'cancelled'];
@@ -155,27 +180,141 @@ function BriefCard({ brief }: { brief: WorkBrief }) {
   const unresolved = c.unresolved || c.open_questions || [];
   const notPursuing = c.not_pursuing || [];
   const boundaries = c.boundaries || c.constraints || [];
-  const has = thesis || tension || angle || c.reader_takeaway || decisions.length || evidence.length || unresolved.length || notPursuing.length || boundaries.length;
+  const inScope = c.in_scope || [];
+  const outScope = c.out_of_scope || [];
+  const alternatives = c.alternatives || [];
+  const sources = c.sources || [];
+  const material = c.supporting_material || [];
+  const has = thesis || tension || angle || c.audience || c.argument || c.reader_takeaway || c.intended_outcome || c.motivation || c.success_criteria
+    || decisions.length || evidence.length || unresolved.length || notPursuing.length || boundaries.length
+    || inScope.length || outScope.length || alternatives.length || sources.length || material.length;
   if (!has) return null;
   const statusLabel = (status: string) => status === 'rejected' ? 'rejected' : status === 'tentative' || status === 'hypothesis' ? 'tentative' : '';
   return <details className="wbrief">
     <summary>Current thinking <span className="wbrief-rev">rev {brief.revision}</span></summary>
     <div className="wbrief-body">
+      {c.intended_outcome && <p><b>Outcome.</b> {c.intended_outcome}</p>}
+      {c.motivation && <p><b>Why now.</b> {c.motivation}</p>}
       {thesis && <p><b>Thesis.</b> {thesis}</p>}
+      {c.argument && c.argument !== thesis && <p><b>Argument.</b> {c.argument}</p>}
       {tension && <p><b>Tension.</b> {tension}</p>}
       {angle && <p><b>Angle.</b> {angle}</p>}
+      {c.audience && <p><b>For.</b> {c.audience}</p>}
       {decisions.length > 0 && <div><b>Decisions</b><ul>{decisions.map((d, i) => {
         const text = typeof d === 'string' ? d : d.text;
         const status = typeof d === 'string' ? '' : statusLabel(d.status || '');
         return <li key={i}>{text}{status ? <em className="wbrief-hyp"> {status}</em> : null}</li>;
       })}</ul></div>}
+      {!!inScope.length && <div><b>In</b><ul>{inScope.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+      {!!outScope.length && <div><b>Out</b><ul>{outScope.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
       {!!evidence.length && <div><b>Evidence</b><ul>{evidence.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+      {!!sources.length && <div><b>Sources</b><ul>{sources.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+      {!!material.length && <div><b>Material</b><ul>{material.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
+      {!!alternatives.length && <div><b>Also considered</b><ul>{alternatives.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
       {!!unresolved.length && <div><b>Unresolved</b><ul>{unresolved.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
       {!!notPursuing.length && <div><b>Not pursuing</b><ul>{notPursuing.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
       {c.reader_takeaway && <p><b>Reader takeaway.</b> {c.reader_takeaway}</p>}
       {!!boundaries.length && <div><b>Boundaries</b><ul>{boundaries.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
     </div>
   </details>;
+}
+
+// The explicit hand-off: an Explore conversation becomes a draft.
+//
+// Three states, and nothing else:
+//   1. not ready — say what is missing (a brief, an installed authoring skill, a
+//      running step) instead of showing a dead button;
+//   2. ready — pick from the installed authoring skills and create the draft;
+//   3. created — the artifact and the closed session, with the artifact linked.
+//
+// Draft creation is not publication: the copy says so once, plainly.
+const BLOCKER_COPY: Record<string, string> = {
+  brief_required: 'The draft becomes available when the brief has something to execute. Keep going — the brief updates as you talk.',
+  no_authoring_skill: 'No authoring skill is installed on this connection. Orbit will offer one here as soon as it is.',
+  busy: 'A step is running. Once it finishes you can start the draft.',
+  already_closed: 'This session was closed without a draft.',
+  cancelled: '',
+  not_explore: '',
+};
+
+function DraftPanel({ id, work, briefRevision }: {
+  id: string;
+  work: WorkRow & { state: string; draft?: WorkDraft | null; draftError?: { code: string; message?: string } | null };
+  briefRevision: number;
+}) {
+  const qc = useQueryClient();
+  const [choice, setChoice] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const { data, isLoading } = useQuery({
+    queryKey: ['work-draft', id, work.state, briefRevision],
+    queryFn: () => api(`/work/${encodeURIComponent(id)}/draft`) as Promise<DraftOptions>,
+    staleTime: 3000,
+  });
+  if (isLoading || !data) return null;
+  const created = data.draft?.artifact_id ? data.draft : null;
+  if (created) {
+    return <section className="wdraft wdraft-done" aria-label="Draft">
+      <div className="wdraft-head"><span className="wdraft-kicker">Draft</span>
+        <span className="wdraft-state">Created{created.revision_number ? ` · V${created.revision_number}` : ''}</span></div>
+      <p className="wdraft-line">{created.artifact_title || 'The draft'} is in Artifacts, and this Work is closed.</p>
+      <div className="wdraft-actions">
+        <Link className="wdraft-open" to={`/artifacts/${created.artifact_id}`}>Open the artifact →</Link>
+        {created.label && <span className="wdraft-skill">{created.label}</span>}
+      </div>
+    </section>;
+  }
+  if (work.state === 'cancelled' || data.blocker === 'not_explore') return null;
+  const blockerCopy = data.blocker ? (BLOCKER_COPY[data.blocker] ?? '') : '';
+  const canCreate = data.canCreate && data.eligible.length > 0;
+  const selected = choice || data.default || data.eligible[0]?.skill || '';
+  const start = async () => {
+    if (busy || !selected) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/work/${encodeURIComponent(id)}/draft`, {
+        method: 'POST',
+        // No client idempotency key: the server derives one from the brief
+        // revision, the skill and the attempt, so a double click collapses onto
+        // one draft while a deliberate retry after a failure still runs.
+        body: JSON.stringify({ workflow: selected }),
+      });
+      qc.invalidateQueries({ queryKey: ['work', id] });
+      qc.invalidateQueries({ queryKey: ['work-draft', id] });
+    } catch (e: any) {
+      setError(e.message === 'authoring_skill_unavailable'
+        ? 'That skill is no longer installed on this connection. Pick another.'
+        : e.message === 'brief_required'
+          ? 'The brief is not ready yet.'
+          : `Could not start the draft: ${e.message}`);
+      qc.invalidateQueries({ queryKey: ['work-draft', id] });
+    } finally { setBusy(false); }
+  };
+  return <section className="wdraft" aria-label="Draft">
+    <div className="wdraft-head">
+      <span className="wdraft-kicker">Draft</span>
+      <span className="wdraft-state">{data.draftError ? 'Last attempt failed' : canCreate ? 'Ready' : 'Not yet'}</span>
+    </div>
+    {data.draftError && <p className="wdraft-error">
+      Nothing was published. The last attempt did not create an artifact ({data.draftError.code}).
+    </p>}
+    {!data.draftError && !canCreate && blockerCopy && <p className="wdraft-line">{blockerCopy}</p>}
+    {canCreate && <>
+      <p className="wdraft-line">Turns the brief into an artifact you can mark up. <b>Nothing is published.</b></p>
+      <div className="wdraft-controls">
+        <label className="wdraft-pick">
+          <span>Authoring skill</span>
+          <select value={selected} onChange={(e) => setChoice(e.target.value)} disabled={busy} aria-label="Authoring skill">
+            {data.eligible.map((w) => <option key={w.skill} value={w.skill}>{w.label}</option>)}
+          </select>
+        </label>
+        <button type="button" className="primary" onClick={start} disabled={busy || !selected}>
+          {busy ? 'Starting…' : data.draftError ? 'Try the draft again' : 'Create the draft'}
+        </button>
+      </div>
+    </>}
+    {error && <p className="wdraft-error">{error}</p>}
+  </section>;
 }
 
 /** The plan's own verdict, from its status word and its steps. A plan that can
@@ -651,6 +790,7 @@ export default function WorkThread() {
           </>}
         </p>
         {s.brief?.content && <BriefCard brief={s.brief} />}
+        {explore && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
         <ChatList>
         {s.messages.map((m) => <React.Fragment key={m.id}>
           {m.role === 'user' ? (() => {
@@ -676,7 +816,7 @@ export default function WorkThread() {
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <ChatTurn role="agent" className="activity" aria-live="polite">
           <span className="pulse" aria-hidden="true" />
-          <span>{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</span>
+          <span>{s.activeAction?.kind === 'draft' ? 'Writing the draft from the brief…' : s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</span>
         </ChatTurn>}
         {queued && <ChatNote className="work-pending">Queued — waiting for the agent to pick this up.</ChatNote>}
         {retrying && <ChatNote className="work-pending">The agent was interrupted. Orbit will retry automatically.</ChatNote>}

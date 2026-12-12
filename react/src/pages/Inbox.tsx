@@ -6,6 +6,7 @@ import { plainText } from '../plain-text.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
 import { EvaluationView } from '../evaluation-ui';
+import { CopyId } from '../copy-id';
 import '../inbox.css';
 
 /* Inbox is a triage queue, not a decision form. Two outcomes: Move to Work, or
@@ -137,7 +138,10 @@ export default function Inbox() {
           <h2 className="ib-title">{item.title}</h2>
         </div>
         {item.summary ? <p className="ib-summary">{item.summary}</p> : null}
-        <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+        <div className="ib-metarow">
+          <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+          <CopyId id={item.orbit_id || item.id} kind="inbox item" />
+        </div>
         <div className="ib-actions">
           <button type="button" className="ib-btn primary" disabled={Boolean(busy[k]) || item.status === 'submitted'}
             onClick={() => move(item)}>{busy[k] === 'work' ? 'Opening…' : 'Move to Work'}</button>

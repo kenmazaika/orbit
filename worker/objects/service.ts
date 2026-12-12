@@ -55,6 +55,30 @@ export async function getObject(db: Db, principal: Principal, id: string) {
   return row ? hydrate(row) : null;
 }
 
+/**
+ * Resolve the identifier a person actually has in hand.
+ *
+ * Every surface hands out one stable id — a UUID for a dispatch or inbox item, the
+ * external slug for an artifact, `work_…` for a Work session. Only `id` used to
+ * resolve through `/objects/{id}`, so pasting the copied value into an agent chat
+ * failed for anything identified by its external id. This resolves id first, then
+ * external_id, then slug, always inside the caller's workspace.
+ *
+ * Ambiguity is not resolved by guessing: if two live objects in the workspace
+ * share the alias, the lookup returns null (the API reports not_found) rather
+ * than returning whichever row sorted first.
+ */
+export async function getObjectAny(db: Db, principal: Principal, idOrAlias: string) {
+  const byId = await getObject(db, principal, idOrAlias);
+  if (byId) return byId;
+  const rows = await all(db,
+    `SELECT * FROM obj_objects
+      WHERE workspace_id = ? AND deleted_at IS NULL AND (external_id = ? OR slug = ?)
+      ORDER BY created_at ASC LIMIT 2`,
+    principal.workspaceId, idOrAlias, idOrAlias);
+  return rows.length === 1 ? hydrate(rows[0]) : null;
+}
+
 export async function getObjectByExternal(db: Db, principal: Principal, kind: string, externalId: string) {
   const row = await first(db,
     'SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND external_id = ? AND deleted_at IS NULL',

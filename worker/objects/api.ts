@@ -4,7 +4,7 @@
 import { resolveStorageMode } from './flags.js';
 import { handleArtifactPoc } from '../artifact-poc.js';
 import {
-  userPrincipal, ensureWorkspace, getObject, getObjectByExternal, resolveArtifact, listObjects, createObject,
+  userPrincipal, ensureWorkspace, getObject, getObjectAny, getObjectByExternal, resolveArtifact, listObjects, createObject,
   updateObject, createRevision, listRevisions, getRevision, addRelation, listRelations,
   attributeRevisionRequest,
   recordEvent, claimAction, heartbeatAction, progressAction, completeAction, failAction,
@@ -958,7 +958,7 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   const objOne = route.match(/^\/objects\/([^/]+)$/);
   if (objOne && request.method === 'GET') {
-    const object = await getObject(db, principal, decodeURIComponent(objOne[1]));
+    const object = await getObjectAny(db, principal, decodeURIComponent(objOne[1]));
     if (object && protectedReadDenied(principal, object.kind)) return err('human_only', 403);
     return object ? json({ object }) : err('not_found', 404);
   }
@@ -972,10 +972,10 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   const objRevs = route.match(/^\/objects\/([^/]+)\/revisions$/);
   if (objRevs && request.method === 'GET') {
-    const target = await getObject(db, principal, decodeURIComponent(objRevs[1]));
+    const target = await getObjectAny(db, principal, decodeURIComponent(objRevs[1]));
     if (!target) return err('not_found', 404);
     if (protectedReadDenied(principal, target.kind)) return err('human_only', 403);
-    const revs = await listRevisions(db, principal, decodeURIComponent(objRevs[1]));
+    const revs = await listRevisions(db, principal, target.id);
     return revs ? json({ revisions: revs }) : err('not_found', 404);
   }
   if (objRevs && request.method === 'POST') {

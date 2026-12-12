@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
 import { Markdown, fmtDateTime, fmtDate, esc } from '../lib';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
+import { CopyId } from '../copy-id';
 import NavMenu from '../components/NavMenu';
 import { ChatTurn, ChatComposer, ChatStatus } from '../chat-ui';
 import { WorkBadge } from '../components/PrimaryNav';
@@ -519,7 +520,8 @@ export default function ArtifactDetail() {
     <main className="wrap">
       <h1 id="title">{s.article.title}</h1>
       <div className="metarow"><span className="chip">V{selected?.number || currentNumber}</span>
-        <span>{fmtDateTime(selected?.created_at)}</span><span>{wordCount.toLocaleString()} words</span></div>
+        <span>{fmtDateTime(selected?.created_at)}</span><span>{wordCount.toLocaleString()} words</span>
+        <CopyId id={s.article.id} kind="artifact" className="copyid--artifact-head" /></div>
       {s.masthead && <figure className={`mhead${mastheadOpen ? ' open' : ''}`}>
         <button className="mhead-toggle" type="button" onClick={() => setMastheadOpen((v) => !v)} aria-expanded={mastheadOpen} aria-label={mastheadOpen ? 'Collapse masthead' : 'Expand masthead'}>
           <img src={`/api/v1/images/${s.masthead.id}`} alt="Masthead" />

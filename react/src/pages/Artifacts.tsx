@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ArtifactRow } from '../api';
 import { fmtDate } from '../lib';
+import { CopyId } from '../copy-id';
 
 export default function Artifacts() {
   const nav = useNavigate();
@@ -49,5 +50,6 @@ export default function Artifacts() {
     <div className="alist">{isLoading ? <p className="aempty">Loading…</p> : shown.length === 0 ? <p className="aempty">No {tab} artifacts.</p> :
       shown.map((a) => <article className="acard" key={a.id}><Link className="amain" to={`/artifacts/${a.id}`} state={{ from: `/artifacts${tab === 'closed' ? '?tab=closed' : ''}`, scroll: window.scrollY }}>
         <span className="atitle">{a.title}</span><span className="ameta"><span className="achip">V{a.current_number || 1}</span>
-          <span>{fmtDate(a.updated_at)}</span></span></Link></article>)}</div></div>;
+          <span>{fmtDate(a.updated_at)}</span></span></Link>
+        <CopyId id={a.id} kind="artifact" className="copyid--artifact-card" /></article>)}</div></div>;
 }

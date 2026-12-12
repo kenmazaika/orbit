@@ -9,6 +9,8 @@ import '@fontsource/ibm-plex-mono';
 import '../../src/styles/global.css';
 import './work.css';
 import './react.css';
+import './chat.css';
+import './plan.css';
 import './workflows.css';
 import './feedback.css';
 

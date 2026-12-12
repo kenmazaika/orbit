@@ -7,6 +7,7 @@ import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import NavMenu from '../components/NavMenu';
 import Dock from '../components/Dock';
 import { MastheadNav } from '../components/PrimaryNav';
+import { ChatList, ChatTurn, ChatNote, ChatComposer, ChatStatus } from '../chat-ui';
 
 type WorkMode = 'guided' | 'explore';
 export type WorkflowOption = { skill: string; label: string; description?: string; workflow: 'explore' | 'artifact' };
@@ -173,22 +174,102 @@ function BriefCard({ brief }: { brief: WorkBrief }) {
   </details>;
 }
 
-function PlanCard({ plan, onAccept, onChange, busy, canAccept, statusLabel }: {
-  plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean; statusLabel?: string;
+/** The plan's own verdict, from its status word and its steps. A plan that can
+ *  be approved is Proposed even if the stored status has not caught up; a plan
+ *  with a blocked step is Blocked no matter what else it says. */
+function planVerdict(plan: WorkPlan, canAccept: boolean, workState: string): { cls: string; label: string } {
+  const steps = plan.steps || [];
+  const done = steps.filter((s) => s.status === 'done').length;
+  const status = String(plan.status || '');
+  // Only a plan that can actually be approved is "proposed" — the stored status
+  // can lag the session, and advertising approval that cannot happen is worse
+  // than showing nothing.
+  if (canAccept) return { cls: 'proposed', label: 'Proposed' };
+  if (steps.length > 0 && done === steps.length) return { cls: 'completed', label: 'Completed' };
+  // One blocked step does not stop a plan that is still being worked: say what
+  // is happening, and let the blocked section carry the exception.
+  if (workState === 'blocked') return { cls: 'blocked', label: 'Blocked' };
+  if (steps.some((s) => s.status === 'active') || workState === 'working') return { cls: 'in-progress', label: 'In progress' };
+  if (steps.some((s) => s.status === 'blocked')) return { cls: 'blocked', label: 'Blocked' };
+  if (status === 'accepted' || status === 'applied' || workState !== 'awaiting_direction') return { cls: 'approved', label: 'Approved' };
+  return { cls: 'proposed', label: 'Proposed' };
+}
+
+function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
+  plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean; workState: string;
 }) {
-  return <section className="wplan" aria-label="Plan">
-    <div className="wplan-head"><span className="wplan-kicker">Plan · rev {plan.revision}</span>
-      {statusLabel ? <span className={`wplan-status ${statusLabel}`}>{statusLabel}</span> : null}</div>
-    {plan.goal && <h2 className="wplan-goal">{plan.goal}</h2>}
-    <ol className="wplan-steps">{plan.steps.map((s, i) => <li key={s.id || i} className="wstep">
-      <span className="wstep-dot" aria-hidden="true" />
-      <div><b>{s.title}</b>{s.detail && <span className="wstep-detail">{s.detail}</span>}</div>
-    </li>)}</ol>
-    {plan.rationale && <p className="wplan-why">{plan.rationale}</p>}
-    {canAccept && <div className="wplan-actions">
-      <button type="button" className="primary" onClick={onAccept} disabled={busy}>Sounds good</button>
-      <button type="button" className="ghost" onClick={onChange} disabled={busy}>Change approach</button>
+  const [showAll, setShowAll] = React.useState(false);
+  const steps = plan.steps || [];
+  const verdict = planVerdict(plan, canAccept, workState);
+  const done = steps.filter((s) => s.status === 'done').length;
+  const blocked = steps.filter((s) => s.status === 'blocked');
+  const active = steps.find((s) => s.status === 'active');
+  const next = active || steps.find((s) => s.status !== 'done' && s.status !== 'blocked');
+  const first = steps.find((s) => s.status !== 'done');
+  // The one line that says what happens if the person does nothing: it is the
+  // difference between a plan that reads well and a plan someone can act on.
+  const nextLine = canAccept
+    ? ''
+    : active ? `Now: ${active.title}`
+      : next ? `Next: ${next.title}`
+        : steps.length > 0 && done === steps.length ? 'Every step in this plan is done.'
+          : '';
+  return <section className="plan" aria-label="Plan">
+    <div className="plan-head">
+      <span className="plan-kicker">Plan</span>
+      <span className={`plan-status ${verdict.cls}`} data-plan="status">{verdict.label}</span>
+      <span className="spacer" />
+      <span className="plan-rev">rev {plan.revision}</span>
+    </div>
+
+    {plan.goal && <h2 className="plan-goal" data-plan="goal">{plan.goal}</h2>}
+
+    <p className="plan-meta" data-plan="next">
+      {steps.length} step{steps.length === 1 ? '' : 's'} · {done} done
+      {blocked.length ? ` · ${blocked.length} blocked` : ''}
+      {nextLine ? <>{' · '}<b>{nextLine}</b></> : null}
+    </p>
+
+    {blocked.length > 0 && <div className="plan-block" data-plan="risks">
+      <span className="plan-block-label">{blocked.length === 1 ? 'Blocked' : 'Blocked steps'}</span>
+      {blocked.map((s, i) => <p key={s.id || i}>
+        <b>{s.title}</b>
+      </p>)}
     </div>}
+
+    <ol className="plan-steps">
+      {steps.map((s, i) => {
+        const st = s.status || 'pending';
+        const stateWord = st === 'done' ? '✓' : st === 'active' ? 'now' : st === 'blocked' ? 'blocked' : '';
+        const showDetail = !!s.detail && (showAll || st === 'active' || st === 'blocked');
+        return <li key={s.id || i} className={`plan-step is-${st}`}>
+          <span className="plan-step-num" aria-hidden="true">{i + 1}</span>
+          <span className="plan-step-title">{s.title}</span>
+          <span className="plan-step-state">{stateWord}</span>
+          {showDetail && <p className="plan-detail">{s.detail}</p>}
+        </li>;
+      })}
+    </ol>
+
+    {canAccept && <div className="plan-approve" data-plan="approval">
+      <p className="plan-approve-line">Approving starts this plan. <b>Nothing runs until you do.</b></p>
+      <p className="plan-approve-what">
+        First: {first ? first.title : 'the first step above'}.
+        {' '}You can redirect after any step, and Stop ends it.
+      </p>
+      <div className="plan-approve-actions">
+        <button type="button" className="primary" onClick={onAccept} disabled={busy}>Sounds good — start it</button>
+        <button type="button" className="ghost" onClick={onChange} disabled={busy}>Change approach</button>
+      </div>
+    </div>}
+
+    <div className="plan-foot">
+      {plan.rationale
+        ? <details className="plan-why"><summary>Why this plan</summary><p>{plan.rationale}</p></details>
+        : <span />}
+      {steps.some((s) => s.detail) && <button type="button" className="plan-toggle" aria-pressed={showAll}
+        onClick={() => setShowAll((v) => !v)}>{showAll ? 'Hide step details' : 'Step details'}</button>}
+    </div>
   </section>;
 }
 
@@ -354,7 +435,28 @@ export default function WorkThread() {
   React.useEffect(() => {
     if (!s || initialized.current === id) return;
     initialized.current = id;
-    const jump = () => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; };
+    const jump = () => {
+      const el = scroller.current; if (!el) return;
+      // A plan that is waiting on the person is the reason the session is open:
+      // land on it rather than on the last line of the thread, so the goal, the
+      // steps and the approval are in the first paint. The same is true of a plan
+      // that ends the thread (the agent's last act was to plan): landing at the
+      // bottom of a tall plan hides its heading, and a plan whose heading the
+      // reader cannot see is a plan they have to scroll to identify.
+      const plan = el.querySelector('[aria-label="Plan"]');
+      if (plan) {
+        const planTop = plan.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+        const planBottom = planTop + plan.getBoundingClientRect().height;
+        const endsThread = el.scrollHeight - planBottom < 80;
+        if (endsThread || (s.currentPlan && String(s.currentPlan.status) === 'proposed')) {
+          el.scrollTop = Math.max(0, planTop - 8);
+          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+          return;
+        }
+      }
+      el.scrollTop = el.scrollHeight;
+      setAtBottom(true);
+    };
     requestAnimationFrame(jump); const t = setTimeout(jump, 180); return () => clearTimeout(t);
   }, [s, id]);
   React.useEffect(() => {
@@ -488,15 +590,12 @@ export default function WorkThread() {
   const resultsByAction = new Map(allResults.filter((r: any) => r && r.actionId).map((r: any) => [r.actionId, r]));
   const latestResult = allResults.length ? allResults[allResults.length - 1] : null;
   const isLatestResult = (r: any) => Boolean(r) && r === latestResult;
-  const canAccept = !explore && w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
   // A plan may only claim "proposed" while approval is actually possible. A plan
   // that was executed is persisted as applied; older rows that still say
   // proposed are rendered without an approval claim instead of advertising a
-  // button that cannot exist.
-  const currentPlanStatus = String(s.currentPlan?.status || '');
-  const planStatusLabel = currentPlanStatus === 'accepted' || currentPlanStatus === 'applied'
-    ? currentPlanStatus
-    : (canAccept ? 'proposed' : '');
+  // button that cannot exist. PlanCard derives the visible verdict from both the
+  // stored status and the steps, so this is the single approval gate.
+  const canAccept = !explore && w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
   const lastActionFailure = !running && !queued && !retrying && s.lastAction && (
     s.lastAction.status === 'failed'
     || (s.lastAction.status === 'stale' && (s.lastAction.attempts ?? 0) >= (s.lastAction.maxAttempts ?? 3))
@@ -545,32 +644,42 @@ export default function WorkThread() {
           {w.genesis.captured_at ? ` · captured ${fmtDate(w.genesis.captured_at)}` : ''}
         </p>}
         {s.brief?.content && <BriefCard brief={s.brief} />}
+        <ChatList>
         {s.messages.map((m) => <React.Fragment key={m.id}>
-          {m.role === 'user' ? <div className={`wmsg user${(() => { const t = normalizeContent(m.text); return t.length > 600 || /^#{1,6}\s/m.test(t) ? ' doc' : ''; })()}`}><Markdown className="wmsg-body" body={m.text} /></div>
-            : m.role === 'system' ? <div className="wmsg system">{m.text}</div>
+          {m.role === 'user' ? (() => {
+            const t = normalizeContent(m.text);
+            const doc = t.length > 600 || /^#{1,6}\s/m.test(t);
+            return <ChatTurn role="user" className={doc ? 'doc' : ''}><Markdown body={m.text} /></ChatTurn>;
+          })()
+            : m.role === 'system' ? <ChatNote>{m.text}</ChatNote>
               : (() => {
                   const attached = m.actionId ? resultsByAction.get(m.actionId) : null;
                   const r = attached && !renderedResultActions.has(String(m.actionId)) ? attached : null;
                   if (r) renderedResultActions.add(String(m.actionId));
-                  if (!r) return <article className={`wmsg agent ${m.kind || ''}`}><Markdown body={m.text} /></article>;
+                  if (!r) return <ChatTurn role="agent" className={m.kind || ''}><Markdown body={m.text} /></ChatTurn>;
                   const older = !isLatestResult(r);
                   const block = <ResultBlock result={r} title={w.title} prose={m.text} older={older} />;
                   return older
                     ? <details className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
                     : block;
                 })()}
-          {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} statusLabel={planStatusLabel} />}
+          {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} />}
         </React.Fragment>)}
-        {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} statusLabel={planStatusLabel} />}
+        {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
-        {running && <div className="work-working"><span className="work-spinner" />{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</div>}
-        {queued && <div className="work-pending">Queued — waiting for the agent to pick this up.</div>}
-        {retrying && <div className="work-pending">The agent was interrupted. Orbit will retry automatically.</div>}
-        {lastActionFailure && !failureExplained && <div className="work-failed" role="status">
+        {running && <ChatTurn role="agent" className="activity" aria-live="polite">
+          <span className="pulse" aria-hidden="true" />
+          <span>{s.activeAction?.mode === 'explore' ? 'Thinking this through…' : s.activeAction?.mode === 'plan' ? 'Reading the source and building a plan…' : 'Working — progress will appear here.'}</span>
+        </ChatTurn>}
+        {queued && <ChatNote className="work-pending">Queued — waiting for the agent to pick this up.</ChatNote>}
+        {retrying && <ChatNote className="work-pending">The agent was interrupted. Orbit will retry automatically.</ChatNote>}
+        {lastActionFailure && !failureExplained && <ChatTurn role="agent" className="failed">
           The last step failed{s.lastAction?.error ? ` — ${s.lastAction.error}` : ''}. Nothing is running; reply below to start a new step.
-        </div>}
-        {!running && !queued && w.state === 'blocked' && <div className="work-pending">Nothing is running. Reply below to start the next step.</div>}
-        {w.pendingMode && <div className="work-pending">Switching to {w.pendingMode === 'explore' ? 'Explore' : 'Guided'} after the current step.</div>}
+        </ChatTurn>}
+        {!running && !queued && w.state === 'blocked' && <ChatNote className="work-pending">Nothing is running. Reply below to start the next step.</ChatNote>}
+        {w.pendingMode && <ChatNote className="work-pending">Switching to {w.pendingMode === 'explore' ? 'Explore' : 'Guided'} after the current step.</ChatNote>}
+        <div className="work-end" />
+        </ChatList>
         {orphanResults.map((r: any, i: number) => {
           const older = !isLatestResult(r);
           const key = r.actionId || r.at || `orphan-result-${i}`;
@@ -579,7 +688,6 @@ export default function WorkThread() {
             ? <details key={key} className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
             : <React.Fragment key={key}>{block}</React.Fragment>;
         })}
-        <div className="work-end" />
       </main>
     </div>
 
@@ -594,12 +702,20 @@ export default function WorkThread() {
         <button type="button" onClick={() => setPendingInteraction(null)} aria-label="Cancel answer">×</button>
       </div>}
       {w.feedbackPending && <div className="work-pending">Feedback queued — applying at the next safe step.</div>}
-      <div className="work-inputrow">
-        <textarea ref={input} rows={1} value={text} placeholder={w.state === 'cancelled' ? 'This session is stopped.' : w.state === 'completed' ? 'Reply to continue this completed session…' : explore ? 'Add a thought, challenge, or direction…' : running ? 'Redirect or add context — applies after the current step…' : 'Reply, redirect, or add context…'}
-          disabled={w.state === 'cancelled'} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(); }} />
-        <button type="button" className="work-send" onClick={send} disabled={busy || !text.trim() || w.state === 'cancelled'} aria-label="Send">→</button>
-      </div>
+      <ChatComposer
+        value={text}
+        onChange={setText}
+        onSend={send}
+        inputRef={input}
+        disabled={w.state === 'cancelled'}
+        busy={busy}
+        legend={explore ? 'Add a thought to this session' : 'Reply to this session'}
+        placeholder={w.state === 'cancelled' ? 'This session is stopped.' : w.state === 'completed' ? 'Reply to continue this completed session…' : explore ? 'Add a thought, challenge, or direction…' : running ? 'Redirect or add context — applies after the current step…' : 'Reply, redirect, or add context…'}
+        foot={running || queued || retrying
+          ? <ChatStatus state={running ? 'working' : ''} text={running ? 'Working' : queued ? 'Queued' : 'Retrying'}
+              timing={running && elapsed ? `${elapsed}s` : undefined} />
+          : undefined}
+      />
     </div>
 
     <Dock className="work-dock" />

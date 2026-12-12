@@ -1,0 +1,113 @@
+/* ── The plan ─────────────────────────────────────────────────────────────
+   A plan is a short document, not a dashboard: one heading, one status word,
+   a goal, the steps as single numbered lines, and the one thing that needs the
+   person's judgment. Detail sits behind an explicit disclosure. */
+
+.plan {
+  margin: 6px 0 20px; padding: 14px 0 2px;
+  border-top: 1px solid var(--line, #e8e1dc);
+}
+.plan-head { display: flex; align-items: center; gap: 8px; }
+.plan-kicker {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: .6rem; letter-spacing: .14em; text-transform: uppercase;
+  color: #6f6878;
+}
+.plan-status {
+  font-size: .68rem; line-height: 1; font-weight: 600;
+  border: 1px solid #e2d8f3; background: #f7f3fe; color: #6D35C5;
+  border-radius: 999px; padding: 4px 8px;
+}
+.plan-status.approved { border-color: #b9e3d4; background: #f2fbf7; color: #1f6f57; }
+.plan-status.in-progress { border-color: #d8ccef; background: #f7f3fe; color: #6D35C5; }
+.plan-status.completed { border-color: #cfe4d9; background: #f2f7f4; color: #3f6b57; }
+.plan-status.blocked { border-color: #efcaca; background: #fdf2f2; color: #a83b3b; }
+.plan-status.proposed { border-color: #d8ccef; background: #f7f3fe; color: #6D35C5; }
+.plan-head .spacer { flex: 1; }
+.plan-rev { font-size: .68rem; color: #8f8781; }
+
+.plan-goal {
+  font-family: var(--sans, 'Inter', system-ui, sans-serif);
+  font-size: 1.06rem; line-height: 1.32; font-weight: 600;
+  letter-spacing: -.01em; margin: 6px 0 5px; color: var(--ink, #171619);
+}
+.plan-meta { margin: 0 0 8px; font-size: .78rem; line-height: 1.45; color: #6f6878; }
+.plan-meta b { font-weight: 600; color: #3d3746; }
+
+/* Risks / dependencies: only what the plan actually knows is stuck. */
+.plan-block { margin: 0 0 9px; padding-left: 10px; border-left: 2px solid #efcaca; }
+.plan-block-label {
+  display: block; font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: .56rem; letter-spacing: .12em; text-transform: uppercase; color: #a83b3b;
+}
+.plan-block p { margin: 2px 0 0; font-size: .85rem; line-height: 1.4; color: #3d3746; }
+.plan-block p + p { margin-top: 4px; }
+
+.plan-steps { list-style: none; margin: 0; padding: 0; }
+.plan-step {
+  display: grid; grid-template-columns: 22px 1fr auto; align-items: baseline;
+  column-gap: 8px; padding: 3px 0; font-size: .92rem; line-height: 1.4;
+}
+.plan-step-num {
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: .68rem; line-height: 1.45; text-align: right;
+  color: #9a938c; font-variant-numeric: tabular-nums;
+}
+.plan-step-title { font-weight: 500; color: var(--ink, #171619); }
+.plan-step.is-done .plan-step-title { color: #5d5651; font-weight: 400; }
+.plan-step.is-active .plan-step-title { font-weight: 650; }
+.plan-step.is-blocked .plan-step-title { font-weight: 650; }
+.plan-step.is-done .plan-step-num { color: #2f9e7f; }
+.plan-step.is-active .plan-step-num { color: #6D35C5; }
+.plan-step.is-blocked .plan-step-num { color: #a83b3b; }
+.plan-step-state {
+  font-size: .66rem; line-height: 1.45; letter-spacing: .01em;
+  color: #8f8781; white-space: nowrap;
+}
+.plan-step.is-active .plan-step-state { color: #6D35C5; font-weight: 600; }
+.plan-step.is-blocked .plan-step-state { color: #a83b3b; font-weight: 600; }
+.plan-step.is-done .plan-step-state { color: #2f9e7f; }
+.plan-detail {
+  grid-column: 2 / -1; margin: 2px 0 2px;
+  font-size: .8rem; line-height: 1.45; color: #6f6878;
+}
+.plan-more {
+  grid-column: 2 / -1; margin: 1px 0 0;
+  font-size: .76rem; color: #8f8781;
+}
+.plan-more summary { cursor: pointer; list-style: none; display: inline-block; }
+.plan-more summary::-webkit-details-marker { display: none; }
+.plan-more summary::after { content: ' ›'; }
+.plan-more[open] summary::after { content: ' ⌄'; }
+.plan-more p { margin: 4px 0 0; font-size: .8rem; line-height: 1.45; color: #6f6878; }
+
+/* What the person is being asked to decide, in words, next to the controls. */
+.plan-approve {
+  margin: 14px 0 0; padding: 11px 12px;
+  border: 1px solid #ddd0f4; border-radius: 10px; background: #fbf9ff;
+}
+.plan-approve-line { margin: 0 0 3px; font-size: .88rem; line-height: 1.45; color: #241f2b; }
+.plan-approve-line b { font-weight: 650; }
+.plan-approve-what { margin: 0; font-size: .82rem; line-height: 1.45; color: #5d5651; }
+.plan-approve-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+.plan-why { margin: 12px 0 0; font-size: .8rem; color: #6f6878; }
+.plan-why summary { cursor: pointer; color: #6f6878; }
+.plan-why p { margin: 4px 0 0; line-height: 1.5; }
+
+.plan-foot {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid #f1ede9;
+  font-size: .78rem; color: #6f6878;
+}
+.plan-foot b { color: #3d3746; font-weight: 600; }
+.plan-toggle {
+  margin-left: auto; background: none; border: 0; padding: 0; cursor: pointer;
+  font: inherit; font-size: .76rem; color: #6D35C5;
+}
+
+@media (max-width: 430px) {
+  .plan-goal { font-size: 1rem; }
+  .plan-step { font-size: .9rem; }
+  .plan-step-state { font-size: .62rem; }
+}

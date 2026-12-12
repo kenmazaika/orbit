@@ -5,6 +5,7 @@ import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
 import { Markdown, fmtDateTime, fmtDate, esc } from '../lib';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import NavMenu from '../components/NavMenu';
+import { ChatTurn, ChatComposer, ChatStatus } from '../chat-ui';
 import { WorkBadge } from '../components/PrimaryNav';
 
 const TERMINAL = ['completed', 'failed', 'stale', 'cancelled'];
@@ -582,14 +583,14 @@ export default function ArtifactDetail() {
               }
               const mine = /human|user|owner/i.test(it.role || '');
               const atts = it.requestId ? (s?.images || []).filter((a) => a.request_id === it.requestId) : [];
-              return <div key={it.id} className={`bubble ${mine ? 'me' : 'them'}`}>
+              return <ChatTurn key={it.id} role={mine ? 'user' : 'agent'}>
                 {mine ? <p>{it.text}</p> : <Markdown body={it.text || ''} />}
                 {atts.length > 0 && <div className="bubble-att">
                   {atts.map((a) => <a key={a.id} href={`/api/v1/images/${a.id}`} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
                     <img src={`/api/v1/images/${a.id}`} alt={a.filename} loading="lazy" />
                   </a>)}
                 </div>}
-              </div>;
+              </ChatTurn>;
             })}
             {active && !TERMINAL.includes(active.status) && <div className="bubble them activity" aria-live="polite">
               <span className="pulse" aria-hidden="true" />
@@ -625,24 +626,26 @@ export default function ArtifactDetail() {
                 </div>;
               })}
             </div>}
-            <div className="convo-input">
-              <button className="plus" type="button" title="Attach image" aria-label="Attach image" onClick={() => { setUploadMasthead(false); fileRef.current?.click(); }}>+</button>
-              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => upload(e.target.files)} />
-              <textarea ref={composerRef} rows={1} placeholder="Message or feedback…" value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(); }}
-                disabled={!!s.article.closed_at} />
-              <button className="send" type="button" aria-label="Send" onClick={() => send()}
-                disabled={busy || !!s.article.closed_at || (!text.trim() && !workflow)}>→</button>
-            </div>
-            <div className="convo-foot">
-              <span className={`dot ${statusView.cls}`} />
-              <span>{statusView.text}{statusView.timing ? ` · ${statusView.timing}` : ''}</span>
-              <span className="spacer" />
-              <button type="button" className="tray-toggle" onClick={() => setTrayOpen((v) => !v)} aria-expanded={trayOpen}>
-                {tray.length} image{tray.length === 1 ? '' : 's'}
-              </button>
-            </div>
+            <ChatComposer
+              className="convo-chat"
+              value={text}
+              onChange={setText}
+              onSend={() => send()}
+              inputRef={composerRef}
+              disabled={!!s.article.closed_at}
+              busy={busy}
+              allowEmpty={!!workflow}
+              legend="Message or feedback"
+              placeholder="Message or feedback…"
+              left={<>
+                <button className="plus chat-plus" type="button" title="Attach image" aria-label="Attach image" onClick={() => { setUploadMasthead(false); fileRef.current?.click(); }}>+</button>
+                <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => upload(e.target.files)} />
+              </>}
+              foot={<ChatStatus state={statusView.cls as any} text={statusView.text} timing={statusView.timing}
+                right={<button type="button" className="tray-toggle" onClick={() => setTrayOpen((v) => !v)} aria-expanded={trayOpen}>
+                  {tray.length} image{tray.length === 1 ? '' : 's'}
+                </button>} />}
+            />
             {active && TERMINAL.includes(active.status) && active.status === 'failed' && <div className="actionbar">
               <span className="actionbar-text">Failed: {active.error || 'unknown error'}</span>
               <button className="actionbar-btn" type="button" onClick={() => send(true)}>Retry</button>

@@ -1,0 +1,114 @@
+/* ── Shared chat primitives ───────────────────────────────────────────────
+   The Artifact conversation and Work (Explore / Guided) are one chat. These
+   rules were the Artifact chat's own; they now live here and both surfaces use
+   them. Body type, turn blocks and composer values are unchanged from the
+   reference so the reference does not move. */
+
+.chat-list {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 2px 0 10px;
+}
+
+/* A turn. `.them` = agent, `.me` = the person. */
+.bubble {
+  max-width: 84%; padding: 12px 13px; border-radius: 17px;
+  font-size: 15.5px; line-height: 1.5;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  color: #1e1c1a; background: #F4F2EF;
+}
+.bubble.me { align-self: flex-end; background: #EFE9FB; color: #241f2b; border-bottom-right-radius: 6px; max-width: 84%; }
+.bubble.them { align-self: stretch; background: #F4F2EF; color: #1e1c1a; border-bottom-left-radius: 6px; max-width: 97%; }
+/* An inbound document is content, not one giant lavender bubble. */
+.bubble.me.doc { align-self: stretch; max-width: 100%; background: transparent; padding: 0; margin: 0; font-size: .95rem; }
+.bubble.me.doc p { font-size: inherit; }
+.bubble.me p { font-size: 15.5px; line-height: 1.5; margin: 0; }
+.bubble > :first-child { margin-top: 0; }
+.bubble > :last-child { margin-bottom: 0; }
+.bubble p { margin: 0 0 .6em; }
+.bubble p:last-child { margin-bottom: 0; }
+.bubble ul + p, .bubble ol + p, .bubble p + ul, .bubble p + ol { margin-top: .45em; }
+.bubble li > p { margin: 0; }
+.bubble :where(h1, h2, h3, h4, h5, h6) { font-family: inherit; font-size: 15.5px; line-height: 1.4; font-weight: 650; margin: .8em 0 .3em; letter-spacing: 0; }
+.bubble ul, .bubble ol { margin: .4em 0; padding-left: 1.35em; }
+.bubble li { margin: .3em 0; }
+.bubble a { color: #6D35C5; }
+.bubble code { background: rgba(0,0,0,.055); padding: .1em .32em; border-radius: 5px; font-size: .86em; }
+.bubble table { width: 100%; border-collapse: collapse; margin: .5em 0; font-size: 14px; }
+.bubble th, .bubble td { border-bottom: 1px solid #e6e1db; padding: 6px 4px; text-align: left; }
+.bubble blockquote p:last-child { margin-bottom: 0; }
+.bubble pre { overflow-x: auto; background: #fff; border: 1px solid #eceae7; border-radius: 10px; padding: 10px; }
+.bubble blockquote { margin: .4em 0; padding-left: .8em; border-left: 3px solid #e4ded8; color: #55504b; }
+.bubble.activity { display: inline-flex; align-items: center; gap: 9px; color: #55504b; font-size: 14.5px; }
+.bubble.failed { background: #fdf0ee; color: #8a2f1f; }
+.bubble-att { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.bubble-att a { display: block; line-height: 0; border-radius: 9px; overflow: hidden; border: 1px solid rgba(0,0,0,.08); }
+.bubble-att img { width: 96px; height: 72px; object-fit: cover; display: block; }
+
+/* Agent Markdown renders inside .prose; reset it to conversation type, not
+   reading-view type. */
+.bubble .prose { max-width: none; font-size: 15.5px; line-height: 1.5; color: inherit; }
+.bubble .prose > :first-child { margin-top: 0; }
+.bubble .prose > :last-child { margin-bottom: 0; }
+.bubble .prose p { font-size: 15.5px; line-height: 1.5; margin: 0 0 .5em; }
+.bubble .prose h1, .bubble .prose h2, .bubble .prose h3,
+.bubble .prose h4, .bubble .prose h5, .bubble .prose h6 {
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  font-size: 15.5px; font-weight: 650; line-height: 1.35; letter-spacing: 0;
+  margin: .55em 0 .2em; padding-left: 0; border-left: 0; color: inherit;
+}
+.bubble .prose ul, .bubble .prose ol { margin: 0 0 .5em; padding-left: 1.1em; }
+.bubble .prose li { margin: 0 0 .18em; font-size: 15.5px; line-height: 1.5; }
+.bubble .prose li > p { margin: 0; }
+.bubble .prose li::marker { color: #9a938c; }
+.bubble .prose blockquote { margin: .5em 0; padding: 0 0 0 10px; border-left: 2px solid #e4ded8; font-family: inherit; font-style: normal; color: #55504b; }
+.bubble .prose pre { margin: .5em 0; padding: 10px 11px; font-size: 12.5px; line-height: 1.5; border-radius: 8px; }
+.bubble .prose pre code { font-size: 1em; }
+.bubble .prose code { font-size: .88em; }
+.bubble .prose table { font-size: 13.5px; margin: 0 0 .5em; }
+.bubble .prose th, .bubble .prose td { padding: 5px 6px; }
+.bubble .prose hr { margin: .8em 0; }
+
+/* The centred meta line: a revision event, a queue notice, an activity line. */
+.chat-note {
+  align-self: center; text-align: center;
+  color: #8f8781; font-size: 12.5px; line-height: 1.4;
+  padding: 1px 6px; margin: 0;
+}
+
+/* ── Composer ──────────────────────────────────────────────────────────── */
+.chat-input { display: flex; align-items: flex-end; gap: 8px; }
+.chat-field,
+.convo-input textarea {
+  flex: 1; resize: none; border: 1px solid #e8e1dc; border-radius: 18px;
+  padding: 9px 13px; min-height: 38px; max-height: 132px;
+  font: inherit; font-size: 16px; line-height: 1.35;
+  background: #fbfaf9; color: inherit;
+}
+.chat-field:focus,
+.convo-input textarea:focus { outline: none; border-color: #bfa9ea; box-shadow: 0 0 0 3px rgba(109,53,197,.08); }
+.chat-input .plus,
+.chat-input .chat-plus {
+  flex: none; width: 38px; height: 38px; border-radius: 50%;
+  border: 1px solid #e8e1dc; background: #fff; color: #6f6a65;
+  font-size: 1.25rem; line-height: 1; cursor: pointer;
+}
+.chat-send {
+  flex: none; width: 38px; height: 38px; border-radius: 50%; border: 0;
+  background: #6D35C5; color: #fff; font-size: 1rem; cursor: pointer;
+}
+.chat-send:disabled { opacity: .45; cursor: default; }
+.chat-foot {
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 4px 0; color: #8f8781; font-size: 12.5px;
+}
+.chat-foot .tray-toggle { color: #6D35C5; background: none; border: 0; font: inherit; font-size: 12.5px; cursor: pointer; }
+
+/* Touch widths (phones and touch tablets): 16px type so iOS does not zoom, and
+   44px targets for the two controls beside the field. Works for both surfaces
+   because both use these classes. */
+@media (max-width: 1023px) {
+  .chat-field, .convo-input textarea { font-size: 16px; min-height: 44px; }
+  .chat-input .plus, .chat-input .chat-plus,
+  .chat-send,
+  .convo-input .plus, .convo-input .send { width: 44px; height: 44px; }
+}

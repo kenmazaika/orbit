@@ -205,34 +205,6 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .work-title { font-family: var(--serif); font-weight: 600; font-size: clamp(1.6rem, 4.6vw, 2.35rem); line-height: 1.14; letter-spacing: -.022em; margin: 14px 0 6px; }
 .work-meta { font-size: .78rem; color: var(--muted); margin: 0 0 20px; }
 .work-meta a { color: inherit; }
-.wmsg { margin: 0 0 16px; }
-.wmsg.agent { font-family: var(--serif); font-size: 1.02rem; line-height: 1.72; }
-.wmsg.agent h1, .wmsg.agent h2, .wmsg.agent h3, .wmsg.agent h4 { font-family: var(--sans); letter-spacing: -.015em; line-height: 1.25; margin: 1.4em 0 .5em; }
-.wmsg.agent h1 { font-size: 1.35rem; } .wmsg.agent h2 { font-size: 1.18rem; } .wmsg.agent h3 { font-size: 1.04rem; }
-.wmsg.agent ul, .wmsg.agent ol { padding-left: 1.25em; }
-.wmsg.agent table { border-collapse: collapse; width: 100%; font-family: var(--sans); font-size: .82rem; }
-.wmsg.agent th, .wmsg.agent td { border-bottom: 1px solid var(--line); padding: 5px 6px; text-align: left; }
-.wmsg.agent blockquote { border-left: 2px solid #e6dcf4; margin: 10px 0; padding-left: 10px; color: var(--dim); }
-.wmsg.agent code { font-family: var(--mono); font-size: .84em; background: #f5f0fb; padding: .1em .3em; border-radius: 4px; }
-.wmsg.agent pre { font-family: var(--mono); font-size: .76rem; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; }
-.wmsg.user { margin-left: 44px; background: #f5f1fb; border-radius: 12px; padding: 8px 12px; font-size: .9rem; line-height: 1.5; color: #3d3746; }
-.wmsg.system { font-family: var(--mono); font-size: .58rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); text-align: center; margin: 14px 0; }
-.wplan { border: 1px solid #dfd3f3; background: #fff; border-radius: 14px; padding: 14px 16px; margin: 4px 0 20px; }
-.wplan-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.wplan-kicker { font-family: var(--mono); font-size: .56rem; letter-spacing: .14em; text-transform: uppercase; color: var(--violet); }
-.wplan-status { font-family: var(--mono); font-size: .56rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-.wplan-status.accepted { color: #2f8f74; }
-.wplan-goal { font-family: var(--serif); font-size: 1.22rem; line-height: 1.3; margin: 8px 0 12px; letter-spacing: -.01em; }
-.wplan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
-.wstep { display: flex; gap: 9px; font-size: .92rem; line-height: 1.45; }
-.wstep-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: #d8ccef; margin-top: 6px; }
-.wstep.done .wstep-dot { background: var(--mint); }
-.wstep.active .wstep-dot { background: var(--violet); }
-.wstep.blocked .wstep-dot { background: var(--red); }
-.wstep b { font-weight: 600; }
-.wstep-detail { display: block; color: var(--muted); font-size: .82rem; margin-top: 1px; }
-.wplan-why { font-size: .8rem; color: var(--muted); border-left: 2px solid #e6dcf4; padding-left: 9px; margin: 12px 0 0; }
-.wplan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .work-page .primary, .work-list .primary { background: var(--ink); color: #fff; border: 0; border-radius: 9px; padding: 8px 13px; font: inherit; font-size: .8rem; cursor: pointer; }
 .work-page .ghost, .work-list .ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 9px; padding: 8px 13px; font: inherit; font-size: .8rem; cursor: pointer; }
 .work-page button:disabled { opacity: .45; cursor: default; }
@@ -248,18 +220,13 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .wint-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .wint-free { display: flex; gap: 8px; align-items: flex-end; margin-top: 8px; }
 .wint-free textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; font: inherit; font-size: .86rem; background: #fff; }
-.work-working { display: flex; align-items: center; gap: 8px; font-size: .82rem; color: var(--muted); padding: 2px 0 18px; }
-.work-spinner { width: 12px; height: 12px; border: 2px solid #ddd6e8; border-top-color: var(--violet); border-radius: 50%; animation: workspin .8s linear infinite; }
-@keyframes workspin { to { transform: rotate(360deg); } }
 .wresult { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 14px; }
 .wresult h2 { font-family: var(--mono); font-size: .58rem; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
 .wresult ul { padding-left: 1.2em; font-size: .88rem; }
 .wresult-rem { font-size: .82rem; color: var(--muted); }
 .work-composer { flex: 0 0 auto; position: relative; background: var(--bg); border-top: 1px solid var(--line); padding: 7px 12px calc(7px + env(safe-area-inset-bottom, 0px)); }
-.work-inputrow { max-width: 760px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
-.work-inputrow textarea { flex: 1; resize: none; border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; font: inherit; font-size: .9rem; line-height: 1.4; background: #fff; max-height: 150px; }
-.work-send { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--ink); color: #fff; font-size: 1rem; cursor: pointer; }
-.work-pending { max-width: 760px; margin: 0 auto 4px; font-family: var(--mono); font-size: .56rem; letter-spacing: .06em; color: var(--muted); }
+.work-pending { max-width: 760px; margin: 0 auto 4px; font-size: 12.5px; line-height: 1.45; color: #8f8781; }
+.chat-note.work-pending { align-self: center; text-align: center; }
 .work-notice { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--dock, 58px) + 74px + var(--work-kb, 0px)); z-index: 46; background: #171619; color: #fff; font-size: .76rem; border-radius: 999px; padding: 7px 12px; max-width: 90vw; }
 .work-jump { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--dock, 58px) + 74px + var(--work-kb, 0px)); z-index: 44;
   background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; font: inherit; font-size: .76rem; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.06); }
@@ -457,18 +424,8 @@ body.artifact-body { overflow-x: clip; }
 .work-feed .work-item .feed-excerpt { margin: 0; color: var(--dim); font-size: .9rem; line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
-/* Inbound documents render as content, not as one giant purple bubble. */
-.wmsg.user.doc { background: transparent; padding: 0; margin-left: 0; }
-.wmsg.user .wmsg-body { white-space: normal; }
-.wmsg.user .wmsg-body p { margin: 0 0 .55em; }
-.wmsg.user .wmsg-body > :last-child { margin-bottom: 0; }
-.wmsg.user .wmsg-body h1, .wmsg.user .wmsg-body h2, .wmsg.user .wmsg-body h3 {
-  font-family: var(--sans); font-size: .98rem; line-height: 1.3; margin: .7em 0 .35em; letter-spacing: -.01em; }
-.wmsg.user .wmsg-body ul, .wmsg.user .wmsg-body ol { padding-left: 1.15em; margin: 0 0 .6em; }
-.wmsg.user .wmsg-body pre { background: #fff; border: 1px solid var(--line); border-radius: 8px;
-  padding: 9px; overflow-x: auto; font-family: var(--mono); font-size: .74rem; }
-.wmsg.user .wmsg-body code { font-family: var(--mono); font-size: .85em; background: #efe8fa;
-  padding: .1em .3em; border-radius: 4px; }
+/* Inbound documents render as content, not as one giant purple bubble.
+   The rule lives with the shared chat primitives (chat.css, .bubble.me.doc). */
 
 /* Manual steps: interpret the payload instead of printing JSON. */
 .wint-task { margin: 8px 0 6px; }
@@ -500,8 +457,8 @@ body.artifact-body { overflow-x: clip; }
 .wresult pre { overflow-x: auto; }
 
 /* Long technical content must not force horizontal page scroll. */
-.work-scroll, .wmsg, .wint, .wresult { max-width: 100%; }
-.wmsg pre, .wint pre, .wresult pre { max-width: 100%; }
+.work-scroll, .bubble, .wint, .wresult { max-width: 100%; }
+.bubble pre, .wint pre, .wresult pre { max-width: 100%; }
 
 /* Corrective pass ------------------------------------------------------- */
 .closed-pill { margin-left: 8px; font-family: var(--mono); font-size: .54rem; letter-spacing: .12em;
@@ -698,31 +655,6 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
   -webkit-overflow-scrolling: touch; padding: 4px 16px 14px;
   display: flex; flex-direction: column; gap: 10px; background: #fff;
 }
-.bubble { max-width: 84%; padding: 10px 13px; border-radius: 17px; font-size: 15.5px; line-height: 1.55; font-family: Inter, system-ui, -apple-system, sans-serif; }
-.bubble.me { align-self: flex-end; background: #EFE9FB; color: #241f2b; border-bottom-right-radius: 6px; }
-.bubble.them { align-self: flex-start; background: #F4F2EF; color: #1e1c1a; border-bottom-left-radius: 6px; }
-.bubble > :first-child { margin-top: 0; }
-.bubble > :last-child { margin-bottom: 0; }
-.bubble p { margin: 0 0 .6em; }
-.bubble p:last-child { margin-bottom: 0; }
-.bubble ul + p, .bubble ol + p, .bubble p + ul, .bubble p + ol { margin-top: .45em; }
-.bubble li > p { margin: 0; }
-.bubble :where(h1, h2, h3, h4, h5, h6) { font-family: inherit; font-size: 15.5px; line-height: 1.4; font-weight: 650; margin: .8em 0 .3em; letter-spacing: 0; }
-.bubble ul, .bubble ol { margin: .4em 0; padding-left: 1.35em; }
-.bubble li { margin: .3em 0; }
-.bubble a { color: #6D35C5; }
-.bubble code { background: rgba(0,0,0,.055); padding: .1em .32em; border-radius: 5px; font-size: .86em; }
-.bubble table { width: 100%; border-collapse: collapse; margin: .5em 0; font-size: 14px; }
-.bubble th, .bubble td { border-bottom: 1px solid #e6e1db; padding: 6px 4px; text-align: left; }
-.bubble blockquote p:last-child { margin-bottom: 0; }
-.bubble pre { overflow-x: auto; background: #fff; border: 1px solid #eceae7; border-radius: 10px; padding: 10px; }
-.bubble blockquote { margin: .4em 0; padding-left: .8em; border-left: 3px solid #e4ded8; color: #55504b; }
-.bubble.activity { display: inline-flex; align-items: center; gap: 9px; color: #55504b; }
-.bubble.failed { background: #fdf0ee; color: #8a2f1f; }
-.bubble-att { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.bubble-att a { display: block; line-height: 0; border-radius: 9px; overflow: hidden; border: 1px solid rgba(0,0,0,.08); }
-.bubble-att img { width: 96px; height: 72px; object-fit: cover; display: block; }
-
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: #6D35C5; animation: convo-pulse 1.15s ease-in-out infinite; flex: none; }
 @keyframes convo-pulse { 0%,100% { opacity: .3; transform: scale(.85); } 50% { opacity: 1; transform: scale(1); } }
 
@@ -754,7 +686,6 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 }
 .rev-event:active { background: #f4f1ee; }
 .rev-event .rev-dot { width: 6px; height: 6px; border-radius: 50%; background: #6D35C5; flex: none; }
-.bubble.activity { font-size: 14.5px; }
 
 /* ── Conversation typography + density pass (2026-11-24, v3) ───────────── */
 .convo-head { padding: 6px 18px 10px; }
@@ -764,39 +695,10 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 .convo-wf label { font-size: 12.5px; }
 .convo-wf select { font-size: 14px; }
 .convo-wf-chev { width: 12px; height: 12px; margin-top: -6px; }
-.convo-list { gap: 8px; padding: 2px 14px 10px; }
+.convo-list { gap: 8px; padding: 2px 14px 10px; display: flex; flex-direction: column; }
 
-.bubble { padding: 12px 13px; font-size: 15.5px; line-height: 1.5; }
-.bubble.them { align-self: stretch; max-width: 97%; }
-.bubble.me { max-width: 84%; }
-.bubble.me p { font-size: 15.5px; line-height: 1.5; margin: 0; }
 .rev-event { margin: 0; padding: 1px 6px; font-size: 12px; }
 
-/* Agent Markdown renders inside .prose; reset it to conversation type, not reading-view type. */
-.convo .prose { max-width: none; font-size: 15.5px; line-height: 1.5; color: inherit; }
-.convo .prose > :first-child { margin-top: 0; }
-.convo .prose > :last-child { margin-bottom: 0; }
-.convo .prose p { font-size: 15.5px; line-height: 1.5; margin: 0 0 .5em; }
-.convo .prose h1, .convo .prose h2, .convo .prose h3, .convo .prose h4, .convo .prose h5, .convo .prose h6 {
-  font-family: Inter, system-ui, -apple-system, sans-serif;
-  font-size: 15.5px; font-weight: 650; line-height: 1.35; letter-spacing: 0;
-  margin: .55em 0 .2em; padding-left: 0; border-left: 0; color: inherit;
-}
-.convo .prose ul, .convo .prose ol { margin: 0 0 .5em; padding-left: 1.1em; }
-.convo .prose li { margin: 0 0 .18em; font-size: 15.5px; line-height: 1.5; }
-.convo .prose li > p { margin: 0; }
-.convo .prose li::marker { color: #9a938c; }
-.convo .prose blockquote {
-  margin: .5em 0; padding: 0 0 0 10px; border-left: 2px solid #e4ded8;
-  font-family: inherit; font-style: normal; color: #55504b;
-}
-.convo .prose pre { margin: .5em 0; padding: 10px 11px; font-size: 12.5px; line-height: 1.5; border-radius: 8px; }
-.convo .prose pre code { font-size: 1em; }
-.convo .prose code { font-size: .88em; }
-.convo .prose table { font-size: 13.5px; margin: 0 0 .5em; }
-.convo .prose th, .convo .prose td { padding: 5px 6px; }
-.convo .prose hr { margin: .8em 0; }
-.convo-input textarea { padding: 9px 13px; border-radius: 18px; min-height: 38px; }
 
 /* ------------------------------------------- primary nav + return state --- */
 /* Accessible-only text: keeps icon/count affordances named without adding
@@ -842,8 +744,6 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
   border: 1px solid #EBC6C6; border-radius: 9px;
   background: #FBEEEE; color: #8A2C2C; font-size: .82rem; line-height: 1.45;
 }
-
-.wplan-status.applied { color: #2f8f74; }
 
 /* Focused controls under 16px make iOS Safari zoom. The Work creation box and
    the conversation workflow picker are defined in this file, so raise them here. */

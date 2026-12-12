@@ -439,15 +439,23 @@ export default function WorkThread() {
       const el = scroller.current; if (!el) return;
       // A plan that is waiting on the person is the reason the session is open:
       // land on it rather than on the last line of the thread, so the goal, the
-      // steps and the approval are in the first paint.
+      // steps and the approval are in the first paint. The same is true of a plan
+      // that ends the thread (the agent's last act was to plan): landing at the
+      // bottom of a tall plan hides its heading, and a plan whose heading the
+      // reader cannot see is a plan they have to scroll to identify.
       const plan = el.querySelector('[aria-label="Plan"]');
-      if (plan && s.currentPlan && String(s.currentPlan.status) === 'proposed') {
-        const top = plan.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 8;
-        el.scrollTop = Math.max(0, top);
-        setAtBottom(false);
-        return;
+      if (plan) {
+        const planTop = plan.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+        const planBottom = planTop + plan.getBoundingClientRect().height;
+        const endsThread = el.scrollHeight - planBottom < 80;
+        if (endsThread || (s.currentPlan && String(s.currentPlan.status) === 'proposed')) {
+          el.scrollTop = Math.max(0, planTop - 8);
+          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+          return;
+        }
       }
       el.scrollTop = el.scrollHeight;
+      setAtBottom(true);
     };
     requestAnimationFrame(jump); const t = setTimeout(jump, 180); return () => clearTimeout(t);
   }, [s, id]);

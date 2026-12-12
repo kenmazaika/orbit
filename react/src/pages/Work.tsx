@@ -821,7 +821,7 @@ export default function WorkThread() {
         </ChatTurn>}
         {queued && <ChatNote className="work-pending">Queued — waiting for the agent to pick this up.</ChatNote>}
         {retrying && <ChatNote className="work-pending">The agent was interrupted. Orbit will retry automatically.</ChatNote>}
-        {lastActionFailure && !failureExplained && <ChatTurn role="agent" className="failed">
+        {lastActionFailure && !failureExplained && <ChatTurn role="agent" className="failed work-failed">
           The last step failed{s.lastAction?.error ? ` — ${s.lastAction.error}` : ''}. Nothing is running; reply below to start a new step.
         </ChatTurn>}
         {!running && !queued && w.state === 'blocked' && <ChatNote className="work-pending">Nothing is running. Reply below to start the next step.</ChatNote>}

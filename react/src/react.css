@@ -811,8 +811,12 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 }
 
 /* A terminal failure that predates the settled failure message. The settled
-   path writes its own system line, so this only fills the historical gap. */
-.work-failed {
+   path writes its own system line, so this only fills the historical gap.
+   The notice is now a chat bubble (card 05 moved the thread onto ChatTurn), so
+   .bubble.failed supplies its surface; this legacy box only styles a bare
+   .work-failed that is not a bubble, and the class stays on the bubble as the
+   stable hook the hosted regression suite selects. */
+.work-failed:not(.bubble) {
   max-width: 760px; margin: 0 0 14px; padding: 9px 11px;
   border: 1px solid #EBC6C6; border-radius: 9px;
   background: #FBEEEE; color: #8A2C2C; font-size: .82rem; line-height: 1.45;

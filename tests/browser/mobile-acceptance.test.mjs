@@ -177,6 +177,48 @@ test('bottom nav is fixed, ordered Feed/Inbox/Artifacts/Work, with nothing under
   }
 });
 
+// Card 21 — the artifact detail page renders its own dock (Feed / Inbox /
+// Artifacts / Work). It is the phone's navigation, so from the app's 760px dock
+// breakpoint it must be gone and the page must not reserve space under it.
+// Captured at 1440x900 in the staging smoke: h 47, top 853, w 1440 — a phone
+// bar stretched across a desktop page.
+test('artifact detail shows its own dock only below the desktop breakpoint', { skip }, async () => {
+  const geometry = (page) => page.evaluate(() => {
+    const nav = document.querySelector('.artifact-page .nav');
+    const rect = nav ? nav.getBoundingClientRect() : null;
+    const style = nav ? getComputedStyle(nav) : null;
+    const bodyPad = parseFloat(getComputedStyle(document.body).paddingBottom);
+    return {
+      present: Boolean(nav),
+      display: style ? style.display : null,
+      bottom: rect ? Math.round(rect.bottom) : null,
+      height: rect ? Math.round(rect.height) : 0,
+      links: nav ? [...nav.querySelectorAll('a[href]')].map((a) => new URL(a.href).pathname) : [],
+      bodyPaddingBottom: Number.isFinite(bodyPad) ? Math.round(bodyPad) : 0,
+      innerHeight: window.innerHeight,
+    };
+  });
+
+  const desktop = await mobilePage(1440, 900);
+  await open(desktop, '/artifacts/obsidian-value');
+  const wide = await geometry(desktop);
+  assert.equal(wide.present, true, 'the artifact page stopped rendering its dock, so the phone has no bottom navigation');
+  assert.equal(wide.display, 'none', `the artifact dock renders ${wide.display} at 1440px; the shell dock is hidden from 760px`);
+  assert.equal(wide.height, 0, `the artifact dock is ${wide.height}px tall at 1440px`);
+  assert.equal(wide.bodyPaddingBottom, 0, `the artifact page reserves ${wide.bodyPaddingBottom}px under its content at 1440px for a dock it does not show`);
+  await desktop.close();
+
+  const phone = await mobilePage(390);
+  await open(phone, '/artifacts/obsidian-value');
+  const narrow = await geometry(phone);
+  assert.notEqual(narrow.display, 'none', 'the artifact dock is hidden at 390px, where it is the only bottom navigation');
+  assert.ok(narrow.height > 20, `the artifact dock is ${narrow.height}px tall at 390px`);
+  assert.ok(Math.abs(narrow.bottom - narrow.innerHeight) <= 2, `artifact dock bottom ${narrow.bottom} is not at the viewport bottom ${narrow.innerHeight} at 390px`);
+  assert.deepEqual(narrow.links, ['/', '/inbox', '/artifacts', '/work'], 'artifact dock order drifted at 390px');
+  assert.ok(narrow.bodyPaddingBottom > 0, 'the artifact page reserves no space for its dock at 390px');
+  await phone.close();
+});
+
 test('focused form controls are at least 16px on a phone', { skip }, async () => {
   const page = await mobilePage(390);
   const fontSize = (sel) => page.$eval(sel, (el) => parseFloat(getComputedStyle(el).fontSize));

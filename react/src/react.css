@@ -671,6 +671,17 @@ body.artifact-body { overflow-x: clip; }
 .artifact-page.convo-open .nav { display: none !important; }
 body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !important; }
 
+/* The artifact page's own dock (Feed / Inbox / Artifacts / Work) is the
+   phone's bottom navigation. The shell dock is hidden from 760px in
+   src/styles/global.css, and this element is the same surface under a
+   different selector — hide it at the same breakpoint and stop reserving the
+   space under the page for it. Below 760px, and while a conversation is open,
+   nothing changes. */
+@media (min-width: 760px) {
+  .artifact-page .nav { display: none; }
+  body.artifact-body { padding-bottom: 0 !important; }
+}
+
 .convo-fab {
   position: fixed; right: 16px;
   bottom: calc(72px + env(safe-area-inset-bottom)); z-index: 30;

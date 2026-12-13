@@ -264,6 +264,35 @@ test('a failed execution stays traceable, cannot be lost by a read, and is retry
   assert.equal(view.execution.status, 'succeeded');
 });
 
+// D2: a failed attempt whose action row exists but was never claimed (a queue
+// error, or a lease swept as failed before the bridge started) records attempt 0.
+// Retrying used to recompute attempt 1 and collide with that row's primary key —
+// 500 queue_failed, no retry path at all.
+test('a failed execution that never started is retried with a new attempt id', async () => {
+  const db = await fresh();
+  const item = await makeExecuteItem(db);
+  const first = await recordInboxOutcome(db, principal, item.id, { outcome: 'execute' });
+  // The first attempt's action row exists; the execution never reached a claim.
+  db.raw.prepare("UPDATE obj_agent_actions SET status = 'failed', error = 'queue timed out' WHERE id = ?").run(first.actionId);
+  db.raw.prepare("UPDATE obj_inbox_executions SET status = 'failed', error = 'queue timed out', attempt = 0 WHERE id = ?").run(first.execution.id);
+
+  const retry = await recordInboxOutcome(db, principal, item.id, { outcome: 'execute' });
+  assert.equal(retry.error, undefined, `retry was refused: ${retry.error} ${retry.message || ''}`);
+  assert.equal(retry.ok, true);
+  assert.equal(retry.execution.id, first.execution.id, 'one logical execution record');
+  assert.notEqual(retry.actionId, first.actionId, 'the retry reused the failed attempt id');
+  assert.match(retry.actionId, /_r2$/);
+
+  // Exactly one claimable action, and a second retry keeps moving forward.
+  assert.equal(db.raw.prepare("SELECT COUNT(*) n FROM obj_agent_actions WHERE status IN ('pending','stale')").get().n, 1);
+  db.raw.prepare("UPDATE obj_agent_actions SET status = 'failed', error = 'again' WHERE id = ?").run(retry.actionId);
+  db.raw.prepare("UPDATE obj_inbox_executions SET status = 'failed', error = 'again' WHERE id = ?").run(first.execution.id);
+  const third = await recordInboxOutcome(db, principal, item.id, { outcome: 'execute' });
+  assert.equal(third.error, undefined, `second retry was refused: ${third.error}`);
+  assert.match(third.actionId, /_r3$/);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM obj_inbox_executions').get().n, 1);
+});
+
 test('marking read after a failed execution keeps the failure on record', async () => {
   const db = await fresh();
   const item = await makeExecuteItem(db);

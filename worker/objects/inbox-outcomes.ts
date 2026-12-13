@@ -228,7 +228,22 @@ async function recordExecute(db: Db, principal: Principal, item: any, input: {
     });
   }
 
-  const attempt = retrying ? Number(existing.attempt || 0) + 1 : 1;
+  // The retry attempt number must be greater than every attempt already queued,
+  // not just every attempt that started. `existing.attempt` counts attempts that
+  // were claimed; an attempt that failed before a bridge claimed it (a queue error,
+  // an expired lease swept as failed) leaves `attempt` at 0 while its action row
+  // still holds the derived id. Retrying from 0 therefore regenerated attempt 1's
+  // id and hit the UNIQUE primary key (D2). A retry is never attempt 1, and it is
+  // always past the highest attempt row this execution already queued.
+  const queuedAttempts = retrying
+    ? Number((await first(db,
+      `SELECT COUNT(*) n FROM obj_agent_actions
+        WHERE workspace_id = ? AND object_id = ? AND action = 'inbox.decision'`,
+      principal.workspaceId, item.object_id))?.n || 0)
+    : 0;
+  const attempt = retrying
+    ? Math.max(Number(existing.attempt || 0) + 1, queuedAttempts + 1, 2)
+    : 1;
   const actionId = `action_inbox_exec_${item.object_id}${attempt > 1 ? `_r${attempt}` : ''}`;
   const idemKey = retrying
     ? `inbox:${item.object_id}:execute:r${attempt}`

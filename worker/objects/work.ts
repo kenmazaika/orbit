@@ -8,6 +8,7 @@ import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, r
 import type { Principal } from './service.ts';
 import { resolveWorkflow, listWorkflows } from './workflows.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
+import { absoluteLink } from './origin.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -1930,6 +1931,11 @@ function interactionLine(instruction: string) {
 
 export async function moveInboxToWork(db: Db, principal: Principal, id: string, input: {
   choices?: string[]; instruction?: string;
+  /**
+   * The origin this deployment speaks for (see origin.ts). The genesis link is
+   * built from it, so a staging session never hands the person a production URL.
+   */
+  baseUrl?: string;
 }) {
   const item: any = await getInboxItem(db, principal, id);
   if (!item) return { error: 'not_found' as const };
@@ -1990,7 +1996,7 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     mode: 'guided',
     genesis: {
       type: 'inbox', ref: item.orbit_id, title: item.title,
-      url: `https://orbit.notesfromtheloop.com/inbox/`,
+      url: absoluteLink(input.baseUrl || '', '/inbox/'),
       snapshot: context, summary: item.summary || item.title,
     },
     idempotencyKey: `inbox:${item.object_id}`,

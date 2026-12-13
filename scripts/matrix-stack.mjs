@@ -22,8 +22,9 @@ import { makeDb, seedLegacy } from '../tests/objects/d1-shim.mjs';
 import { handleObjectsApi } from '../worker/objects/api.ts';
 import { userPrincipal, ensureWorkspace } from '../worker/objects/service.ts';
 import {
-  createObject, createRevision, resolveArtifact, appendMessage,
+  createObject, createRevision, resolveArtifact, appendMessage, claimAction,
 } from '../worker/objects/service.ts';
+import { getWork, applyAgentResult } from '../worker/objects/work.ts';
 import { backfillArtifacts } from '../worker/objects/migrate.ts';
 import { setEvaluationEnabled, createEvaluationBatch, submitEvaluationItem, submitEvaluationPair } from '../worker/objects/evaluation.ts';
 
@@ -152,6 +153,15 @@ const inbox = [
     label: 'Review', body: 'Worth ten minutes before it ships.',
   },
   {
+    // The shipped starter FYI, verbatim: a multi-paragraph note that must be
+    // readable in the Inbox (D01), not just its one-line summary.
+    type: 'message', title: 'How Inbox and Feed divide the work', label: 'Welcome',
+    summary: 'Feed is where research and discoveries land. Inbox is only what needs a decision from you.',
+    body: 'Your agent leaves everything it finds in Feed: the market note, the competitor scan, the reading it did overnight. You read it when you want to.\n\n'
+      + 'Inbox is narrower on purpose. Something only lands here when it needs you: read it, move it to Work so you and the agent can figure it out together, or — when the action is small, understood and reversible — approve it once and let the agent finish.\n\n'
+      + 'Nothing in this Inbox is urgent. Dismiss what you do not need.',
+  },
+  {
     type: 'decision', title: 'Renew the observability contract or move to the open-source stack',
     summary: 'The renewal is 22% up. Self-hosting costs a week of engineering and one on-call rotation.',
     label: 'Decision', body: 'Both are viable; the renewal deadline is the 14th.',
@@ -201,6 +211,38 @@ try {
   });
   workId = made?.work?.id || made?.work?.external_id || '';
 } catch (e) { console.error('work seed failed', e.message); }
+
+// A guided plan turn, so the session surface is reviewed with a real thread and a
+// plan awaiting approval. Driven through the same domain calls the bridge uses.
+if (workId) {
+  try {
+    const before = await getWork(db, principal, workId);
+    const actionId = before?.activeAction?.id;
+    if (actionId) {
+      const claim = await claimAction(db, principal, actionId, 'matrix-bridge');
+      await applyAgentResult(db, principal, workId, {
+        actionId, token: claim.token,
+        reply: [
+          'I read the scan and pulled out what changes a decision: the two enterprise renewals move to Q2, the pricing test is underpowered, and the hiring plan assumes a headcount we have not approved.',
+          'That is a lot for a five-minute read, so the plan below cuts it to one page: a headline, three movements, and the one thing the team has to decide this week.',
+          'Nothing has been sent or scheduled. Approve the plan and I will draft it, or tell me what to cut first.',
+        ].join('\n\n'),
+        state: 'awaiting_direction',
+        plan: {
+          goal: 'Produce a one-page market brief the team can read in five minutes, from this week\'s scan.',
+          rationale: 'The scan is 3,000 words and the decisions are buried; one page with three movements is what the team will actually read.',
+          steps: [
+            { title: 'Pull the three movements', detail: 'Renewals, pricing test, hiring plan — one line each, with the number that matters.' },
+            { title: 'Check the numbers against the source', detail: 'Only figures that appear in the scan, with the date they were captured.' },
+            { title: 'Write the headline', detail: 'One sentence the reader could repeat in a meeting.' },
+            { title: 'Cut to one page', detail: 'Nothing the team cannot act on this week survives.' },
+            { title: 'Name the one decision', detail: 'End on the thing that needs a decision, not a summary of everything.' },
+          ],
+        },
+      });
+    }
+  } catch (e) { console.error('work plan seed failed', e.message); }
+}
 
 // ----------------------------------------------------------------- Workflows ---
 const nextMorning = new Date();

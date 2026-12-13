@@ -439,3 +439,131 @@ test('tablet (768) keeps the same 44px targets as the phone', { skip }, async ()
   for (const h of await heights('.modes .mode')) assert.ok(h >= 44, `tablet Work mode control is ${h}px`);
   await page.close();
 });
+
+// ---------------------------------------------------------------------------
+// D01/D06/D07 — an informational Inbox item must be readable, copyable and
+// tappable. The defect: the FYI body lived only in the API response, and the
+// two FYI rows carried no Copy ID.
+// ---------------------------------------------------------------------------
+
+const srgb = (v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const luminance = (rgb) => {
+  const [r, g, b] = rgb.map(srgb);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const parseRgb = (value) => {
+  const m = /rgba?\(([^)]+)\)/.exec(String(value || ''));
+  if (!m) return null;
+  const parts = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+  if (parts.length < 3) return null;
+  // A fully transparent colour is not a surface: the reader sees what is behind it.
+  if (parts.length >= 4 && parts[3] === 0) return null;
+  return parts.slice(0, 3);
+};
+const contrast = (a, b) => {
+  const la = luminance(a); const lb = luminance(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+};
+
+test('an informational Inbox item shows its whole body, a Copy ID, and a 44px copy target', { skip }, async () => {
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    const page = await mobilePage(width, height);
+    await open(page, '/inbox');
+    const read = await page.evaluate(() => {
+      const article = [...document.querySelectorAll('article.ib-item--fyi')]
+        .find((a) => /How Inbox and Feed divide the work/.test(a.innerText || ''));
+      if (!article) return { found: false };
+      const body = article.querySelector('.ib-fyi-body');
+      const copy = article.querySelector('button.copyid');
+      const rect = copy ? copy.getBoundingClientRect() : null;
+      const color = copy ? getComputedStyle(copy).color : '';
+      const surface = getComputedStyle(article).backgroundColor;
+      return {
+        found: true,
+        bodyText: body ? body.innerText : '',
+        paragraphs: body ? body.innerText.split(/\n\s*\n/).filter((p) => p.trim()).length : 0,
+        hasCopy: Boolean(copy),
+        copyW: rect ? Math.round(rect.width) : 0,
+        copyH: rect ? Math.round(rect.height) : 0,
+        color,
+        surface,
+      };
+    });
+    assert.equal(read.found, true, `at ${width}px the informational item did not render`);
+    assert.match(read.bodyText, /Inbox is narrower on purpose/,
+      `at ${width}px an FYI renders its summary but not its body`);
+    assert.match(read.bodyText, /Nothing in this Inbox is urgent/, `at ${width}px the last paragraph is missing`);
+    assert.ok(read.paragraphs >= 3, `at ${width}px the body renders as ${read.paragraphs} paragraph(s), not 3`);
+    assert.equal(read.hasCopy, true, `at ${width}px an informational item has no Copy ID control`);
+
+    if (width < 760) {
+      assert.ok(read.copyH >= 44 && read.copyW >= 44,
+        `Copy ID touch target is ${read.copyW}x${read.copyH} at ${width}px`);
+    }
+    const fg = parseRgb(read.color);
+    const bg = parseRgb(read.surface) || [255, 255, 255];
+    assert.ok(fg, `Copy ID label colour could not be read (${read.color})`);
+    const ratio = contrast(fg, bg);
+    assert.ok(ratio >= 4.5, `Copy ID label contrast is ${ratio.toFixed(2)}:1, below WCAG AA 4.5:1`);
+    await page.close();
+  }
+});
+
+// D02 — the artifact page prints the title as its heading; a body that starts
+// with the same H1 must not print it a second time.
+test('artifact detail prints its title exactly once', { skip }, async () => {
+  const page = await mobilePage(1440, 900);
+  await open(page, '/artifacts/pricing-experiment-readout');
+  const seen = await page.evaluate(() => {
+    const heading = document.querySelector('main h1, h1#title');
+    const title = heading ? heading.textContent.trim() : '';
+    const article = document.querySelector('#article');
+    const bodyH1 = article ? article.querySelectorAll('h1').length : 0;
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const occurrences = title ? (document.body.innerText.match(new RegExp(escape(title), 'g')) || []).length : 0;
+    return { title, bodyH1, occurrences };
+  });
+  assert.ok(seen.title, 'no artifact title heading rendered');
+  assert.equal(seen.bodyH1, 0, 'the document body repeats the page title as its own H1');
+  assert.equal(seen.occurrences, 1, `the title "${seen.title}" appears ${seen.occurrences} times on the reading surface`);
+  await page.close();
+});
+
+// D03/D04 — a Work session opens on its title (not scrolled under the header),
+// and the composer is bounded by the thread's measure on a wide screen.
+test('a Work session opens on its title and keeps the composer in the thread column', { skip }, async () => {
+  const meta = await fetch(`${base}/__matrix`).then((r) => r.json());
+  const workId = meta.workId || meta.seeded?.workId;
+  assert.ok(workId, 'the fixture has no work session');
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    const page = await mobilePage(width, height);
+    await open(page, `/work/${workId}`);
+    const geometry = await page.evaluate(() => {
+      const rect = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? el.getBoundingClientRect() : null;
+      };
+      const header = rect('.work-top');
+      const title = rect('.work-title');
+      const main = rect('.work-main');
+      const composer = rect('.work-composer .chat-compose');
+      const scroller = document.querySelector('.work-scroll');
+      return {
+        titleTop: title ? Math.round(title.top) : null,
+        headerHeight: header ? Math.round(header.height) : 0,
+        mainWidth: main ? Math.round(main.width) : 0,
+        composerWidth: composer ? Math.round(composer.width) : 0,
+        scrollTop: scroller ? Math.round(scroller.scrollTop) : null,
+      };
+    });
+    assert.ok(geometry.titleTop !== null, `at ${width}px the session title did not render`);
+    assert.ok(geometry.titleTop >= geometry.headerHeight - 1,
+      `at ${width}px the title opens at ${geometry.titleTop}px, under the ${geometry.headerHeight}px header (scrollTop ${geometry.scrollTop})`);
+    assert.equal(geometry.scrollTop, 0, `at ${width}px the session did not open at the top`);
+    if (width >= 1024) {
+      assert.ok(geometry.composerWidth <= geometry.mainWidth + 32,
+        `composer is ${geometry.composerWidth}px against a ${geometry.mainWidth}px thread column`);
+    }
+    await page.close();
+  }
+});

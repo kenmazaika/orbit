@@ -204,6 +204,70 @@ async function planRows(db: Db, principal: Principal, sessionId: string) {
     principal.workspaceId, WORK_KINDS.plan, sessionId);
 }
 
+// ---- accepted plans that are still running (13e) ----------------------------
+//
+// A turn that arrives after a human accepted a plan is executing that plan. Told
+// nothing, the domain treated any plan object in it as a fresh proposal: revision
+// 1 was flipped to `superseded` with every step still `pending`, revision 2 landed
+// `proposed`, and the turn's result was withheld as "awaiting approval" — the
+// person who approved the plan got a second question and no evidence anything ran.
+
+function planStepsOf(data: any): any[] {
+  return Array.isArray(data?.steps) ? data.steps : [];
+}
+
+function stepKey(value: any) {
+  return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/[.…:;]+$/, '');
+}
+
+function planTextKey(value: any) {
+  return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** An accepted revision whose work is not finished: at least one step pending or
+ *  active. Once every step is terminal the plan is spent and a new plan is a
+ *  legitimate proposal, not progress on it. */
+function planInProgress(data: any) {
+  if (String(data?.status || '') !== 'accepted') return false;
+  const steps = planStepsOf(data);
+  return steps.some((s: any) => ['pending', 'active'].includes(String(s?.status || 'pending')));
+}
+
+/** The same plan said again: same step titles in the same order, and the same
+ *  goal when the turn bothered to send one. A restatement carries no new decision,
+ *  so it must not become a revision or move the approval gate. A plan with no
+ *  steps is never evidence of a different plan. */
+function planRestates(accepted: any, incoming: any) {
+  const before = planStepsOf(accepted).map((s: any) => stepKey(s?.title));
+  const after = planStepsOf(incoming).map((s: any) => stepKey(s?.title));
+  if (!after.length) return true;
+  if (before.length !== after.length) return false;
+  if (before.some((t, i) => t !== after[i])) return false;
+  const goal = planTextKey(incoming?.goal);
+  return !goal || goal === planTextKey(accepted?.goal);
+}
+
+/** Fold the progress a restating turn reports into the accepted revision. Only
+ *  forward movement is adopted: a turn that repeats `pending` cannot un-finish a
+ *  step the accepted plan already shows as active or done. */
+function applyPlanProgress(accepted: any, incoming: any) {
+  const incomingSteps = planStepsOf(incoming);
+  const steps = planStepsOf(accepted).map((s: any, i: number) => {
+    const match = incomingSteps.find((x: any) => stepKey(x?.title) === stepKey(s?.title)) || incomingSteps[i];
+    const next: any = { ...s };
+    if (match) {
+      const status = String(match.status || '');
+      if (['active', 'done', 'blocked'].includes(status)) next.status = status;
+      if (match.detail) next.detail = clean(String(match.detail), 2000);
+    }
+    return next;
+  });
+  const out: any = { ...accepted, steps };
+  if (incoming?.goal) out.goal = clean(String(incoming.goal), 2000);
+  if (incoming?.rationale) out.rationale = clean(String(incoming.rationale), 4000);
+  return out;
+}
+
 async function interactionRows(db: Db, principal: Principal, sessionId: string) {
   return all(db,
     `SELECT i.* FROM obj_objects i
@@ -904,6 +968,19 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
   if (d.status === 'accepted') return { ok: true, duplicate: true };
   if (session.data.state !== 'awaiting_direction') return { error: 'invalid_state' as const, state: session.data.state };
 
+  // Accepting a revision retires the acceptance it replaces. A cover revision is
+  // proposed while the accepted plan is still running (13e), so the old acceptance
+  // is only spent here — by a human choosing the replacement, never by the turn
+  // that proposed it.
+  for (const other of plans.slice(0, -1)) {
+    const od = parse(other.data_json, {});
+    if (String(od.status) !== 'accepted') continue;
+    await run(db,
+      'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify({ ...od, status: 'superseded', superseded_by: plan.external_id || plan.id, superseded_at: nowIso() }),
+      nowIso(), other.id);
+  }
+
   await run(db,
     'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
     JSON.stringify({ ...d, status: 'accepted', accepted_at: nowIso() }), nowIso(), plan.id);
@@ -1320,11 +1397,23 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   const interaction = input?.interaction && typeof input.interaction === 'object' ? input.interaction : null;
   const result = input?.result && typeof input.result === 'object' ? input.result : null;
   const nextState = WORK_STATES.includes(String(input?.state)) ? String(input.state) : null;
+  // A turn that arrives while an accepted plan still has steps pending or active is
+  // executing that plan. A plan object in it restates or revises the accepted
+  // revision; it is never evidence that a new plan needs approving. (13e)
+  const priorPlans = plan ? await planRows(db, principal, row.id) : [];
+  const latestPlanRow = priorPlans.length ? priorPlans[priorPlans.length - 1] : null;
+  const latestPlanData = latestPlanRow ? parse(latestPlanRow.data_json, {}) : null;
+  const acceptedInProgress = Boolean(latestPlanData && planInProgress(latestPlanData));
+  const planUpdatesAccepted = Boolean(acceptedInProgress && plan && planRestates(latestPlanData, plan));
+  const planRevisesAccepted = Boolean(acceptedInProgress && plan && !planUpdatesAccepted);
   // A plan in this turn is a NEW revision (created below with status 'proposed').
   // Its arrival is an approval gate, never evidence that work happened: the agent
   // may declare any state it likes, and it may also co-deliver a `result`. Neither
   // can make an unapproved plan executed. See D3 in the clean-room report.
-  const proposesPlan = plan !== null;
+  //
+  // The one exception is an accepted plan already in flight (13e): the person has
+  // approved, so the turn's plan is progress on that acceptance, not a new gate.
+  const proposesPlan = plan !== null && !acceptedInProgress;
   // The bridge may observe the agent's scheduler during a plan turn. A schedule it
   // changed before a human approved is a divergence the product must surface, not
   // silently accept (D3b).
@@ -1343,37 +1432,81 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
 
   let planId = session.data.plan_id || null;
   if (plan) {
-    const revisions = await planRows(db, principal, row.id);
-    const revision = revisions.length ? Number(parse(revisions[revisions.length - 1].data_json, {}).revision || revisions.length) + 1 : 1;
-    if (revisions.length) {
+    if (acceptedInProgress) {
+      // An accepted revision is never replaced by the turn that executes it. Progress
+      // folds into it in place; a genuinely different plan becomes the next revision
+      // with the accepted one left accepted until a human approves the replacement.
+      const merged = applyPlanProgress(latestPlanData, plan);
       await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
-        JSON.stringify({ ...parse(revisions[revisions.length - 1].data_json, {}), status: 'superseded' }),
-        nowIso(), revisions[revisions.length - 1].id);
+        JSON.stringify(merged), nowIso(), latestPlanRow!.id);
+      planId = latestPlanRow!.external_id || latestPlanRow!.id;
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.plan_progress', ?, ?, ?)`,
+        uuid(), principal.workspaceId, row.id, principal.id,
+        JSON.stringify({
+          action_id: actionId || null,
+          plan_id: planId,
+          revision: Number(latestPlanData?.revision || 1),
+          revision_proposed: planRevisesAccepted,
+        }), nowIso());
+      if (planRevisesAccepted) {
+        const at = nowIso();
+        const pid = uuid();
+        const revision = Number(latestPlanData?.revision || 1) + 1;
+        const steps = planStepsOf(plan).slice(0, 20).map((s: any, i: number) => ({
+          id: String(s.id || `s${i + 1}`),
+          title: clean(s.title || s.step || '', 300),
+          detail: clean(s.detail || s.description || '', 2000),
+          status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
+        }));
+        await batch(db, [
+          stmt(db,
+            `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
+             VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+            pid, principal.workspaceId, WORK_KINDS.plan, pid,
+            clean(plan.goal || row.title, 160),
+            JSON.stringify({ session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed' }),
+            at, at, principal.id),
+          stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+            VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
+          stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+            VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, latestPlanRow!.id, at),
+        ]);
+        planId = pid;
+      }
+    } else {
+      const revisions = priorPlans.length ? priorPlans : await planRows(db, principal, row.id);
+      const revision = revisions.length ? Number(parse(revisions[revisions.length - 1].data_json, {}).revision || revisions.length) + 1 : 1;
+      if (revisions.length) {
+        await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+          JSON.stringify({ ...parse(revisions[revisions.length - 1].data_json, {}), status: 'superseded' }),
+          nowIso(), revisions[revisions.length - 1].id);
+      }
+      const pid = uuid();
+      const at = nowIso();
+      const steps = Array.isArray(plan.steps) ? plan.steps.slice(0, 20).map((s: any, i: number) => ({
+        id: String(s.id || `s${i + 1}`),
+        title: clean(s.title || s.step || '', 300),
+        detail: clean(s.detail || s.description || '', 2000),
+        status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
+      })) : [];
+      await batch(db, [
+        stmt(db,
+          `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
+           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+          pid, principal.workspaceId, WORK_KINDS.plan, pid,
+          clean(plan.goal || row.title, 160),
+          JSON.stringify({ session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed' }),
+          at, at, principal.id),
+        stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+          VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
+      ]);
+      if (revisions.length) {
+        await run(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+          VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, revisions[revisions.length - 1].id, at);
+      }
+      planId = pid;
     }
-    const pid = uuid();
-    const at = nowIso();
-    const steps = Array.isArray(plan.steps) ? plan.steps.slice(0, 20).map((s: any, i: number) => ({
-      id: String(s.id || `s${i + 1}`),
-      title: clean(s.title || s.step || '', 300),
-      detail: clean(s.detail || s.description || '', 2000),
-      status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
-    })) : [];
-    await batch(db, [
-      stmt(db,
-        `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
-         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
-        pid, principal.workspaceId, WORK_KINDS.plan, pid,
-        clean(plan.goal || session.title, 160),
-        JSON.stringify({ session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed' }),
-        at, at, principal.id),
-      stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
-        VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
-    ]);
-    if (revisions.length) {
-      await run(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
-        VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, revisions[revisions.length - 1].id, at);
-    }
-    planId = pid;
   }
 
   let interactionId: string | null = null;
@@ -1421,6 +1554,12 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     // the session waits for a human — whatever state the agent declared and even
     // if the same turn carried a result. This is the D3 rule: a plan is never
     // evidence of execution.
+    patch.state = 'awaiting_direction';
+    patch.attention = true;
+  } else if (planRevisesAccepted) {
+    // A revision proposed on top of an accepted plan waits for the human, but the
+    // accepted revision stays accepted: its result is recorded and its steps are
+    // not orphaned. Accepting the revision retires the old acceptance. (13e)
     patch.state = 'awaiting_direction';
     patch.attention = true;
   } else if (nextState) {

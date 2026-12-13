@@ -136,6 +136,9 @@ function sessionView(row: any, awaitingReview = false) {
     feedbackPending: Boolean(d.feedback_pending),
     result: d.result || null,
     results: Array.isArray(d.results) ? d.results : [],
+    // D3b: schedules the bridge observed the agent change during an unapproved
+    // plan turn. Shown beside the plan so the divergence is never silent.
+    planSideEffects: d.plan_side_effects || null,
     autoCount: Number(d.auto_count || 0),
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
@@ -1317,6 +1320,20 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   const interaction = input?.interaction && typeof input.interaction === 'object' ? input.interaction : null;
   const result = input?.result && typeof input.result === 'object' ? input.result : null;
   const nextState = WORK_STATES.includes(String(input?.state)) ? String(input.state) : null;
+  // A plan in this turn is a NEW revision (created below with status 'proposed').
+  // Its arrival is an approval gate, never evidence that work happened: the agent
+  // may declare any state it likes, and it may also co-deliver a `result`. Neither
+  // can make an unapproved plan executed. See D3 in the clean-room report.
+  const proposesPlan = plan !== null;
+  // The bridge may observe the agent's scheduler during a plan turn. A schedule it
+  // changed before a human approved is a divergence the product must surface, not
+  // silently accept (D3b).
+  const reportedSideEffects = input?.sideEffects && typeof input.sideEffects === 'object'
+    ? input.sideEffects : null;
+  const planSideEffects = reportedSideEffects && (Array.isArray(reportedSideEffects.added) || Array.isArray(reportedSideEffects.removed))
+    ? { added: (reportedSideEffects.added || []).slice(0, 20), removed: (reportedSideEffects.removed || []).slice(0, 20) }
+    : null;
+  const hasPlanSideEffects = Boolean(planSideEffects && (planSideEffects.added.length || planSideEffects.removed.length));
 
   if (reply) {
     await appendMessage(db, principal, session, {
@@ -1399,17 +1416,35 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   if (interactionId) {
     patch.attention = true;
     patch.state = ({ authorization: 'awaiting_authorization', manual: 'awaiting_manual' } as any)[String(interaction.type)] || 'awaiting_feedback';
+  } else if (proposesPlan) {
+    // The gate. A plan proposed in this turn has not been accepted by anyone, so
+    // the session waits for a human — whatever state the agent declared and even
+    // if the same turn carried a result. This is the D3 rule: a plan is never
+    // evidence of execution.
+    patch.state = 'awaiting_direction';
+    patch.attention = true;
   } else if (nextState) {
     patch.state = nextState;
     patch.attention = !['working', 'completed', 'cancelled'].includes(nextState);
-  } else if (plan) {
-    patch.state = 'awaiting_direction';
-    patch.attention = true;
   } else {
     // Never leave a session in 'working' without an action. The default result is
     // an honest pause: the agent reported, and the ball is back with Ken.
     patch.state = 'awaiting_feedback';
     patch.attention = true;
+  }
+  if (hasPlanSideEffects) {
+    // The bridge saw the agent's schedule change during an unapproved plan turn.
+    // Store the divergence so the plan card can say what already happened, and keep
+    // the ball with the human.
+    patch.plan_side_effects = planSideEffects;
+    patch.attention = true;
+    await appendMessage(db, principal, session, {
+      role: 'system', kind: 'plan_side_effects',
+      text: `Before you approved the plan, the agent changed its own schedule (${[
+        ...planSideEffects!.added.map((j: any) => `added ${j.name || j.id || j}`),
+        ...planSideEffects!.removed.map((j: any) => `removed ${j.name || j.id || j}`),
+      ].join('; ')}). Nothing in Orbit treats that as approved. Review it before you continue.`,
+    });
   }
   if (['completed', 'cancelled'].includes(String(patch.state))) {
     patch.feedback_pending = false;
@@ -1432,6 +1467,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     }
   }
 
+  let resultWithheld = false;
   if (result) {
     const resultRow = {
       actionId: actionId || null,
@@ -1443,24 +1479,25 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       remaining: clean(result.remaining || '', 4000),
       at: nowIso(),
     };
-    const prior = Array.isArray(session.data.results) ? session.data.results : [];
-    patch.results = [...prior, resultRow].slice(-50);
-    patch.result = resultRow; // backward-compatible latest
-    // A plan that produced a result has been executed, whether or not anyone
-    // pressed "Sounds good" — but only when this turn is not still asking for
-    // approval. A plan that ends the turn in awaiting_direction is genuinely
-    // proposed and keeps its accept control. Accepted plans keep accepted.
-    if (planId && patch.state !== 'awaiting_direction') {
-      const planRow = (await planRows(db, principal, row.id))
-        .find((p) => (p.external_id || p.id) === planId);
-      if (planRow) {
-        const planData = parse(planRow.data_json, {});
-        if (planData.status === 'proposed') {
-          await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
-            JSON.stringify({ ...planData, status: 'applied', applied_at: nowIso() }), nowIso(), planRow.id);
-        }
-      }
+    if (proposesPlan) {
+      // The server refuses to treat a co-delivered result as execution of a plan
+      // no human accepted. Keep it as a proposal-side note only; `results` (which
+      // the UI and review surfaces read as what the agent did) stays untouched.
+      patch.withheld_result = { ...resultRow, withheld: true, reason: 'plan_awaiting_approval' };
+      resultWithheld = true;
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.result_withheld', ?, ?, ?)`,
+        uuid(), principal.workspaceId, row.id, principal.id,
+        JSON.stringify({ action_id: actionId || null, plan_id: planId, reason: 'plan_awaiting_approval' }), nowIso());
+    } else {
+      const prior = Array.isArray((session as any)?.data?.results) ? (session as any).data.results : [];
+      patch.results = [...prior, resultRow].slice(-50);
+      patch.result = resultRow; // backward-compatible latest
     }
+    // A plan is evidence of a decision, never of execution. Nothing in this turn
+    // advances it: only `acceptWorkPlan` (a signed-in human) sets `accepted`, and
+    // that is the terminal plan status. Rows written `applied` by the old rule are
+    // read as approved by the UI and are left untouched. (D3)
   }
 
   // ---- editorial draft: deliver, link, close — or stay open ------------------
@@ -1584,8 +1621,10 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   }
 
   // Explicit continuation: the agent can take the next turn without a human nudge.
-  // Bounded, and never against a closed session, queued feedback, or an open decision.
-  if (input?.continue === true && !interactionId) {
+  // Bounded, and never against a closed session, queued feedback, an open decision,
+  // or an unapproved plan — auto-continuing past the gate is the same bypass as
+  // executing from a result. (D3)
+  if (input?.continue === true && !interactionId && !proposesPlan) {
     const live = hydrate(await sessionRow(db, principal, row.id));
     const acts = await actionsFor(db, principal, row.id);
     const hasActive = acts.some((a) => ACTIVE_ACTION.includes(String(a.status)));
@@ -1610,7 +1649,15 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   }
   await resolvePendingMode(db, principal, row.id);
   const out = await getWork(db, principal, id);
-  return { ok: true, work: out?.work, interactionId, planId };
+  return {
+    ok: true,
+    work: out?.work,
+    interactionId,
+    planId,
+    // D3: the plan is the gate. A result that arrived with it was withheld, not
+    // executed, so the caller can never read this response as "the work is done".
+    ...(resultWithheld ? { warning: 'plan_awaiting_approval', resultWithheld: true } : {}),
+  };
 }
 
 // ------------------------------------------------------------------ routing ---
@@ -1720,6 +1767,10 @@ export async function handleWorkApi(
     let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
     const result = await applyAgentResult(db, principal, decodeURIComponent(resultRoute[1]), body);
     if ('error' in result) return bad(String((result as any).error), 409);
+    // A plan turn that also carried a result is accepted as a *plan*, not as an
+    // executed outcome: 202 tells the bridge the turn was recorded but the plan is
+    // still awaiting a human, and the result was withheld (D3).
+    if ((result as any).resultWithheld) return ok(result, 202);
     return ok(result);
   }
 

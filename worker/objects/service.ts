@@ -18,6 +18,7 @@ import {
   normalizeOutcome, outcomesFor, OUTCOME_LABELS, OUTCOME_SHORT_LABELS,
   type InboxOutcome,
 } from './inbox-policy.ts';
+import { verifyBoundedActionApplied, type ApplicationVerdict } from './inbox-verification.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -661,6 +662,12 @@ export async function progressAction(db: Db, principal: Principal, id: string, i
 
 export async function completeAction(db: Db, principal: Principal, id: string, input: {
   reply?: string; revisionId?: string; token?: string; dispositions?: unknown; assetId?: string;
+  /**
+   * Application proof from the runner (see inbox-verification.ts). Untrusted
+   * input: the product either checks the effect itself or requires the runner's
+   * attestation with the evidence it observed.
+   */
+  proof?: unknown;
 }) {
   const action = await first(db,
     'SELECT action, object_id, status, claim_token, input_json, request_kind FROM obj_agent_actions WHERE id = ? AND workspace_id = ?',
@@ -692,35 +699,97 @@ export async function completeAction(db: Db, principal: Principal, id: string, i
   if (action.action === 'inbox.decision' && action.object_id) {
     const actInput = json(action.input_json) || {};
     const object = await getObject(db, principal, action.object_id);
+    const executing = actInput.outcome === 'execute';
+    // An execution is recorded as executed only when the bounded action was
+    // actually applied. The verdict is computed here — from product state for a
+    // kind Orbit tracks, otherwise from the runner's attestation and a reply that
+    // does not report a refusal. The presence of a reply is not evidence of
+    // anything (t_3f391359: a `403 human_only` refusal was recorded succeeded).
+    const verdict: ApplicationVerdict | null = executing
+      ? await verifyBoundedActionApplied(db, principal, {
+          action: actInput.bounded_action || null, proof: input.proof, reply: input.reply,
+        })
+      : null;
+    const applied = Boolean(verdict?.ok);
+    const failureReason = clampText(
+      // The reason a human needs is why it was not accepted; for a reported
+      // refusal that is the agent's own words (the verdict carries them).
+      String(verdict?.message || '').trim() || String(input.reply || '').trim() || 'The action was not applied.', 800,
+    );
+    const verification = verdict
+      ? { ok: verdict.ok, source: verdict.source || null, code: verdict.code || null,
+          message: verdict.message || null, evidence: verdict.evidence || null }
+      : null;
+
     if (object) {
-      const outcome = actInput.outcome === 'execute' ? 'execute' : null;
-      await updateObject(db, principal, object.id, {
-        status: 'completed',
-        data: outcome
-          ? { outbox: true, completed_at: at, outcome, disposition: `Executed: ${clampText(actInput.bounded_action?.label || object.title, 300)}` }
-          : { outbox: true, completed_at: at, disposition: clampText(input.reply, 8000) },
-      });
-      await recordEvent(db, principal, {
-        objectId: object.id,
-        type: outcome ? 'inbox.executed' : 'inbox.completed',
-        payload: { action_id: id, execution_id: actInput.execution_id || null },
-      });
+      if (executing && !applied) {
+        // Nothing was applied, so the item is not done: it stays outstanding with
+        // the agent's own reason, and the durable record says failed. No
+        // "Executed:" disposition, no outbox, no success event.
+        await updateObject(db, principal, object.id, {
+          status: 'blocked',
+          data: { action_error: failureReason, execution_failed: true, outcome: 'execute' },
+        });
+        await recordEvent(db, principal, {
+          objectId: object.id, type: 'inbox.execution_failed',
+          payload: {
+            action_id: id, execution_id: actInput.execution_id || null,
+            code: verdict?.code || 'not_applied', verified: verdict?.source || null,
+          },
+        });
+      } else {
+        const outcome = executing ? 'execute' : null;
+        await updateObject(db, principal, object.id, {
+          status: 'completed',
+          data: outcome
+            ? { outbox: true, completed_at: at, outcome, disposition: `Executed: ${clampText(actInput.bounded_action?.label || object.title, 300)}` }
+            : { outbox: true, completed_at: at, disposition: clampText(input.reply, 8000) },
+        });
+        await recordEvent(db, principal, {
+          objectId: object.id,
+          type: outcome ? 'inbox.executed' : 'inbox.completed',
+          payload: {
+            action_id: id, execution_id: actInput.execution_id || null,
+            ...(verification?.ok ? { verified: verification.source } : {}),
+          },
+        });
+      }
     }
-    // Mark read *and executed* in one record: a direct execution is never a bare read.
     if (actInput.execution_id) {
       const exec = await first(db,
         'SELECT id, outcome FROM obj_inbox_executions WHERE id = ? AND workspace_id = ?',
         actInput.execution_id, principal.workspaceId);
       if (exec) {
-        await updateInboxExecution(db, principal, exec.id, {
-          status: 'succeeded', completedAt: at, error: null,
-          result: { reply: clampText(input.reply, 8000), revisionId: input.revisionId || null, assetId: input.assetId || null },
-        });
-        await createInboxExecution(db, principal, {
-          objectId: action.object_id, outcome: 'read', status: 'succeeded',
-          actorId: principal.id, actorKind: 'system', result: { via: 'execute', execution_id: exec.id },
-        });
+        if (executing && !applied) {
+          // The record keeps the agent's reason and why it was not accepted. A
+          // failed attempt stays retryable: no attempt is consumed here.
+          await updateInboxExecution(db, principal, exec.id, {
+            status: 'failed', completedAt: at, error: failureReason,
+            result: {
+              reply: clampText(input.reply, 8000), verification,
+              revisionId: input.revisionId || null, assetId: input.assetId || null,
+            },
+          });
+        } else {
+          // Mark read *and executed* in one record: a direct execution is never a bare read.
+          await updateInboxExecution(db, principal, exec.id, {
+            status: 'succeeded', completedAt: at, error: null,
+            result: {
+              reply: clampText(input.reply, 8000), verification,
+              revisionId: input.revisionId || null, assetId: input.assetId || null,
+            },
+          });
+          await createInboxExecution(db, principal, {
+            objectId: action.object_id, outcome: 'read', status: 'succeeded',
+            actorId: principal.id, actorKind: 'system', result: { via: 'execute', execution_id: exec.id },
+          });
+        }
       }
+    }
+    if (executing) {
+      return {
+        ok: true, applied, execution: { status: applied ? 'succeeded' : 'failed', verification },
+      };
     }
   }
   if (action.action !== 'inbox.decision' && action.object_id && input.reply) {
@@ -1434,6 +1503,8 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
   // reports it here; without this the action completed with no revision link and
   // the chat could not say which revision came from the request.
   revisionId?: string | null;
+  /** Runner evidence for a direct execute (see inbox-verification.ts). */
+  proof?: unknown;
 }) {
   const action: any = await first(db,
     'SELECT * FROM obj_agent_actions WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
@@ -1498,10 +1569,15 @@ export async function completeActionWithResult(db: Db, principal: Principal, id:
     if (row) revision = { id: row.id, number: row.number, created_at: row.created_at };
   }
 
-  await completeAction(db, principal, id, {
+  const done: any = await completeAction(db, principal, id, {
     reply: input.reply, revisionId: revision?.id, token: input.token, dispositions: input.dispositions,
+    proof: input.proof,
   });
-  return { ok: true, review, revision } as any;
+  return {
+    ok: true, review, revision,
+    // A direct execute reports whether the bounded action was proven applied.
+    ...(done?.execution ? { applied: done.applied, execution: done.execution } : {}),
+  } as any;
 }
 
 async function getReviewObject(db: Db, principal: Principal, idOrExternal: string) {

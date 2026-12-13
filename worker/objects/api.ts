@@ -879,6 +879,9 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       const result: any = await completeActionWithResult(db, principal, id, {
         reply: body.reply, markdown: body.markdown, review: body.review || null,
         revisionId: body.revisionId || null, token,
+        // Runner evidence that a bounded action was applied. Only consulted for a
+        // direct execute; ignored everywhere else.
+        proof: body.proof,
       });
       if (result.error === 'claim_lost' || result.error === 'invalid_transition') return err(result.error, 409, result);
       if (result.error) return err(result.error, result.error === 'conflict' ? 409 : 400, result);

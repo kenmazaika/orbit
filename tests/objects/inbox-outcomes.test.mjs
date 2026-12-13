@@ -142,7 +142,11 @@ test('direct execute is authorized server-side, queued once, and completed witho
   assert.equal(exec.status, 'running');
   assert.equal(exec.attempt, 1);
 
-  await completeAction(db, principal, first.actionId, { reply: 'Archived three drafts.', token: claim.token });
+  // A completion proves the action was applied: the runner attests, with what it observed.
+  await completeAction(db, principal, first.actionId, {
+    reply: 'Archived three drafts.', token: claim.token,
+    proof: { applied: true, evidence: { kind: 'listing', observed: '3 drafts in Archive' } },
+  });
   exec = db.raw.prepare('SELECT status, result_json FROM obj_inbox_executions WHERE id = ?').get(first.execution.id);
   assert.equal(exec.status, 'succeeded');
   assert.match(exec.result_json, /Archived three drafts/);
@@ -259,7 +263,10 @@ test('a failed execution stays traceable, cannot be lost by a read, and is retry
   assert.equal(claim2.ok, true);
   const exec = db.raw.prepare('SELECT attempt FROM obj_inbox_executions WHERE id = ?').get(first.execution.id);
   assert.equal(exec.attempt, 2);
-  await completeAction(db, principal, retry.actionId, { reply: 'Archived.', token: claim2.token });
+  await completeAction(db, principal, retry.actionId, {
+    reply: 'Archived.', token: claim2.token,
+    proof: { applied: true, evidence: { kind: 'listing', observed: '3 drafts in Archive' } },
+  });
   view = await getInboxItem(db, principal, item.id);
   assert.equal(view.execution.status, 'succeeded');
 });

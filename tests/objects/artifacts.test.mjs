@@ -75,6 +75,51 @@ test('stale base revision is rejected', async () => {
   assert.equal(res.error, 'stale_base');
 });
 
+// D4: an explicitly authorized publish must reach the bridge as artifact.publish
+// with its authorization intact — never a 200 with nothing behind it.
+test('a confirmed publish is queued as artifact.publish with the authorization carried', async () => {
+  const { db } = await seeded();
+  const made = await submitFeedback(db, principal, 'obsidian-value', {
+    kind: 'workflow', workflow: 'publish-post', confirm: true, idempotencyKey: 'pub-1', baseRevisionId: 'rev_2',
+  });
+  assert.equal(made.ok, true);
+  assert.equal(made.status, 'pending');
+
+  // The stored action payload is what the bridge reads; a top-level `confirm`
+  // must survive into options.confirm, or the publish is refused as unauthorized.
+  const row = db.raw.prepare('SELECT action, input_json FROM obj_agent_actions WHERE id = ?').get(made.requestId);
+  const stored = JSON.parse(row.input_json);
+  assert.equal(row.action, 'workflow');
+  assert.equal(stored.workflow, 'publish-post');
+  assert.equal(stored.options.confirm, true, 'the human authorization was dropped before the bridge could see it');
+
+  // And it is delivered under the action name the bridge actually implements.
+  const queue = await queueForBridge(db, principal);
+  const publish = queue.find((a) => a.id === made.requestId);
+  assert.ok(publish, 'the confirmed publish never reached the agent queue');
+  assert.equal(publish.action, 'artifact.publish');
+  assert.equal(publish.options.confirm, true);
+});
+
+// The authorization is still required: a publish without confirm is queued
+// (never silently accepted as authorized), and an unknown workflow is refused.
+test('a publish without confirm carries no authorization, and a bad workflow is refused', async () => {
+  const { db } = await seeded();
+  const unconfirmed = await submitFeedback(db, principal, 'obsidian-value', {
+    kind: 'workflow', workflow: 'publish-post', idempotencyKey: 'pub-2', baseRevisionId: 'rev_2',
+  });
+  assert.equal(unconfirmed.ok, true);
+  const queue = await queueForBridge(db, principal);
+  const queued = queue.find((a) => a.id === unconfirmed.requestId);
+  assert.equal(queued.options?.confirm, undefined);
+
+  const refused = await submitFeedback(db, principal, 'obsidian-value', {
+    kind: 'workflow', workflow: 'workflow-that-does-not-exist', confirm: true,
+    idempotencyKey: 'pub-3', baseRevisionId: 'rev_2',
+  });
+  assert.equal(refused.error, 'unknown_workflow');
+});
+
 test('agent workflow: claim, publish V3, complete', async () => {
   const { db } = await seeded();
   const f = await submitFeedback(db, principal, 'obsidian-value', {

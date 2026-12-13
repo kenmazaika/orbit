@@ -677,6 +677,10 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       text: body.text, idempotencyKey: String(body.idempotencyKey || ''),
       imageIds: Array.isArray(body.imageIds) ? body.imageIds : [],
       reviewId: body.reviewId ? String(body.reviewId) : undefined,
+      // `confirm` is the human authorization for a side-effecting workflow (a
+      // publish). It is accepted at the top level of the request as well as inside
+      // options, and always stored where the bridge reads it.
+      confirm: body.confirm === true,
       options: body.options && typeof body.options === 'object' ? body.options : undefined,
     });
     if ('error' in result) {

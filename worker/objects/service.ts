@@ -1771,6 +1771,7 @@ export async function artifactRevisionMarkdown(db: Db, principal: Principal, rev
 export async function submitFeedback(db: Db, principal: Principal, articleId: string, input: {
   baseRevisionId?: string; kind?: string; workflow?: string; text?: string;
   idempotencyKey: string; imageIds?: string[]; reviewId?: string;
+  confirm?: boolean;
   options?: Record<string, unknown>;
 }) {
   // Artifact list URLs use the internal object id, while older/canonical URLs use
@@ -1839,7 +1840,14 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
     text, workflow, kind, base_revision_id: baseId,
     image_ids: (input.imageIds || []).slice(0, 8),
     review_id: input.reviewId || null,
-    options: input.options && typeof input.options === 'object' ? input.options : {},
+    // Authorization for a side-effecting workflow travels with the action payload:
+    // the bridge refuses `artifact.publish` unless options.confirm === true. A
+    // top-level confirm from the caller is folded in here so an explicit
+    // authorization cannot be accepted and then silently dropped (D4).
+    options: {
+      ...(input.options && typeof input.options === 'object' ? input.options : {}),
+      ...(input.confirm === true ? { confirm: true } : {}),
+    },
     // The message row this action answers. The action -> message edge does not
     // depend on the message column surviving a later request.
     message_id: messageId,

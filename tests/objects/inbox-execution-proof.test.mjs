@@ -9,9 +9,14 @@
 //
 //   * no proof the action was applied      -> failed, no "Executed:" disposition
 //   * reply reports a refusal              -> failed, the agent's reason is kept
-//   * product-side verification (a live workflow installation) -> succeeded
+//   * product-side verification (a live workflow installation) -> applied
 //   * an explicit application attestation for a kind the product cannot check
 //                                          -> succeeded only when it carries evidence
+//
+// Integration with 16: `enable_workflow_schedule` is a kind the server applies at
+// the click itself, so it never reaches the bridge. The verifier below is still the
+// one the completion path uses for anything a bridge does complete, and 167/168
+// drive it directly for the schedule kind.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +26,7 @@ import {
   claimAction, completeAction,
 } from '../../worker/objects/service.ts';
 import { recordInboxOutcome } from '../../worker/objects/inbox-outcomes.ts';
+import { verifyBoundedActionApplied } from '../../worker/objects/inbox-verification.ts';
 import { queueForBridge } from '../../worker/objects/migrate.ts';
 import { handleObjectsApi } from '../../worker/objects/api.ts';
 import { STARTER_INBOX } from '../../worker/objects/inbox-starter.ts';
@@ -36,6 +42,17 @@ async function fresh() {
 // Exactly the product's own starter action shape.
 const STARTER_EXECUTE = STARTER_INBOX.find((s) => s.outcome === 'execute');
 const SCHEDULE_ACTION = STARTER_EXECUTE.execution;
+
+// A bounded action the server cannot apply itself, so it is queued for the bridge
+// and only a claim/completion can report on it. This is the path 164/166/172 pin.
+const AGENT_ACTION = {
+  kind: 'archive_items',
+  label: 'Archive the duplicate drafts',
+  description: 'Move the duplicates into Archive. Nothing is deleted.',
+  reversible: true,
+  external: false,
+};
+
 
 const REFUSAL_REPLY =
   '**Not enabled.** Orbit rejected the setup request with `403 human_only` — a signed-in workspace user must '
@@ -109,7 +126,12 @@ function installSchedule(db, opts = {}) {
 
 test('a refused execute is recorded failed — never succeeded with an "Executed:" disposition', async () => {
   const db = await fresh();
-  const item = await executeItem(db);
+  // The schedule kind is applied by the server at the click (16), so the refusal
+  // case runs on a kind the bridge performs and can be refused for.
+  const item = await executeItem(db, AGENT_ACTION, {
+    title: 'Archive the duplicate drafts',
+    body: 'Move the duplicate drafts into Archive. Nothing is deleted.',
+  });
   const { queued, claim } = await queueAndClaim(db, item);
 
   await completeAction(db, principal, queued.actionId, { reply: REFUSAL_REPLY, token: claim.token });
@@ -185,39 +207,28 @@ test('an execute completion with no proof of application fails closed', async ()
 test('positive control: the product\'s own verification confirms an applied schedule', async () => {
   const db = await fresh();
   installSchedule(db);
-  const item = await executeItem(db);
-  const { queued, claim } = await queueAndClaim(db, item);
-
-  // The bridge sends only its reply — the product checks the effect itself.
-  await completeAction(db, principal, queued.actionId, { reply: 'Turned on the Monday strategy note.', token: claim.token });
-
-  const exec = executionRow(db, queued.execution.id);
-  assert.equal(exec.status, 'succeeded', `verification failed: ${exec.error}`);
-  const result = JSON.parse(exec.result_json || '{}');
-  assert.equal(result.verification?.ok, true);
-  assert.equal(result.verification?.source, 'product');
-  assert.equal(result.verification?.evidence?.schedule_cron, '0 8 * * 1');
-
-  const after = await getInboxItem(db, principal, item.id);
-  assert.equal(after.outbox, true);
-  assert.equal(after.disposition, 'Executed: Switch on the Monday strategy note');
-  const types = eventTypes(db, item.id);
-  assert.ok(types.includes('inbox.executed'));
-  assert.ok(!types.includes('inbox.execution_failed'));
+  // The schedule kind is applied by the server at the click and never queued for
+  // the bridge (16), so this is the control for the verdict that guards any queued
+  // execution: the product's own reconciliation — not the agent's words — says the
+  // approved schedule is in force.
+  const verdict = await verifyBoundedActionApplied(db, principal, {
+    action: SCHEDULE_ACTION, reply: 'Turned on the Monday strategy note.',
+  });
+  assert.equal(verdict.ok, true, JSON.stringify(verdict));
+  assert.equal(verdict.source, 'product');
+  assert.equal(verdict.evidence?.schedule_cron, '0 8 * * 1');
+  assert.ok(verdict.evidence?.installation_id, 'the confirmed installation is named');
 });
 
 test('positive control: a mismatched schedule is not confirmation of the approved action', async () => {
   const db = await fresh();
   // The agent enabled the workflow, but on a different cron than the human approved.
   installSchedule(db, { observed: { schedule_cron: '0 9 * * 1' } });
-  const item = await executeItem(db);
-  const { queued, claim } = await queueAndClaim(db, item);
-
-  await completeAction(db, principal, queued.actionId, { reply: 'Turned it on.', token: claim.token });
-
-  const exec = executionRow(db, queued.execution.id);
-  assert.equal(exec.status, 'failed');
-  assert.doesNotMatch(String((await getInboxItem(db, principal, item.id)).disposition || ''), /^Executed:/);
+  const verdict = await verifyBoundedActionApplied(db, principal, {
+    action: SCHEDULE_ACTION, reply: 'Turned it on.',
+  });
+  assert.equal(verdict.ok, false, JSON.stringify(verdict));
+  assert.equal(verdict.code, 'not_applied');
 });
 
 test('an applied action the product cannot check succeeds on an explicit attestation with evidence', async () => {
@@ -274,15 +285,15 @@ test('an attestation without evidence is not proof', async () => {
 // carry `proof`.
 test('the queued action still carries the bounded action for the bridge', async () => {
   const db = await fresh();
-  const item = await executeItem(db);
+  const item = await executeItem(db, AGENT_ACTION);
   const queued = await recordInboxOutcome(db, principal, item.id, { outcome: 'execute' });
   assert.equal(queued.ok, true, JSON.stringify(queued));
   const queue = await queueForBridge(db, principal);
   const row = queue.find((q) => q.id === queued.actionId);
   assert.ok(row, 'the execute action was not queued');
-  assert.equal(row.bounded_action.kind, 'enable_workflow_schedule');
-  assert.equal(row.bounded_action.workflow, 'personal-strategist');
-  assert.equal(row.bounded_action.schedule, '0 8 * * 1');
+  assert.equal(row.bounded_action.kind, 'archive_items');
+  assert.equal(row.bounded_action.label, 'Archive the duplicate drafts');
+  assert.equal(row.bounded_action.external, false);
 });
 
 // The contract the bridge actually speaks: claim, then complete with (or without)
@@ -302,14 +313,14 @@ test('over HTTP, the completion reports whether the action was proven applied', 
 
   const make = async () => {
     const made = await call('POST', '/inbox', {
-      type: 'decision', title: 'Switch on the Monday strategy note', body: 'One setting.',
-      choices: ['Turn it on'], outcome: 'execute', execution: SCHEDULE_ACTION,
+      type: 'decision', title: 'Archive the duplicate drafts', body: 'Move the duplicates into Archive.',
+      choices: ['Archive them'], outcome: 'execute', execution: AGENT_ACTION,
     });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     return made.body.item.id;
   };
 
-  // 1. A completion that carries a reply and nothing else.
+  // 1. A completion that reports a refusal and carries no proof.
   const plainId = await make();
   const queued = await call('POST', `/inbox/${plainId}/outcome`, { outcome: 'execute' });
   assert.equal(queued.status, 200);
@@ -325,13 +336,16 @@ test('over HTTP, the completion reports whether the action was proven applied', 
   ).get(plainId);
   assert.equal(row.status, 'failed');
 
-  // 2. The same shape, with the product's own verification behind it.
-  installSchedule(db);
+  // 2. The same shape, with the runner's attestation and the evidence it observed.
   const provenId = await make();
   const queued2 = await call('POST', `/inbox/${provenId}/outcome`, { outcome: 'execute' });
   const claim2 = await call('POST', `/agent/actions/${queued2.body.actionId}/claim`, {}, { agent: true });
   const completed2 = await call('POST', `/agent/actions/${queued2.body.actionId}/complete`,
-    { reply: 'Turned on the Monday strategy note.', token: claim2.body.token }, { agent: true });
+    {
+      reply: 'Archived three drafts.',
+      proof: { applied: true, evidence: { kind: 'workspace_listing', observed: '3 drafts now in Archive' } },
+      token: claim2.body.token,
+    }, { agent: true });
   assert.equal(completed2.body.applied, true, JSON.stringify(completed2.body));
   assert.equal(completed2.body.execution.status, 'succeeded');
   const row2 = db.raw.prepare(

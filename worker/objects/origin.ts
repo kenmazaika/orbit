@@ -2,10 +2,9 @@
 //
 // Orbit's worker code is shared by production, staging, a workers.dev preview and
 // any self-hosted install. A literal host in that path is a lie in every
-// environment but one: the staging smoke (SMOKE.md §7) found a Work session
-// started on staging writing `https://orbit.notesfromtheloop.com/inbox/` into its
-// genesis, which then handed the person a production setup link from a staging
-// session.
+// environment but one: the staging smoke (SMOKE.md §7) found a Work session started
+// on staging writing the production origin into its genesis, which then handed the
+// person a production setup link from a staging session.
 //
 // So: the configured base for this deployment wins (the hosted editions set
 // BETTER_AUTH_URL per environment), otherwise the origin of the request being

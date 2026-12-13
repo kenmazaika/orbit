@@ -225,6 +225,9 @@ body.artifact-body { padding-bottom: calc(var(--composer) + var(--sheet) + var(-
 .wresult ul { padding-left: 1.2em; font-size: .88rem; }
 .wresult-rem { font-size: .82rem; color: var(--muted); }
 .work-composer { flex: 0 0 auto; position: relative; background: var(--bg); border-top: 1px solid var(--line); padding: 7px 12px calc(7px + env(safe-area-inset-bottom, 0px)); }
+/* The composer belongs to the same reading column as the thread (D03): the
+ * thread is bounded by .work-main's 760px measure, so the input must be too. */
+.work-composer > * { max-width: 760px; margin-left: auto; margin-right: auto; }
 .work-pending { max-width: 760px; margin: 0 auto 4px; font-size: 12.5px; line-height: 1.45; color: #8f8781; }
 .chat-note.work-pending { align-self: center; text-align: center; }
 .work-notice { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--dock, 58px) + 74px + var(--work-kb, 0px)); z-index: 46; background: #171619; color: #fff; font-size: .76rem; border-radius: 999px; padding: 7px 12px; max-width: 90vw; }

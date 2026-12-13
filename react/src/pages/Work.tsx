@@ -581,25 +581,13 @@ export default function WorkThread() {
     initialized.current = id;
     const jump = () => {
       const el = scroller.current; if (!el) return;
-      // A plan that is waiting on the person is the reason the session is open:
-      // land on it rather than on the last line of the thread, so the goal, the
-      // steps and the approval are in the first paint. The same is true of a plan
-      // that ends the thread (the agent's last act was to plan): landing at the
-      // bottom of a tall plan hides its heading, and a plan whose heading the
-      // reader cannot see is a plan they have to scroll to identify.
-      const plan = el.querySelector('[aria-label="Plan"]');
-      if (plan) {
-        const planTop = plan.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
-        const planBottom = planTop + plan.getBoundingClientRect().height;
-        const endsThread = el.scrollHeight - planBottom < 80;
-        if (endsThread || (s.currentPlan && String(s.currentPlan.status) === 'proposed')) {
-          el.scrollTop = Math.max(0, planTop - 8);
-          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
-          return;
-        }
-      }
-      el.scrollTop = el.scrollHeight;
-      setAtBottom(true);
+      // Opening a session shows the session: title, status and the start of the
+      // thread are in the first paint. Scrolling is what moves the title out of
+      // view (D04); opening must never land on the last line of a thread and push
+      // the heading under the sticky header. When the thread is taller than the
+      // viewport, `atBottom` is false and the "Scroll to latest" control is offered.
+      el.scrollTop = 0;
+      setAtBottom(el.scrollHeight - el.clientHeight < 120);
     };
     requestAnimationFrame(jump); const t = setTimeout(jump, 180); return () => clearTimeout(t);
   }, [s, id]);

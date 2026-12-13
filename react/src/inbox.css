@@ -14,6 +14,8 @@
 .ib-item--fyi .ib-title{font-family:inherit;font-size:.97rem;font-weight:600;line-height:1.4;color:#2b2730;margin:0}
 .ib-item--fyi .ib-meta{margin:3px 0 0}
 .ib-fyi-summary{margin:2px 0 0;color:#5c5563;font-size:.88rem;line-height:1.45;max-width:56ch}
+/* The note itself, not just its lead line. Paragraph breaks are kept. */
+.ib-fyi-body{margin:8px 0 0;color:#343137;font-size:.9rem;line-height:1.6;max-width:62ch;white-space:pre-wrap;overflow-wrap:anywhere}
 .ib-read{flex:0 0 auto;background:none;border:0;padding:4px 2px;margin-top:-2px;font:inherit;font-size:.82rem;color:#6a6373;cursor:pointer;white-space:nowrap;border-bottom:1px solid transparent}
 .ib-read:hover{color:var(--purple,#6D35C5);border-bottom-color:currentColor}
 .ib-read:disabled{opacity:.5;cursor:default}
@@ -25,7 +27,7 @@
 .ib-dot{width:7px;height:7px;border-radius:50%;background:var(--purple,#6D35C5);flex:0 0 auto;transform:translateY(-3px)}
 .ib-title{font-family:var(--serif,Georgia,serif);font-size:var(--surface-title,1.16rem);font-weight:700;line-height:1.35;margin:0;overflow-wrap:anywhere}
 .ib-summary{margin:8px 0 0;line-height:1.55;color:var(--surface-body,#3a353f);font-size:.95rem;overflow-wrap:anywhere}
-.ib-meta{margin:10px 0 0;font-family:'IBM Plex Mono',monospace;font-size:var(--surface-meta-size,.63rem);letter-spacing:.1em;color:var(--surface-meta,#8b8394);text-transform:uppercase}
+.ib-meta{margin:10px 0 0;font-family:'IBM Plex Mono',monospace;font-size:var(--surface-meta-size,.63rem);letter-spacing:.1em;color:var(--surface-meta,#6b6376);text-transform:uppercase}
 .ib-proposal{margin:10px 0 0;font-size:.88rem;line-height:1.5;color:#3a353f;background:#faf8fd;border-left:2px solid #d9c9f2;padding:7px 11px}
 .ib-proposal span{font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394;margin-right:7px}
 .ib-actions{display:flex;gap:11px;margin-top:16px;align-items:center;flex-wrap:wrap;max-width:100%}

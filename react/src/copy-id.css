@@ -4,7 +4,7 @@
 .copyid-wrap { display: inline-flex; align-items: center; gap: 4px; }
 .copyid {
   display: inline-flex; align-items: center; gap: 5px;
-  border: 1px solid transparent; background: none; color: #8b8394;
+  border: 1px solid transparent; background: none; color: #6b6376;
   font-family: 'IBM Plex Mono', monospace; font-size: .58rem;
   letter-spacing: .09em; text-transform: uppercase; line-height: 1;
   padding: 5px 6px; border-radius: 6px; cursor: pointer;
@@ -40,7 +40,10 @@
 .ib-metarow .copyid-wrap { margin-left: auto; }
 
 @media (pointer: coarse) {
-  .copyid { padding: 7px 8px; }
+  /* A quiet label, but a real touch target: 44x44 (WCAG 2.5.5 / iOS HIG) without
+   * changing how the control looks at rest. Negative margin keeps the extra height
+   * from pushing a listing row apart. */
+  .copyid { min-height: 44px; min-width: 44px; padding: 0 8px; justify-content: center; margin-block: -8px; }
 }
 @media (max-width: 430px) {
   .copyid-text { font-size: .56rem; }

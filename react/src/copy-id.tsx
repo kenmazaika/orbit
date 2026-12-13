@@ -19,14 +19,7 @@ function shortId(id: string) {
   return `${value.slice(0, 8)}…${value.slice(-4)}`;
 }
 
-async function writeClipboard(value: string) {
-  // Secure contexts get the async API. Everything else (http on a LAN address, an
-  // older embedded webview) falls back to a hidden textarea + execCommand, which
-  // is the only clipboard write available there.
-  if (navigator.clipboard?.writeText && window.isSecureContext) {
-    await navigator.clipboard.writeText(value);
-    return;
-  }
+function legacyCopy(value: string) {
   const area = document.createElement('textarea');
   area.value = value;
   area.setAttribute('readonly', '');
@@ -38,6 +31,21 @@ async function writeClipboard(value: string) {
   const ok = document.execCommand('copy');
   document.body.removeChild(area);
   if (!ok) throw new Error('copy_failed');
+}
+
+async function writeClipboard(value: string) {
+  // Secure contexts get the async API. Everything else (http on a LAN address, an
+  // older embedded webview) falls back to a hidden textarea + execCommand, which
+  // is the only clipboard write available there. The async API can also *exist*
+  // and refuse — no permission, no user activation, a locked-down webview — so a
+  // rejection falls back the same way instead of reporting a dead end (D15).
+  if (navigator.clipboard?.writeText && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch { /* fall through to the legacy path */ }
+  }
+  legacyCopy(value);
 }
 
 export function CopyId({ id, kind = 'object', className = '', label }: {

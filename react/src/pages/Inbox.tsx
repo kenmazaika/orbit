@@ -219,6 +219,11 @@ export default function Inbox() {
     const k = keyOf(item);
     const label = (item.label || 'FYI').toUpperCase();
     const unread = item.status === 'pending' && !item.submitted_at;
+    // An FYI exists to be read. The summary is the lead line; the body is the
+    // note itself, shown in full (paragraph breaks preserved) rather than left in
+    // the API response. Without this an informational item is a headline with no
+    // way to read it — see D01.
+    const body = plain(item.body);
     return (
       <article className="ib-item ib-item--fyi" key={k}>
         <div className="ib-fyi-row">
@@ -227,7 +232,10 @@ export default function Inbox() {
               {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
               <h2 className="ib-title">{item.title}</h2>
             </div>
-            <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+            <div className="ib-metarow">
+              <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+              <CopyId id={item.orbit_id || item.id} kind="inbox item" />
+            </div>
           </div>
           <button type="button" className="ib-read" disabled={Boolean(busy[k])}
             onClick={() => readOnlyRead(item)}
@@ -236,6 +244,7 @@ export default function Inbox() {
           </button>
         </div>
         {item.summary ? <p className="ib-fyi-summary">{item.summary}</p> : null}
+        {body ? <p className="ib-fyi-body">{body}</p> : null}
         {err[k] ? <p className="ib-error">{err[k]}</p> : null}
       </article>
     );

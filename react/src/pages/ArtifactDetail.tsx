@@ -2,7 +2,7 @@ import React from 'react';
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
-import { Markdown, fmtDateTime, fmtDate, esc } from '../lib';
+import { Markdown, fmtDateTime, fmtDate, esc, stripDuplicateTitle } from '../lib';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import { CopyId } from '../copy-id';
 import NavMenu from '../components/NavMenu';
@@ -355,6 +355,9 @@ export default function ArtifactDetail() {
   const isCurrent = revId === currentId;
   const fm = frontMatter(markdown);
   const bodyMarkdown = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  // The page prints the title as its heading; a body that opens with the same H1
+  // would print it twice (D02). Presentation only — the revision is untouched.
+  const readMarkdown = stripDuplicateTitle(markdown, s.article.title);
   const wordCount = bodyMarkdown.trim() ? bodyMarkdown.trim().split(/\s+/).length : 0;
   const send = async (retry = false) => {
     if (busy) return;
@@ -541,9 +544,9 @@ export default function ArtifactDetail() {
         <button className={`mode${mode === 'critique' ? ' on' : ''}`} onClick={() => setMode('critique')} aria-selected={mode === 'critique'}>Critique</button>
       </div><span className="diffmeta">{mode === 'diff' && selected ? `V${selected.number - 1} → V${selected.number}` : ''}</span></div>
       <article id="article">
-        {mode === 'read' && (revQuery.isLoading ? <p className="empty">Loading revision…</p> : <Markdown body={markdown} />)}
-        {mode === 'diff' && <DiffView prev={prevQuery.data?.content || ''} cur={markdown} />}
-        {mode === 'critique' && <Critique markdown={markdown} review={reviewQuery.data?.review} loading={reviewQuery.isLoading} onSaved={() => qc.invalidateQueries({ queryKey: ['review', reviewSummary?.id] })} />}
+        {mode === 'read' && (revQuery.isLoading ? <p className="empty">Loading revision…</p> : <Markdown body={readMarkdown} />)}
+        {mode === 'diff' && <DiffView prev={stripDuplicateTitle(prevQuery.data?.content || '', s.article.title)} cur={readMarkdown} />}
+        {mode === 'critique' && <Critique markdown={readMarkdown} review={reviewQuery.data?.review} loading={reviewQuery.isLoading} onSaved={() => qc.invalidateQueries({ queryKey: ['review', reviewSummary?.id] })} />}
       </article>
     </main>
 

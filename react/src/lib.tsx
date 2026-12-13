@@ -36,6 +36,24 @@ function sanitize(html: string) {
 
 export const sanitizeHtml = (html: string) => sanitize(String(html || ''));
 
+/**
+ * Drop a leading H1 that only repeats the page's own title.
+ *
+ * A draft whose markdown starts with `# <title>` is the common shape, and the
+ * artifact page already prints the title as its heading: rendering both shows the
+ * same line twice in the first 100px (D02). The stored revision is untouched; this
+ * is a presentation rule, and only fires when the heading matches the title.
+ */
+export function stripDuplicateTitle(markdown: string, title?: string | null): string {
+  const source = String(markdown ?? '');
+  const body = source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
+  const first = /^\s{0,3}#\s+(.+?)\s*(?:\r?\n|$)/.exec(body);
+  if (!first) return source;
+  const norm = (s: string) => s.replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!title || norm(first[1]) !== norm(title)) return source;
+  return body.slice(first[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
+}
+
 export function Markdown({ body, className = 'prose' }: { body: string; className?: string }) {
   const html = React.useMemo(() => {
     const raw = marked.parse(normalizeContent(body).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')) as string;

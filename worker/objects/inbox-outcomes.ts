@@ -69,6 +69,8 @@ export async function recordInboxOutcome(db: Db, principal: Principal, id: strin
   choices?: string[];
   instruction?: string;
   idempotencyKey?: string;
+  /** The origin this deployment speaks for; product-emitted links are built from it. */
+  baseUrl?: string;
   /** Optional echo of the presented action; a different action is refused. */
   action?: any;
 }): Promise<OutcomeResult> {
@@ -132,13 +134,13 @@ async function recordRead(db: Db, principal: Principal, item: any) {
 
 // ------------------------------------------------------------------- work ---
 
-async function recordWork(db: Db, principal: Principal, item: any, input: { choices?: string[]; instruction?: string }) {
+async function recordWork(db: Db, principal: Principal, item: any, input: { choices?: string[]; instruction?: string; baseUrl?: string }) {
   if (item.work_id) {
     return { ok: true, duplicate: true, outcome: 'work', workId: item.work_id, execution: item.execution };
   }
   if (!open(item)) return { error: 'not_actionable', status: 409 };
   const moved: any = await moveInboxToWork(db, principal, item.object_id, {
-    choices: input.choices, instruction: input.instruction,
+    choices: input.choices, instruction: input.instruction, baseUrl: input.baseUrl,
   });
   if (moved?.error) return { error: moved.error, status: moved.error === 'not_found' ? 404 : 409 };
   const { row } = await createInboxExecution(db, principal, {

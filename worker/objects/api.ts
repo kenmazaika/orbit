@@ -19,6 +19,7 @@ import {
   assetBytes,
 } from './service.ts';
 import { recordInboxOutcome } from './inbox-outcomes.ts';
+import { requestOrigin } from './origin.ts';
 import {
   backfillArtifacts, reconcileArtifacts, exportLegacy, queueForBridge,
   backfillInbox, reconcileInbox,
@@ -509,6 +510,9 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       instruction: body.instruction === undefined ? undefined : String(body.instruction),
       idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : String(request.headers.get('Idempotency-Key') || ''),
       action: body.action,
+      // Links the product emits on the person's behalf name the environment that
+      // is serving them, never a literal production host (SMOKE.md §7).
+      baseUrl: requestOrigin(env, url),
     });
     if (result.error) {
       const status = result.status
@@ -540,6 +544,7 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       outcome: 'work',
       choices: Array.isArray(body.choices) ? body.choices.map(String) : undefined,
       instruction: body.instruction === undefined ? '' : String(body.instruction),
+      baseUrl: requestOrigin(env, url),
     });
     if (result.error) {
       const code = String(result.error);

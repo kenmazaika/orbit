@@ -8,6 +8,7 @@ import { CopyId } from '../copy-id';
 import NavMenu from '../components/NavMenu';
 import { ChatTurn, ChatComposer, ChatStatus } from '../chat-ui';
 import { WorkBadge } from '../components/PrimaryNav';
+import { appUrl } from '../appOrigin';
 
 const TERMINAL = ['completed', 'failed', 'stale', 'cancelled'];
 // Labels for revisions created before the workspace catalog existed. Rendering is
@@ -167,7 +168,7 @@ export default function ArtifactDetail() {
     try {
       const workId = await startWorkFromSource({
         type: 'artifact', ref: id, title,
-        url: `https://orbit.notesfromtheloop.com/artifacts/${id}`,
+        url: appUrl(`/artifacts/${id}`),
         snapshot: markdown, summary: `Artifact: ${title}`,
       });
       nav(`/work/${workId}`);

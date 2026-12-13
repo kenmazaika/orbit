@@ -7,6 +7,7 @@ import { targetFromFeedRow } from '../feedback-model.js';
 import { startWorkFromSource } from './Work';
 import { Markdown, fmtDate, useSaved } from '../lib';
 import { CopyId } from '../copy-id';
+import { appUrl } from '../appOrigin';
 import '../feed.css';
 
 // No publication content is imported here. The Feed, Archive and Saved surfaces read the
@@ -163,7 +164,7 @@ export function NotePage() {
     try {
       const id = await startWorkFromSource({
         type: 'note', ref: note.slug, title: note.title,
-        url: `https://orbit.notesfromtheloop.com/notes/${note.slug}`,
+        url: appUrl(`/notes/${note.slug}`),
         snapshot: `${note.description || ''}\n\n${note.body || ''}`,
         summary: note.description || '',
       });

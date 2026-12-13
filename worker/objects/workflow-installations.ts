@@ -833,6 +833,139 @@ function isSameDesired(a: any, b: any) {
   return pick(a) === pick(b);
 }
 
+/**
+ * Resolve the reference an item's bounded action uses to the definition Orbit
+ * ships. A person's item may name either the catalog id (`wfdef_personal-strategist`)
+ * or the skill it installs (`personal-strategist`); both mean the same workflow.
+ */
+export function resolveWorkflowDefinition(ref: string): WorkflowDefinition | null {
+  const key = String(ref || '').trim();
+  if (!key) return null;
+  return WORKFLOW_CATALOG.find((d) => d.definitionId === key)
+    || WORKFLOW_CATALOG.find((d) => d.skill === key)
+    || null;
+}
+
+/**
+ * Read the simple cron shape the shipped workflows emit back into the request the
+ * installation stores: `m h * * dow` (weekly) or `m h * * *` (daily). Anything else
+ * returns null — a schedule that cannot be expressed exactly is never approximated,
+ * because a different schedule than the one approved is not the approved action.
+ */
+export function scheduleFromCron(expr: string): { frequency: 'daily' | 'weekly'; weekday: number; time: string } | null {
+  const parts = String(expr || '').trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const [min, hour, dom, mon, dow] = parts;
+  if (!/^\d{1,2}$/.test(min) || !/^\d{1,2}$/.test(hour)) return null;
+  if (dom !== '*' || mon !== '*') return null;
+  const m = Number(min); const h = Number(hour);
+  if (m > 59 || h > 23) return null;
+  const time = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  if (dow === '*') return { frequency: 'daily', weekday: 1, time };
+  if (/^[0-6]$/.test(dow)) return { frequency: 'weekly', weekday: Number(dow), time };
+  return null;
+}
+
+export type InstallWorkflowInput = {
+  definitionId: string;
+  runnerId: string;
+  installKey?: string;
+  /** Already-normalized desired configuration (normalizeDesired output). */
+  desired: any;
+  /** Who authorized it and under which policy — the audit trail on the row. */
+  authorizationPolicy?: string;
+  authorizedBy?: string | null;
+  authorizedAt?: string;
+  /** A person setting up work waits for a live runner; an already-authorized
+   *  bounded action does not, because its install request can wait in the queue. */
+  requireConnected?: boolean;
+};
+
+export type InstallWorkflowResult =
+  | { ok: true; installation: any; duplicate: boolean; created: boolean; httpStatus: number }
+  | { ok: false; error: string; httpStatus: number; message?: string; extra?: any };
+
+/**
+ * Write (or revive) the desired configuration and queue the native install for the
+ * runner. This is the one server-side path that creates an installation: the human
+ * HTTP route and an authorized Inbox direct execution both go through it, so the
+ * two cannot drift on validation, idempotency or revision handling.
+ */
+export async function installWorkflow(
+  db: Db, principal: Principal, input: InstallWorkflowInput,
+): Promise<InstallWorkflowResult> {
+  const definitionId = clean(input.definitionId, 120);
+  const def = findDefinition(definitionId);
+  if (!def) return { ok: false, error: 'unknown_workflow', httpStatus: 409 };
+  const runnerId = clean(input.runnerId, 120);
+  if (!runnerId) return { ok: false, error: 'runner_required', httpStatus: 400 };
+  const installKey = clean(input.installKey, 32) || 'default';
+  if (!INSTALL_KEY_RE.test(installKey)) return { ok: false, error: 'invalid_install_key', httpStatus: 400 };
+
+  const agents = await listAgents(db, principal.workspaceId);
+  const agent = agents.find((a) => a.id === runnerId);
+  if (!agent) {
+    return { ok: false, error: 'runner_unknown', httpStatus: 409, message: 'That agent has never connected to this workspace.' };
+  }
+  if (input.requireConnected && !agent.connected) {
+    return { ok: false, error: 'runner_not_connected', httpStatus: 409, message: 'That agent is not checking in right now. Start its bridge and try again.' };
+  }
+
+  const id = await installationIdFor(principal.workspaceId, definitionId, runnerId, installKey);
+  const existing = await getRow(db, principal.workspaceId, id);
+  const now = nowIso();
+  const stamp = {
+    authorizedAt: input.authorizedAt || now,
+    authorizationPolicy: input.authorizationPolicy || AUTHORIZATION_POLICY,
+    ...(input.authorizedBy ? { authorizedBy: input.authorizedBy } : {}),
+  };
+  if (existing) {
+    const current = parseJson(existing.desired_json);
+    if (!current.removed) {
+      if (isSameDesired(current, input.desired)) {
+        return { ok: true, installation: viewInstallation(existing, def, agents), duplicate: true, created: false, httpStatus: 200 };
+      }
+      return {
+        ok: false, error: 'already_installed', httpStatus: 409,
+        message: 'This workflow is already set up for that agent. Edit it instead of setting it up again.',
+        extra: { installationId: id },
+      };
+    }
+    // A previously removed installation may be set up again. The stable id is
+    // preserved, so a stale native job from before is repaired rather than doubled.
+    const desired = {
+      ...input.desired,
+      revision: Number(current.revision || 1) + 1,
+      ...stamp,
+      updatedAt: now,
+    };
+    await run(db,
+      `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
+        WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), now, principal.workspaceId, id);
+    await enqueue(db, principal, { ...existing, desired_json: JSON.stringify(desired) }, 'workflow.install', desired);
+    await recordEvent(db, principal, {
+      objectId: id, type: 'workflow.installation.revived',
+      payload: { workflowDefinitionId: definitionId, runnerId, installKey },
+    });
+    const row = await getRow(db, principal.workspaceId, id);
+    return { ok: true, installation: viewInstallation(row, def, agents), duplicate: false, created: false, httpStatus: 200 };
+  }
+
+  const desired = { ...input.desired, revision: 1, ...stamp, updatedAt: now };
+  await run(db,
+    `INSERT INTO obj_workflow_installations
+      (id, workspace_id, workflow_definition_id, runner_id, install_key, desired_json, observed_json, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '{}', 'pending', ?, ?)`,
+    id, principal.workspaceId, definitionId, runnerId, installKey, JSON.stringify(desired), now, now);
+  await enqueue(db, principal, { id, workspace_id: principal.workspaceId, workflow_definition_id: definitionId, runner_id: runnerId, install_key: installKey }, 'workflow.install', desired);
+  await recordEvent(db, principal, {
+    objectId: id, type: 'workflow.installation.created',
+    payload: { workflowDefinitionId: definitionId, runnerId, installKey, schedule: describeSchedule(desired) },
+  });
+  const row = await getRow(db, principal.workspaceId, id);
+  return { ok: true, installation: viewInstallation(row, def, agents), duplicate: false, created: true, httpStatus: 201 };
+}
+
 /** HTTP surface. Mounted from worker/objects/api.ts after ensureWorkspace(). */
 export async function handleWorkflowInstallationApi(
   request: Request,
@@ -872,66 +1005,14 @@ export async function handleWorkflowInstallationApi(
     }
     const normalized = normalizeDesired(body, def);
     if ('error' in normalized) return bad(normalized.error, 400);
-    const agents = await listAgents(db, principal.workspaceId);
-    const agent = agents.find((a) => a.id === runnerId);
-    if (!agent) return bad('runner_unknown', 409, { message: 'That agent has never connected to this workspace.' });
-    if (!agent.connected) return bad('runner_not_connected', 409, { message: 'That agent is not checking in right now. Start its bridge and try again.' });
-
-    const id = await installationIdFor(principal.workspaceId, definitionId, runnerId, installKey);
-    const existing = await getRow(db, principal.workspaceId, id);
-    const now = nowIso();
-    if (existing) {
-      const current = parseJson(existing.desired_json);
-      const same = isSameDesired(current, normalized.desired);
-      if (!current.removed) {
-        if (same) {
-          return ok({ installation: viewInstallation(existing, def, agents), duplicate: true });
-        }
-        return bad('already_installed', 409, {
-          message: 'This workflow is already set up for that agent. Edit it instead of setting it up again.',
-          installationId: id,
-        });
-      }
-      // A previously removed installation may be set up again. The stable id is
-      // preserved, so a stale native job from before is repaired rather than doubled.
-      const desired = {
-        ...normalized.desired,
-        revision: Number(current.revision || 1) + 1,
-        authorizedAt: now,
-        authorizationPolicy: AUTHORIZATION_POLICY,
-        updatedAt: now,
-      };
-      await run(db,
-        `UPDATE obj_workflow_installations SET desired_json = ?, status = 'pending', updated_at = ?
-          WHERE workspace_id = ? AND id = ?`, JSON.stringify(desired), now, principal.workspaceId, id);
-      await enqueue(db, principal, { ...existing, desired_json: JSON.stringify(desired) }, 'workflow.install', desired);
-      await recordEvent(db, principal, {
-        objectId: id, type: 'workflow.installation.revived',
-        payload: { workflowDefinitionId: definitionId, runnerId, installKey },
-      });
-      const row = await getRow(db, principal.workspaceId, id);
-      return ok({ installation: viewInstallation(row, def, agents), duplicate: false });
-    }
-
-    const desired = {
-      ...normalized.desired,
-      revision: 1,
-      authorizedAt: now,
-      authorizationPolicy: AUTHORIZATION_POLICY,
-      updatedAt: now,
-    };
-    await run(db,
-      `INSERT INTO obj_workflow_installations
-        (id, workspace_id, workflow_definition_id, runner_id, install_key, desired_json, observed_json, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, '{}', 'pending', ?, ?)`,
-      id, principal.workspaceId, definitionId, runnerId, installKey, JSON.stringify(desired), now, now);
-    await enqueue(db, principal, { id, workspace_id: principal.workspaceId, workflow_definition_id: definitionId, runner_id: runnerId, install_key: installKey }, 'workflow.install', desired);
-    await recordEvent(db, principal, {
-      objectId: id, type: 'workflow.installation.created',
-      payload: { workflowDefinitionId: definitionId, runnerId, installKey, schedule: describeSchedule(desired) },
+    const result = await installWorkflow(db, principal, {
+      definitionId, runnerId, installKey, desired: normalized.desired,
+      authorizationPolicy: AUTHORIZATION_POLICY, requireConnected: true,
     });
-    const row = await getRow(db, principal.workspaceId, id);
-    return ok({ installation: viewInstallation(row, def, agents), duplicate: false }, 201);
+    if (!result.ok) return bad(result.error, result.httpStatus, result.extra || (
+      result.message ? { message: result.message } : {}
+    ));
+    return ok({ installation: result.installation, duplicate: result.duplicate }, result.httpStatus);
   }
 
   // ---- register an existing schedule (adoption), never install a new one ------

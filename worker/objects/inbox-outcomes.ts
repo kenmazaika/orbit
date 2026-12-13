@@ -14,13 +14,17 @@ import { first, run, stmt, batch, type Db } from './repo.ts';
 import { clampText, nowIso, json, MAX_ATTEMPTS, KINDS } from './types.ts';
 import {
   closeInboxItem, getInboxItem, getInboxExecution, createInboxExecution, updateInboxExecution,
-  recordEvent, type Principal,
+  updateObject, recordEvent, type Principal,
 } from './service.ts';
 import { moveInboxToWork } from './work.ts';
 import {
   evaluateDirectExecute, normalizeOutcome, OUTCOME_LABELS, INBOX_OUTCOMES,
   type InboxOutcome, type BoundedAction,
 } from './inbox-policy.ts';
+import {
+  installWorkflow, listAgents, resolveWorkflowDefinition, scheduleFromCron, describeSchedule,
+  validTimezone,
+} from './workflow-installations.ts';
 
 type OutcomeResult = Record<string, any> & { error?: string };
 
@@ -160,6 +164,210 @@ async function recordWork(db: Db, principal: Principal, item: any, input: { choi
 
 // ---------------------------------------------------------------- execute ---
 
+// ---------------------------------------------------------------------------
+// Server-applied bounded actions.
+//
+// A direct execution is authorized here and promised as finished without a plan
+// or a second approval. Some bounded actions change Orbit's own desired state —
+// `enable_workflow_schedule` turns a workflow on for the workspace — and for those
+// the server is the only component that can both authorize and apply the change.
+// Handing them to the agent instead made the promise unsatisfiable: every
+// workflow-installation route refuses an agent credential (`human_only`), so the
+// item could never be completed by any route the agent has.
+//
+// The registry is deliberately closed. Only a kind listed here is applied by the
+// server, using the action stored on the item (never a caller's echo), after
+// `evaluateDirectExecute` has already proven it bounded, reversible and internal.
+// Every other kind keeps the existing contract: queued for the agent to perform.
+// ---------------------------------------------------------------------------
+
+export const DIRECT_EXECUTE_POLICY = 'orbit.inbox_direct_execute/v1';
+
+type ApplyResult =
+  | { ok: true; applied: Record<string, any> }
+  | { ok: false; code: string; message: string };
+
+type Applier = (db: Db, principal: Principal, action: BoundedAction) => Promise<ApplyResult>;
+
+/**
+ * Which agent performs the install. An action may name one; otherwise the answer
+ * is only unambiguous when the workspace has exactly one runner. Guessing between
+ * connected agents would install someone else's schedule, so it refuses instead.
+ */
+async function runnerForAction(db: Db, principal: Principal, action: BoundedAction):
+  Promise<{ runnerId: string } | { error: string; message: string }> {
+  const explicit = String(action.runnerId || action.runner_id || action.runner || '').trim();
+  const agents = await listAgents(db, principal.workspaceId);
+  if (explicit) {
+    const known = agents.find((a) => a.id === explicit);
+    return known
+      ? { runnerId: known.id }
+      : { error: 'runner_unknown', message: `The approved action names an agent this workspace does not know (${explicit}).` };
+  }
+  const connected = agents.filter((a) => a.connected);
+  if (connected.length === 1) return { runnerId: connected[0].id };
+  if (agents.length === 1) return { runnerId: agents[0].id };
+  if (agents.length === 0) {
+    return { error: 'agent_required', message: 'No agent has connected to this workspace yet, so the schedule has nowhere to run.' };
+  }
+  return { error: 'runner_required', message: 'More than one agent is connected to this workspace, so this action needs a person to choose which one runs it. Move it to Work.' };
+}
+
+/**
+ * `enable_workflow_schedule`: turn one shipped workflow on for the workspace at
+ * exactly the schedule the item presented. This writes Orbit's desired state and
+ * queues the native install for the runner — the same server path a person uses,
+ * with the click on "Do it now" as the authorization.
+ */
+async function applyEnableWorkflowSchedule(db: Db, principal: Principal, action: BoundedAction): Promise<ApplyResult> {
+  const ref = String(action.workflow ?? action.definitionId ?? action.definition_id ?? '').trim();
+  const def = resolveWorkflowDefinition(ref);
+  if (!def) {
+    return {
+      ok: false, code: 'unknown_workflow',
+      message: `The approved action names a workflow this release does not know (${ref || 'none'}). Nothing was changed.`,
+    };
+  }
+
+  // The schedule the item presented. An explicit field wins over the cron, but a
+  // cron that cannot be expressed exactly is refused rather than approximated:
+  // installing a *different* schedule is not applying the approved action.
+  const cron = String(action.schedule || action.cron || '').trim();
+  const fromCron = cron ? scheduleFromCron(cron) : null;
+  if (cron && !fromCron) {
+    return {
+      ok: false, code: 'unsupported_schedule',
+      message: `The approved schedule (${cron}) cannot be expressed exactly by this workflow, so nothing was installed. Set it up from Workflows instead.`,
+    };
+  }
+  const declaredFrequency = action.frequency === 'daily' || action.frequency === 'weekly' ? action.frequency : null;
+  const frequency = declaredFrequency || fromCron?.frequency || def.defaultFrequency;
+  const declaredTime = String(action.time || '').trim();
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(declaredTime) ? declaredTime : fromCron?.time || def.defaultTime;
+  const declaredWeekday = Number(action.weekday);
+  const weekday = Number.isInteger(declaredWeekday) && declaredWeekday >= 0 && declaredWeekday <= 6
+    ? declaredWeekday
+    : fromCron?.weekday ?? def.defaultWeekday;
+  const timezone = String(action.timezone || 'UTC').trim();
+  if (!validTimezone(timezone)) {
+    return { ok: false, code: 'invalid_timezone', message: `The approved action names an invalid timezone (${timezone}). Nothing was changed.` };
+  }
+
+  const runner = await runnerForAction(db, principal, action);
+  if ('error' in runner) return { ok: false, code: runner.error, message: runner.message };
+
+  const desired = {
+    frequency, weekday, time, timezone, focus: '',
+    destination: def.destination, paused: false, removed: false, conflictDecision: null,
+  };
+  const installed = await installWorkflow(db, principal, {
+    definitionId: def.definitionId,
+    runnerId: runner.runnerId,
+    installKey: 'default',
+    desired,
+    authorizationPolicy: DIRECT_EXECUTE_POLICY,
+    authorizedBy: principal.id,
+    // The install request waits in the agent's queue; the runner does not have to
+    // be online at the moment the person clicks.
+    requireConnected: false,
+  });
+  if (!installed.ok) {
+    const message = installed.error === 'already_installed'
+      ? `A different schedule for ${def.label} is already set up for that agent, so the approved change was not applied. Open Workflows to change it.`
+      : installed.message || `The workflow could not be switched on (${installed.error}). Nothing was changed.`;
+    return { ok: false, code: installed.error, message };
+  }
+  return {
+    ok: true,
+    applied: {
+      installation_id: installed.installation.id,
+      workflow: def.definitionId,
+      workflow_label: def.label,
+      runner_id: runner.runnerId,
+      schedule: installed.installation.schedule || describeSchedule(desired),
+      installation_status: installed.installation.status,
+      duplicate: installed.duplicate,
+    },
+  };
+}
+
+const SERVER_APPLIERS: Record<string, Applier> = {
+  enable_workflow_schedule: applyEnableWorkflowSchedule,
+};
+
+function serverApplier(kind: unknown): Applier | null {
+  const key = String(kind || '');
+  return Object.prototype.hasOwnProperty.call(SERVER_APPLIERS, key) ? SERVER_APPLIERS[key] : null;
+}
+
+/**
+ * Apply an authorized bounded action server-side and record exactly what happened.
+ * Success is decided by the effect the applier read back, never by a reply.
+ */
+async function applyExecute(db: Db, principal: Principal, item: any, action: BoundedAction,
+  actionHash: string, applier: Applier, opts: { existing: any; retrying: boolean }): Promise<OutcomeResult> {
+  const policy = { allowed: true, checked_at: nowIso(), applied_by: 'server' };
+  const { row } = await createInboxExecution(db, principal, {
+    objectId: item.object_id, outcome: 'execute', status: 'queued',
+    boundedAction: action, actionHash, policy,
+  });
+  // One application is one attempt, so a repeatedly failing action is bounded by
+  // the same max_attempts a queued execution is, and the Retry control stops
+  // offering what has already been refused five times. A failed attempt is
+  // retried in place, on the same record.
+  await updateInboxExecution(db, principal, row.id, {
+    status: 'queued', error: null, completedAt: null, policy,
+    attempt: Number(row.attempt || 0) + 1,
+  });
+
+  const applied = await applier(db, principal, action);
+  if (!applied.ok) {
+    const failed = await updateInboxExecution(db, principal, row.id, {
+      status: 'failed', error: clampText(applied.message, 800), completedAt: nowIso(),
+      result: { action_hash: actionHash, applied: false, code: applied.code },
+    });
+    await recordEvent(db, principal, {
+      objectId: item.object_id, type: 'inbox.execution_failed',
+      payload: { execution_id: row.id, code: applied.code, action_hash: actionHash, attempt: opts.existing ? 'retry' : 'first' },
+    });
+    return {
+      error: 'execution_failed', status: 409, code: applied.code,
+      message: applied.message, execution: execSummary(failed),
+    };
+  }
+
+  const at = nowIso();
+  const result = { action_hash: actionHash, applied_by: 'server', ...applied.applied };
+  await updateInboxExecution(db, principal, row.id, {
+    status: 'succeeded', completedAt: at, error: null, result,
+  });
+  // Read *and* executed in one record, exactly as a completed agent execution did.
+  await updateObject(db, principal, item.object_id, {
+    status: 'completed',
+    data: {
+      outbox: true, completed_at: at, outcome: 'execute',
+      disposition: `Executed: ${clampText(String(action.label || item.title || 'action'), 300)}`,
+    },
+  });
+  await recordEvent(db, principal, {
+    objectId: item.object_id, type: 'inbox.executed',
+    payload: {
+      execution_id: row.id, applied_by: 'server', action_hash: actionHash,
+      installation_id: applied.applied.installation_id || null,
+    },
+  });
+  await createInboxExecution(db, principal, {
+    objectId: item.object_id, outcome: 'read', status: 'succeeded',
+    actorId: principal.id, actorKind: 'system',
+    result: { via: 'execute', execution_id: row.id },
+  });
+  return {
+    ok: true, duplicate: false, outcome: 'execute', applied: applied.applied,
+    execution: execSummary(await getInboxExecution(db, principal, item.object_id, 'execute')),
+  };
+}
+
+
 async function recordExecute(db: Db, principal: Principal, item: any, input: {
   instruction?: string; idempotencyKey?: string; action?: any;
 }) {
@@ -206,6 +414,13 @@ async function recordExecute(db: Db, principal: Principal, item: any, input: {
   if (!open(item) && !retrying) return { error: 'not_actionable', status: 409 };
 
   const actionHash = await sha256Hex(verdict.actionHashInput);
+
+  // A bounded action the server can apply itself is applied here, under the same
+  // authorization, and finished before the person's click returns. Its execution
+  // is succeeded only because the applier read the effect back.
+  const applier = serverApplier(action.kind);
+  if (applier) return applyExecute(db, principal, item, action, actionHash, applier, { existing, retrying });
+
   const { row, created } = await createInboxExecution(db, principal, {
     objectId: item.object_id, outcome: 'execute', status: 'queued',
     boundedAction: action, actionHash, policy: { allowed: true, checked_at: nowIso() },

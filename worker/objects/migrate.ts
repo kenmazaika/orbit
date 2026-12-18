@@ -12,6 +12,7 @@ import {
   ensureWorkspace, createDispatchDraft, publishDispatch, getDispatch, listDispatches,
   latestReviewFor, getReview,
 } from './service.ts';
+import { artifactFileManifest } from './files-artifacts.ts';
 
 const WS = 'ws_ken';
 const INBOX_KINDS = [KINDS.inbox, KINDS.decision];
@@ -507,6 +508,12 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       } : null,
       base: base ? { id: base.id, number: base.number, markdown: base.markdown } : null,
       images: images.filter((i: any) => i.role !== 'masthead').map((i: any) => ({ id: i.id, filename: i.filename, mime: i.mime, size: i.size, instruction: i.instruction })),
+      // Card 07: every live attachment as a file identity. `images` stays the
+      // legacy asset list; `files` carries the Orbit Files ids so an agent can
+      // retrieve the original bytes (GET /files/:id/content, `orbit files read
+      // <file_id>` / `orbit files download <file_id>`) — including non-images
+      // (PDF, markdown, CSV, docx) that have no legacy asset id.
+      files: await artifactFileManifest(db, principal.workspaceId, a.object_id),
       history: history.map((h) => ({ role: json(h.data_json).role || 'system', text: json(h.data_json).text || '', created_at: h.created_at })),
       // Deliberative context + revision history, assembled at pickup so it is fresh.
       // Attached only to content actions; masthead/publication do not consume it.

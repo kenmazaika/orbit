@@ -88,3 +88,19 @@ export async function mkBinary(call, folderId, filename, bytes, mime = 'applicat
   if (res.status !== 201) throw new Error(`mkBinary failed: ${res.status} ${JSON.stringify(res.json)}`);
   return res.json;
 }
+
+/**
+ * Mint a real workspace agent token in `obj_api_tokens` and return the
+ * Authorization header for it. Routes that check `agent` (the /agent/actions
+ * queue) authenticate through the Bearer header, not through ctx.principal.
+ */
+export async function mintAgentToken(db, scopes = ['files:read', 'files:write'], workspaceId = WS, id = `agent_${Math.random().toString(16).slice(2, 8)}`) {
+  const { createHash } = await import('node:crypto');
+  const token = `tok_${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
+  const hash = createHash('sha256').update(token).digest('hex');
+  db.raw.prepare(
+    `INSERT INTO obj_api_tokens (id, workspace_id, name, token_hash, scopes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(id, workspaceId, 'Test agent', hash, Array.isArray(scopes) ? scopes.join(',') : String(scopes), new Date().toISOString());
+  return { token, id, headers: { authorization: `Bearer ${token}` } };
+}

@@ -16,6 +16,7 @@ import { typeInfoFor } from './file-types.ts';
 import { zipStream } from './zip.ts';
 import { first, run } from './repo.ts';
 import { nowIso, json } from './types.ts';
+import { handleArtifactFilesApi, handleFilesMigrateApi } from './files-artifacts-api.ts';
 
 type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -63,6 +64,14 @@ export async function handleFilesApi(
   request: Request, env: any, url: URL, route: string,
   principal: Principal, agent: any,
 ): Promise<Response | null> {
+  // Card 07 appends here: artifact attachments (/artifacts/:id/files*,
+  // /artifacts/:id/folder) and the files migration routes (/migrate/files*)
+  // are owned by files-artifacts-api.ts and do their own scope checks.
+  const artifactFiles = await handleArtifactFilesApi(request, env, url, route, principal);
+  if (artifactFiles) return artifactFiles;
+  const filesMigrate = await handleFilesMigrateApi(request, env, url, route, principal);
+  if (filesMigrate) return filesMigrate;
+
   if (!isFilesRoute(route)) return null;
   const db = env?.ORBIT_OBJECTS_DB;
   if (!db) return err('db_not_configured', 503);

@@ -26,6 +26,7 @@ import {
   backfillDispatches, reconcileDispatches, exportDispatches,
 } from './migrate.ts';
 import { handleFilesApi } from './files-api.ts';
+import { addArtifactImageFile } from './files-artifacts.ts';
 import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText, PROTECTED_OBJECT_KINDS, FILES_ONLY_KINDS } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
 import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
@@ -687,6 +688,7 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       baseRevisionId: body.baseRevisionId, kind: body.kind, workflow: body.workflow,
       text: body.text, idempotencyKey: String(body.idempotencyKey || ''),
       imageIds: Array.isArray(body.imageIds) ? body.imageIds : [],
+      fileIds: Array.isArray(body.fileIds) ? body.fileIds : (Array.isArray(body.file_ids) ? body.file_ids : []),
       reviewId: body.reviewId ? String(body.reviewId) : undefined,
       // `confirm` is the human authorization for a side-effecting workflow (a
       // publish). It is accepted at the top level of the request as well as inside
@@ -716,16 +718,20 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     try { bytes = b64ToBytes(String(body.dataBase64 || '')); } catch { return err('bad_base64'); }
     if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) return err('bad_size', 413, { max: MAX_IMAGE_BYTES });
     const filename = String(body.filename || 'image').replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120);
-    const result = await addAsset(db, principal, decodeURIComponent(artImages[1]), {
+    // Card 07: the legacy upload route is implemented over Files — the image is
+    // created in the artifact's canonical folder and attached with the role the
+    // caller asked for. No new obj_assets row is written.
+    const result = await addArtifactImageFile(db, principal, env, decodeURIComponent(artImages[1]), {
       filename, mime, bytes, instruction: clampText(body.instruction, 500),
       role: body.role === 'masthead' ? 'masthead' : undefined,
-      provider: body.provider ? String(body.provider).slice(0, 40) : undefined,
-      referenceAssetId: body.referenceAssetId ? String(body.referenceAssetId) : undefined,
       assetState: body.assetState === 'candidate' ? 'candidate' : undefined,
       revisionId: body.revisionId ? String(body.revisionId) : undefined,
-      meta: body.meta && typeof body.meta === 'object' ? body.meta : undefined,
     });
-    return 'error' in result ? err(result.error, 404) : json(result);
+    if ('error' in result) {
+      const status = (result as any).status || ((result as any).error === 'unknown_article' ? 404 : 400);
+      return err((result as any).error, status);
+    }
+    return json(result);
   }
   if (artImages && request.method === 'PATCH') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }

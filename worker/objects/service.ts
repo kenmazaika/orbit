@@ -19,6 +19,10 @@ import {
   type InboxOutcome,
 } from './inbox-policy.ts';
 import { verifyBoundedActionApplied, type ApplicationVerdict } from './inbox-verification.ts';
+import {
+  artifactAttachments, resolveFeedbackFiles, markAttachmentsInRequest, attachmentIdsForRequest,
+  detachFile as detachFileAttachment,
+} from './files-artifacts.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -1706,10 +1710,11 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
       ORDER BY created_at DESC`, principal.workspaceId, object.id);
   const active = actions.find((a) => ['pending', 'claimed', 'working'].includes(a.status)) || null;
   const last = actions.find((a) => ['completed', 'failed', 'stale', 'cancelled'].includes(a.status)) || null;
-  const images = await all(db,
-    `SELECT id, filename, mime, size, include_flag, instruction, created_at, role, resolved_role,
-            provider, reference_asset_id, asset_state, revision_id, request_id
-       FROM obj_assets WHERE object_id = ? ORDER BY created_at ASC`, object.id);
+  // One projection for attachments: legacy obj_assets rows (back-filled or not),
+  // file-backed attachments, covers. `images` is the unchanged legacy shape
+  // derived from it; `files` is the unified list (covers excluded, like images).
+  const attachments = await artifactAttachments(db, principal, object.id);
+  const images = attachments.images;
   const publicationRow: any = await first(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
        AND json_extract(data_json, '$.artifact_id') = ? ORDER BY created_at DESC LIMIT 1`,
@@ -1763,15 +1768,12 @@ export async function artifactState(db: Db, principal: Principal, articleId: str
       return out;
     })(),
     workflowResultKinds: await workflowKindsFor(db, principal),
-    masthead: (() => {
-      const a = images.find((i: any) => i.role === 'masthead' && i.asset_state === 'active');
-      return a ? assetView(a) : null;
-    })(),
-    mastheadCandidates: images.filter((i: any) => i.role === 'masthead').map(assetView),
+    files_folder_id: attachments.files_folder_id,
+    files: attachments.files,
+    masthead: attachments.masthead,
+    mastheadCandidates: attachments.mastheadCandidates,
     publication: publicationRow ? publicationView(publicationRow) : null,
-    images: images.filter((i: any) => i.role !== 'masthead').map((i) => ({
-      ...assetView(i), request_id: i.request_id || null,
-    })),
+    images: images.map((i: any) => ({ ...i, request_id: i.request_id || null })),
   };
 }
 
@@ -1846,7 +1848,7 @@ export async function artifactRevisionMarkdown(db: Db, principal: Principal, rev
 
 export async function submitFeedback(db: Db, principal: Principal, articleId: string, input: {
   baseRevisionId?: string; kind?: string; workflow?: string; text?: string;
-  idempotencyKey: string; imageIds?: string[]; reviewId?: string;
+  idempotencyKey: string; imageIds?: string[]; fileIds?: string[]; reviewId?: string;
   confirm?: boolean;
   options?: Record<string, unknown>;
 }) {
@@ -1912,9 +1914,32 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
   const authored = text.trim().length > 0;
   const messageText = authored ? text : `Run workflow: ${workflow || ''}`;
   const messageKind = kind === 'workflow' ? MESSAGE_KINDS.workflowRequest : MESSAGE_KINDS.feedback;
+  const imageIds = (input.imageIds || []).slice(0, 8);
+  // Files attached to this request: accept attachment ids, file ids or legacy
+  // asset ids; an existing unattached Orbit file is attached here (idempotent).
+  const fileRefs = (Array.isArray(input.fileIds) ? input.fileIds : [])
+    .filter((x) => typeof x === 'string' && x.length > 0 && x.length <= 128).slice(0, 8);
+  const fileResolution = fileRefs.length
+    ? await resolveFeedbackFiles(db, principal, object.id, fileRefs)
+    : { attachmentIds: [] as string[] };
+  const attachmentIds = fileResolution.attachmentIds;
+  let attachmentFiles: Record<string, any>[] = [];
+  if (attachmentIds.length) {
+    const projection = await artifactAttachments(db, principal, object.id);
+    const byId = new Map(projection.attachments.map((a) => [a.id, a]));
+    attachmentFiles = attachmentIds.map((id) => byId.get(id)).filter(Boolean).map((a: any) => ({
+      attachment_id: a.id, file_id: a.file_id || null, filename: a.filename, mime: a.mime,
+      file_kind: a.file_kind, size: a.size, role: a.role, url: a.url,
+      legacy_asset_id: a.legacy_asset_id || null,
+    }));
+  }
   const payload = {
     text, workflow, kind, base_revision_id: baseId,
-    image_ids: (input.imageIds || []).slice(0, 8),
+    image_ids: imageIds,
+    // New: attachment relationships carried by this request. Agents get the
+    // file ids so they can retrieve the bytes through the Files API / CLI.
+    file_ids: attachmentIds,
+    files: attachmentFiles,
     review_id: input.reviewId || null,
     // Authorization for a side-effecting workflow travels with the action payload:
     // the bridge refuses `artifact.publish` unless options.confirm === true. A
@@ -1943,7 +1968,7 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
     authorId: principal.id,
     authorKind: 'human' as const,
     workflow: workflow || null,
-    attachments: (input.imageIds || []).slice(0, 8),
+    attachments: [...imageIds, ...attachmentIds],
     execution: { status: 'pending', action_id: actionId, updated_at: at },
     createdAt: at,
     createdBy: principal.id,
@@ -1978,13 +2003,25 @@ export async function submitFeedback(db: Db, principal: Principal, articleId: st
       uuid(), principal.workspaceId, actionId, String(input.reviewId), at));
   }
   await batch(db, stmts);
-  for (const imgId of (input.imageIds || []).slice(0, 8)) {
+  for (const imgId of imageIds) {
     // An attached image belongs to the request that carried it, so the chat can
     // show it under the exact message and a later submission does not re-send it.
     await run(db,
       'UPDATE obj_assets SET include_flag = 1, request_id = COALESCE(request_id, ?) WHERE id = ? AND object_id = ?',
       actionId, imgId, object.id);
   }
+  // Attribute every attachment carried by this request to the action, so the
+  // unified `files` list and re-loaded chats show it under the same message.
+  const legacyLinked: string[] = [];
+  if (imageIds.length) {
+    const marks = imageIds.map(() => '?').join(',');
+    const rows = await all(db,
+      `SELECT id FROM obj_artifact_files
+        WHERE workspace_id = ? AND artifact_id = ? AND legacy_asset_id IN (${marks})`,
+      principal.workspaceId, object.id, ...imageIds);
+    for (const r of rows) legacyLinked.push(r.id);
+  }
+  await markAttachmentsInRequest(db, principal, actionId, [...new Set([...attachmentIds, ...legacyLinked])]);
   // A retry reuses the same message row (ON CONFLICT DO NOTHING above); keep its
   // execution mirror pointed at the attempt that is actually queued now.
   if (retryingFailed) {
@@ -2027,12 +2064,27 @@ export async function setActiveMasthead(db: Db, principal: Principal, articleId:
   if (!asset) return { error: 'unknown_asset' as const };
   if (asset.role !== 'masthead') return { error: 'not_a_masthead' as const };
   const at = nowIso();
-  await batch(db, [
+  const link: any = await first(db,
+    `SELECT id FROM obj_artifact_files WHERE workspace_id = ? AND artifact_id = ? AND legacy_asset_id = ? AND role = 'cover'`,
+    principal.workspaceId, object.id, assetId);
+  const stmts = [
     stmt(db, `UPDATE obj_assets SET asset_state = 'historical'
               WHERE object_id = ? AND workspace_id = ? AND asset_state = 'active'`, object.id, principal.workspaceId),
     stmt(db, `UPDATE obj_assets SET asset_state = 'active'
               WHERE id = ? AND object_id = ? AND workspace_id = ?`, assetId, object.id, principal.workspaceId),
-  ]);
+  ];
+  if (link) {
+    // Keep the relationship row (what the unified list reads) in step with the
+    // legacy flag: at most one active cover per artifact.
+    stmts.push(
+      stmt(db, `UPDATE obj_artifact_files SET state = 'historical'
+                WHERE workspace_id = ? AND artifact_id = ? AND role = 'cover' AND state = 'active' AND id != ?`,
+        principal.workspaceId, object.id, link.id),
+      stmt(db, `UPDATE obj_artifact_files SET state = 'active' WHERE id = ? AND workspace_id = ?`,
+        link.id, principal.workspaceId),
+    );
+  }
+  await batch(db, stmts);
   const rows = await all(db, 'SELECT * FROM obj_assets WHERE object_id = ? ORDER BY created_at ASC', object.id);
   await recordEvent(db, principal, { objectId: object.id, type: 'masthead.selected', payload: { asset_id: assetId } });
   return {
@@ -2086,6 +2138,17 @@ export async function setAssetsIncluded(db: Db, principal: Principal, articleId:
   if (!object) return { error: 'unknown_article' as const };
   const clean = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x.length <= 128).slice(0, 100);
   for (const id of clean) {
+    // A back-filled asset's relationship row is the source of truth for role;
+    // the legacy obj_assets flag mirrors it so old projections agree.
+    const link: any = await first(db,
+      'SELECT id, role FROM obj_artifact_files WHERE workspace_id = ? AND artifact_id = ? AND legacy_asset_id = ?',
+      principal.workspaceId, object.id, id);
+    if (link) {
+      const nextRole = include ? 'include' : (link.role === 'cover' ? 'cover' : 'reference');
+      await run(db,
+        'UPDATE obj_artifact_files SET include_flag = ?, role = ? WHERE id = ? AND workspace_id = ?',
+        include ? 1 : 0, nextRole, link.id, principal.workspaceId);
+    }
     await run(db, 'UPDATE obj_assets SET include_flag = ? WHERE id = ? AND object_id = ? AND workspace_id = ?',
       include ? 1 : 0, id, object.id, principal.workspaceId);
   }
@@ -2094,8 +2157,19 @@ export async function setAssetsIncluded(db: Db, principal: Principal, articleId:
 
 export async function deleteAsset(db: Db, principal: Principal, id: string) {
   const row: any = await first(db,
-    'SELECT id FROM obj_assets WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
+    'SELECT id, object_id FROM obj_assets WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
   if (!row) return { error: 'not_found' as const };
+  // Back-filled: removing the image from an artifact removes the relationship,
+  // never the legacy asset row (published content keeps resolving) and never
+  // the shared file (other artifacts may link it).
+  const link: any = await first(db,
+    'SELECT id, artifact_id, file_id FROM obj_artifact_files WHERE workspace_id = ? AND legacy_asset_id = ? LIMIT 1',
+    principal.workspaceId, id);
+  if (link) {
+    const res = await detachFileAttachment(db, principal, link.artifact_id, link.file_id);
+    if (!('error' in res)) return { ok: true, id, detached: true, file_id: link.file_id };
+    return { error: (res as any).error };
+  }
   await run(db, 'DELETE FROM obj_assets WHERE id = ? AND workspace_id = ?', id, principal.workspaceId);
   return { ok: true, id };
 }

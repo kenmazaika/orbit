@@ -75,7 +75,7 @@ async function rowById(db: Db, workspaceId: string, id: string, kind: string,
   return row || null;
 }
 
-async function liveTree(db: Db, principal: Principal) {
+export async function liveTree(db: Db, principal: Principal) {
   const folders = await all(db,
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
      ORDER BY COALESCE(CAST(json_extract(data_json,'$.position') AS INTEGER), 0) ASC, lower(title) ASC, id ASC`,

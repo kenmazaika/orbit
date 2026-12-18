@@ -596,7 +596,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
           : '';
   return <section className="plan" aria-label="Plan">
     <div className="plan-head">
-      <span className="plan-kicker">Proposed plan</span>
+      <span className="plan-kicker">{verdict.cls === 'proposed' ? 'Proposed plan' : 'Plan'}</span>
       <span className={`plan-status ${verdict.cls}`} data-plan="status">{verdict.label}</span>
       <span className="spacer" />
       <span className="plan-rev">rev {plan.revision}</span>

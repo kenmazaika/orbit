@@ -19,7 +19,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeDb, seedLegacy, makeBlobStore } from '../tests/objects/d1-shim.mjs';
 import { handleObjectsApi } from '../worker/objects/api.ts';
-import { userPrincipal, ensureWorkspace } from '../worker/objects/service.ts';
+import { userPrincipal, ensureWorkspace, createObject, createRevision, addAsset } from '../worker/objects/service.ts';
 import { createFolder, createTextFile, createBinaryFile } from '../worker/objects/files.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -218,6 +218,31 @@ setUpdated(welcome.id, ago(9 * DAY));
 setUpdated(archive.id, ago(12 * DAY));
 db.raw.prepare('UPDATE obj_objects SET updated_at = ? WHERE id IN (?, ?, ?)').run(ago(DAY - 5 * HOUR), projA.id, projB.id, projC.id);
 
+/* ─────────────────────────────────────────────────────── artifact fixtures ── */
+// Card 07: two artifacts with no attachments yet (the artifact folder is created
+// lazily by the first picker attach, so the Files listing is unchanged). The
+// browser suite drives the picker on these.
+const artDemo = await createObject(db, principal, {
+  kind: 'orbit.artifact', title: 'The Backup Way Into My Agent Machine', externalId: 'art_stack_demo',
+});
+await createRevision(db, principal, artDemo.id, {
+  content: '# The Backup Way Into My Agent Machine\n\nHow I keep a working path into the machine that runs my agents.\n\n## The setup\n\nOne box in the office, reachable from anywhere.\n',
+  source: 'seed',
+});
+const artSecond = await createObject(db, principal, {
+  kind: 'orbit.artifact', title: 'A Second Article Reusing Assets', externalId: 'art_stack_second',
+});
+await createRevision(db, principal, artSecond.id, {
+  content: '# A Second Article Reusing Assets\n\nDraft body for the second artifact.\n',
+  source: 'seed',
+});
+// One pre-migration legacy asset on the demo artifact (no folder, no file) so the
+// tray's legacy compatibility path is exercised too.
+const legacyAsset = await addAsset(db, principal, artDemo.id, {
+  filename: 'legacy-upload.png', mime: 'image/png', bytes: makePng(320, 200, { hue: [60, 60, 160] }),
+  instruction: 'Uploaded before the Files migration',
+});
+
 const seeded = {
   folders: {
     root: null, sprints: sprints.id, timely: timely.id, archive: archive.id,
@@ -227,6 +252,11 @@ const seeded = {
   files: {
     instructions: instructions.id, plan: plan.id,
     mock1: mock1.id, mock2: mock2.id, report: report.id, welcome: welcome.id,
+  },
+  artifacts: {
+    demo: { id: artDemo.id, externalId: 'art_stack_demo' },
+    second: { id: artSecond.id, externalId: 'art_stack_second' },
+    legacyAssetId: legacyAsset.id,
   },
 };
 

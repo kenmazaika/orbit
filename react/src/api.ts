@@ -20,6 +20,9 @@ export type Asset = {
   state: string; provider?: string | null; include_flag?: number; instruction?: string | null;
   request_id?: string | null;
   created_at?: string;
+  /** Card 07: file-backed attachments also carry their Files identity + URL. */
+  file_id?: string | null; attachment_id?: string; url?: string | null;
+  legacy?: boolean; legacy_asset_id?: string | null; file_kind?: string;
 };
 export type Action = {
   id: string; article_id: string; kind?: string; workflow?: string | null; result_kind?: string;
@@ -43,6 +46,9 @@ export type ArtifactState = {
   reviews: Review[]; workflowResultKinds: Record<string, string>;
   masthead?: Asset | null; mastheadCandidates?: Asset[]; publication?: any;
   images: Asset[];
+  /** Card 07: the artifact's canonical folder id and unified attachment list. */
+  files_folder_id?: string | null;
+  files?: ArtifactAttachment[];
 };
 export type ArtifactRow = {
   id: string; title: string; current_number?: number; updated_at?: string; closed_at?: string | null;
@@ -296,3 +302,65 @@ export function saveMarkdownKeepalive(id: string, body: SaveMarkdownInput): bool
 export function markdownDownloadUrl(id: string): string {
   return filesApi.contentUrl(id, { download: true });
 }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   ARTIFACT FILES — card 07 (components/AttachmentPicker.tsx, pages/ArtifactDetail.tsx)
+   Artifact ↔ Files relationship: automatic folder, shared file identity, roles.
+   Shapes mirror ARCHITECTURE.md §4.5 and worker/objects/files-artifacts.ts.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+export type AttachmentRole = 'include' | 'reference' | 'cover';
+
+/** One file ↔ artifact relationship (or a synthesized pre-migration legacy asset). */
+export type ArtifactAttachment = {
+  id: string; artifact_id: string; file_id: string | null;
+  filename: string; mime: string; file_kind: FileKind; size: number;
+  role: AttachmentRole; include_flag: number; position: number;
+  revision_id: string | null; state: string | null; resolved_role: string | null;
+  instruction?: string | null;
+  legacy_asset_id: string | null;
+  url: string | null;
+  file_deleted: boolean;
+  content_hash?: string | null;
+  current_version_id?: string | null;
+  request_id?: string | null;
+  created_at?: string | null;
+  /** True only on a legacy row that has not been back-filled yet. */
+  legacy?: boolean;
+};
+
+export type ArtifactFilesData = {
+  folder: FolderRec | null;
+  attachments: ArtifactAttachment[];
+  files: ArtifactAttachment[];
+  legacy_assets: { id: string; filename: string; mime: string; role: string; include_flag: number; url: string; backfilled: boolean }[];
+  masthead: ArtifactAttachment | null;
+  cover_candidates: ArtifactAttachment[];
+};
+
+export const artifactFilesApi = {
+  /** GET /artifacts/:id/files — folder + unified attachments + legacy list. */
+  list: (artifactId: string) =>
+    api(`/artifacts/${encodeURIComponent(artifactId)}/files`) as Promise<ArtifactFilesData>,
+
+  /** POST /artifacts/:id/folder — idempotent get-or-create of the canonical folder. */
+  ensureFolder: (artifactId: string) =>
+    api(`/artifacts/${encodeURIComponent(artifactId)}/folder`, { method: 'POST', body: '{}' }) as Promise<{ folder: FolderRec; created: boolean }>,
+
+  /** POST /artifacts/:id/files — attach EXISTING Orbit files (no copy). */
+  attach: (artifactId: string, fileIds: string[], role?: AttachmentRole) =>
+    api(`/artifacts/${encodeURIComponent(artifactId)}/files`, {
+      method: 'POST',
+      body: JSON.stringify({ file_ids: fileIds, ...(role ? { role } : {}) }),
+    }) as Promise<{ attachments: ArtifactAttachment[]; created: number; folder_id: string | null }>,
+
+  /** PATCH /artifacts/:id/files/:fileRef — role / include / position / revision / cover state. */
+  patch: (artifactId: string, fileRef: string, patch: { role?: AttachmentRole; include?: boolean; position?: number; revision_id?: string | null; state?: 'active' | 'candidate' | 'historical' }) =>
+    api(`/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(fileRef)}`, {
+      method: 'PATCH', body: JSON.stringify(patch),
+    }) as Promise<{ attachment: ArtifactAttachment }>,
+
+  /** DELETE /artifacts/:id/files/:fileRef — removes the relationship only. */
+  detach: (artifactId: string, fileRef: string) =>
+    api(`/artifacts/${encodeURIComponent(artifactId)}/files/${encodeURIComponent(fileRef)}`, { method: 'DELETE' }) as Promise<{ ok: boolean }>,
+};

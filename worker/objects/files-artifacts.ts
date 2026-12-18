@@ -210,6 +210,8 @@ function attachmentView(link: Row, file: Row | null, asset: Row | null): Record<
     current_version_id: file ? (fdata.current_version_id || null) : null,
     request_id: link.request_id || null,
     created_at: link.created_at || null,
+    legacy: Boolean(legacy),
+    backfilled: true,
   };
 }
 
@@ -241,6 +243,7 @@ function legacyAttachmentView(asset: Row, index: number): Record<string, any> {
     current_version_id: null,
     request_id: asset.request_id || null,
     created_at: asset.created_at || null,
+    legacy: true,
     backfilled: false,
     legacy_role: asset.role || 'auto',
   };

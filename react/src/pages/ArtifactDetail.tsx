@@ -1,8 +1,10 @@
 import React from 'react';
 import { Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ArtifactState, Action, Asset, Review, Revision } from '../api';
+import { api, ArtifactState, Action, Asset, Review, Revision, artifactFilesApi, ArtifactAttachment } from '../api';
 import { Markdown, fmtDateTime, fmtDate, esc, stripDuplicateTitle } from '../lib';
+import AttachmentPicker from '../components/AttachmentPicker';
+import { FileGlyph, fmtBytes, kindLabel } from '../files-common';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import { CopyId } from '../copy-id';
 import NavMenu from '../components/NavMenu';
@@ -152,6 +154,14 @@ function Critique({ markdown, review, loading, onSaved }: any) {
   </div>;
 }
 
+function attFileRec(filename: string, file_kind: any, mime = ''): any {
+  return {
+    kind: 'file', id: '', filename, file_kind, mime, size: 0, text: false, folder_id: null, path: '',
+    content_hash: '', etag: '', current_version_id: null, current_version: null, artifact_id: null,
+    position: 0, created_at: '', updated_at: '',
+  };
+}
+
 export default function ArtifactDetail() {
   const { id = '' } = useParams();
   const loc = useLocation();
@@ -190,10 +200,11 @@ export default function ArtifactDetail() {
   // idempotency key) instead of appending a second copy of the message.
   const lastSubmitRef = React.useRef<{
     idempotencyKey: string; text: string; kind: 'feedback' | 'workflow';
-    workflow: string; imageIds: string[]; baseRevisionId: string;
+    workflow: string; imageIds: string[]; fileIds: string[]; baseRevisionId: string;
   } | null>(null);
-  const fileRef = React.useRef<HTMLInputElement>(null);
-  const [uploadMasthead, setUploadMasthead] = React.useState(false);
+  // Card 07: the attachment picker replaces the hidden <input>. It uploads new
+  // files into the artifact's canonical folder and reuses existing Orbit files.
+  const [picker, setPicker] = React.useState<'attach' | 'masthead' | null>(null);
   const [trayOpen, setTrayOpen] = React.useState(false);
   const [mastheadOpen, setMastheadOpen] = React.useState(false);
   const convoListRef = React.useRef<HTMLDivElement | null>(null);
@@ -370,7 +381,8 @@ export default function ArtifactDetail() {
       text: active.text || '',
       kind: (active.kind === 'workflow' ? 'workflow' : 'feedback') as 'feedback' | 'workflow',
       workflow: active.workflow || '',
-      imageIds: (s?.images || []).filter((i) => i.request_id && i.request_id === active.id).map((i) => i.id),
+      imageIds: (s?.files || []).filter((a) => a.request_id === active.id && !a.file_id).map((a) => a.legacy_asset_id || a.id),
+      fileIds: (s?.files || []).filter((a) => a.request_id === active.id && a.file_id).map((a) => a.id),
       baseRevisionId: active.base_revision_id || '',
     } : null;
     const prior = retry ? (lastSubmitRef.current || persisted) : null;
@@ -389,14 +401,18 @@ export default function ArtifactDetail() {
       kind: useWorkflow ? 'workflow' : 'feedback',
       workflow: useWorkflow ? (prior ? prior.workflow : workflow) : undefined,
       idempotencyKey: prior ? prior.idempotencyKey : crypto.randomUUID(),
+      // Legacy asset-backed images go through imageIds (asset ids); every
+      // file-backed attachment (any type) goes through fileIds (attachment ids).
       imageIds: prior ? prior.imageIds
-        : (fresh.images || []).filter((i) => i.include_flag && !i.request_id).map((i) => i.id),
+        : (fresh.files || []).filter((a) => !a.request_id && !a.file_id).map((a) => a.legacy_asset_id || a.id),
+      fileIds: prior ? prior.fileIds
+        : (fresh.files || []).filter((a) => !a.request_id && a.file_id).map((a) => a.id),
     };
     if (!retry) {
       lastSubmitRef.current = {
         idempotencyKey: payload.idempotencyKey, text: payload.text,
         kind: payload.kind as 'feedback' | 'workflow', workflow: payload.workflow || '',
-        imageIds: payload.imageIds, baseRevisionId: payload.baseRevisionId,
+        imageIds: payload.imageIds, fileIds: payload.fileIds, baseRevisionId: payload.baseRevisionId,
       };
     }
     try {
@@ -415,37 +431,37 @@ export default function ArtifactDetail() {
       if (e.message === 'stale_base') qc.invalidateQueries({ queryKey: ['artifact', id] });
     }
   };
-  const upload = async (files: FileList | null) => {
-    if (!files?.length) return;
-    for (const file of Array.from(files)) {
-      const b64 = await new Promise<string>((resolve) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.readAsDataURL(file); });
-      await api(`/artifacts/${encodeURIComponent(id)}/images`, { method: 'POST', body: JSON.stringify({
-        filename: file.name, mime: file.type, dataBase64: b64,
-        role: uploadMasthead ? 'masthead' : undefined, assetState: uploadMasthead ? 'candidate' : undefined,
-        instruction: 'Uploaded from React staging',
-      }) });
-    }
-    setUploadMasthead(false); setTrayOpen(true); qc.invalidateQueries({ queryKey: ['artifact', id] });
-  };
-  const toggleAsset = async (asset: Asset) => {
-    await api(`/artifacts/${encodeURIComponent(id)}/images`, { method: 'PATCH', body: JSON.stringify({ ids: [asset.id], include: !asset.include_flag }) });
-    qc.invalidateQueries({ queryKey: ['artifact', id] });
-  };
-  const removeAsset = async (asset: Asset) => {
-    await api(`/images/${asset.id}`, { method: 'DELETE' }); qc.invalidateQueries({ queryKey: ['artifact', id] });
-  };
-  const useMasthead = async (asset: Asset) => {
+  // Card 07 attachment actions. `fileRef` is the file id when the relationship is
+  // backed by a file; a pre-migration legacy asset is addressed by its asset id
+  // (and only that legacy row can be removed the old way).
+  const refreshArtifact = () => qc.invalidateQueries({ queryKey: ['artifact', id] });
+  const patchAttachment = async (fileRef: string, patch: { include?: boolean; state?: 'active' | 'candidate' | 'historical' }) => {
     try {
-      await api(`/artifacts/${encodeURIComponent(id)}/masthead`, { method: 'POST', body: JSON.stringify({ assetId: asset.id }) });
-      qc.setQueryData(['artifact', id], (old: any) => old ? {
-        ...old,
-        masthead: { ...asset, state: 'active' },
-        mastheadCandidates: (old.mastheadCandidates || []).map((a: Asset) =>
-          a.id === asset.id ? { ...a, state: 'active' } : { ...a, state: 'historical' }),
-      } : old);
+      await artifactFilesApi.patch(id, fileRef, patch);
+      await refreshArtifact();
+    } catch (e: any) { setNotice(`Attachment: ${e.message}`); }
+  };
+  const detachAttachment = async (fileRef: string, legacyUnbackfilled: boolean) => {
+    try {
+      if (legacyUnbackfilled) await api(`/images/${encodeURIComponent(fileRef)}`, { method: 'DELETE' });
+      else await artifactFilesApi.detach(id, fileRef);
+      await refreshArtifact();
+    } catch (e: any) { setNotice(`Remove failed: ${e.message}`); }
+  };
+  const useMasthead = async (fileRef: string, legacyUnbackfilled: boolean) => {
+    try {
+      if (legacyUnbackfilled) {
+        await api(`/artifacts/${encodeURIComponent(id)}/masthead`, { method: 'POST', body: JSON.stringify({ assetId: fileRef }) });
+      } else {
+        await artifactFilesApi.patch(id, fileRef, { state: 'active' });
+      }
       setNotice('Masthead updated');
       await qc.refetchQueries({ queryKey: ['artifact', id] });
     } catch (e: any) { setNotice(`Masthead: ${e.message}`); }
+  };
+  const onPickerAttach = async (_count: number) => {
+    setTrayOpen(true);
+    await qc.invalidateQueries({ queryKey: ['artifact', id] });
   };
   const downloadMarkdown = () => {
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -487,8 +503,35 @@ export default function ArtifactDetail() {
     { label: 'Share', run: shareArtifact },
     { label: 'Download', run: downloadMarkdown },
   ];
-  const candidates = (s as any).mastheadCandidates || [];
-  const tray = [...(s.images || []), ...candidates];
+  // Unified attachment view for the tray: non-cover relationships first, then
+  // cover candidates. Every row is addressed by its file ref (file id when the
+  // relationship is file-backed; a pre-migration legacy asset by its asset id).
+  const artifactFiles: ArtifactAttachment[] = ((s as any).files || []) as ArtifactAttachment[];
+  const coverCandidates: Asset[] = ((s as any).mastheadCandidates || []) as Asset[];
+  type TrayView = {
+    key: string; filename: string; url: string; isImage: boolean; kind: ArtifactAttachment['file_kind'];
+    size: number; includeFlag: number; cover: boolean; coverState?: string | null;
+    fileRef: string; legacyUnbackfilled: boolean; fileDeleted: boolean;
+  };
+  const trayView: TrayView[] = [
+    ...artifactFiles.map((a) => ({
+      key: a.id, filename: a.filename, url: a.url || '', isImage: a.file_kind === 'image',
+      kind: a.file_kind, size: a.size, includeFlag: a.include_flag, cover: false, coverState: null,
+      fileRef: a.file_id || a.legacy_asset_id || a.id, legacyUnbackfilled: Boolean(a.legacy),
+      fileDeleted: a.file_deleted,
+    })),
+    ...coverCandidates.map((c: any) => ({
+      key: `cover-${c.attachment_id || c.id}`, filename: c.filename,
+      url: c.url || `/api/v1/images/${c.id}`, isImage: true, kind: 'image' as const,
+      size: c.size, includeFlag: 0, cover: true, coverState: c.state || null,
+      fileRef: c.file_id || c.legacy_asset_id || c.id, legacyUnbackfilled: !c.attachment_id,
+      fileDeleted: false,
+    })),
+  ];
+  const tray = trayView;
+  const currentMastheadRef = s.masthead
+    ? ((s.masthead as any).file_id || (s.masthead as any).legacy_asset_id || s.masthead.id)
+    : null;
   const elapsed = active ? Math.max(0, Math.round((now - +new Date(active.claimed_at || active.created_at || now)) / 1000)) : 0;
   const statusView = (() => {
     if (active && !TERMINAL.includes(active.status)) {
@@ -528,13 +571,13 @@ export default function ArtifactDetail() {
         <CopyId id={s.article.id} kind="artifact" className="copyid--artifact-head" /></div>
       {s.masthead && <figure className={`mhead${mastheadOpen ? ' open' : ''}`}>
         <button className="mhead-toggle" type="button" onClick={() => setMastheadOpen((v) => !v)} aria-expanded={mastheadOpen} aria-label={mastheadOpen ? 'Collapse masthead' : 'Expand masthead'}>
-          <img src={`/api/v1/images/${s.masthead.id}`} alt="Masthead" />
+          <img src={(s.masthead as any).url || `/api/v1/images/${s.masthead.id}`} alt="Masthead" />
         </button>
         <figcaption><span className="mh-label">Current masthead</span>
           <span className="mh-meta">· {s.masthead.provider ? `generated with ${s.masthead.provider}` : s.masthead.filename}</span>
           <span className="spacer" />
-          <button className="mh-btn" type="button" onClick={() => { setUploadMasthead(true); fileRef.current?.click(); }}>Replace</button>
-          <a className="mh-btn" href={`/api/v1/images/${s.masthead.id}`} target="_blank" rel="noreferrer">View image</a>
+          <button className="mh-btn" type="button" onClick={() => setPicker('masthead')}>Replace</button>
+          <a className="mh-btn" href={(s.masthead as any).url || `/api/v1/images/${s.masthead.id}`} target="_blank" rel="noreferrer">View image</a>
         </figcaption>
       </figure>}
       {fm.length > 0 && <details className="front"><summary>Front matter</summary><div className="fm"><dl>
@@ -588,13 +631,18 @@ export default function ArtifactDetail() {
                 </button>;
               }
               const mine = /human|user|owner/i.test(it.role || '');
-              const atts = it.requestId ? (s?.images || []).filter((a) => a.request_id === it.requestId) : [];
+              const atts = it.requestId ? artifactFiles.filter((a) => a.request_id === it.requestId) : [];
               return <ChatTurn key={it.id} role={mine ? 'user' : 'agent'}>
                 {mine ? <p>{it.text}</p> : <Markdown body={it.text || ''} />}
                 {atts.length > 0 && <div className="bubble-att">
-                  {atts.map((a) => <a key={a.id} href={`/api/v1/images/${a.id}`} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
-                    <img src={`/api/v1/images/${a.id}`} alt={a.filename} loading="lazy" />
-                  </a>)}
+                  {atts.map((a) => a.file_kind === 'image'
+                    ? <a key={a.id} href={a.url || `/api/v1/images/${a.legacy_asset_id || a.id}`} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
+                        <img src={a.url || `/api/v1/images/${a.legacy_asset_id || a.id}`} alt={a.filename} loading="lazy" />
+                      </a>
+                    : <a key={a.id} className="att-chip" href={a.url || '#'} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
+                        <FileGlyph file={attFileRec(a.filename, a.file_kind, a.mime)} />
+                        <span><b>{a.filename}</b><small>{kindLabel({ filename: a.filename, file_kind: a.file_kind, mime: a.mime })} · {fmtBytes(a.size)}</small></span>
+                      </a>)}
                 </div>}
               </ChatTurn>;
             })}
@@ -611,26 +659,32 @@ export default function ArtifactDetail() {
             {notice && <p className="convo-note">{notice}</p>}
           </div>
           <div className="convo-compose">
-            {trayOpen && <div className={`tray${tray.length ? ' show' : ''}`}>
-              {tray.map((a) => {
-                const isMasthead = a.role === 'masthead';
-                const isCur = s.masthead?.id === a.id;
-                return <div key={a.id} className={`thumb${!isMasthead && a.include_flag === 0 ? ' off' : ''}`} title={a.filename}>
-                  <div className="thumb-media">
-                    <img src={`/api/v1/images/${a.id}`} alt={a.filename} />
-                    <button type="button" className="thumb-remove" onClick={() => removeAsset(a)} aria-label="Remove image">×</button>
-                  </div>
-                  <small>{a.filename}</small>
-                  <div className="thumb-actions">
-                    {isMasthead ? (isCur
-                      ? <span className="thumb-badge current">Current masthead</span>
-                      : <button type="button" className="thumb-action" onClick={() => useMasthead(a)}>Set as masthead</button>)
-                      : <label className="thumb-include"><input type="checkbox" checked={a.include_flag !== 0}
-                          onChange={() => toggleAsset(a)} /> Include in article</label>}
-                  </div>
-                  {!isMasthead && a.include_flag === 0 && <span className="thumb-badge muted">Reference only</span>}
-                </div>;
-              })}
+            {trayOpen && <div className={`tray att-tray${tray.length ? ' show' : ''}`} data-testid="attachment-tray">
+              {tray.length === 0 && <p className="att-empty">No attachments yet — use + to add files.</p>}
+              {tray.map((a) => <div key={a.key} className={`att-item${!a.cover && (!a.isImage || a.includeFlag === 0) ? ' off' : ''}`}
+                title={a.filename} data-attachment={a.filename} data-role={a.cover ? 'cover' : (a.includeFlag ? 'include' : 'reference')}>
+                <div className="att-item-media">
+                  {a.isImage
+                    ? <img className="att-item-img" src={a.url} alt={a.filename} loading="lazy" />
+                    : <div className="att-item-doc"><FileGlyph file={attFileRec(a.filename, a.kind)} />
+                        <small>{kindLabel({ filename: a.filename, file_kind: a.kind, mime: '' })}</small></div>}
+                  <button type="button" className="thumb-remove" onClick={() => detachAttachment(a.fileRef, a.legacyUnbackfilled)}
+                    aria-label={`Remove ${a.filename}`}>×</button>
+                </div>
+                <span className="att-item-name">{a.filename}</span>
+                <div className="att-item-actions">
+                  {a.cover ? (currentMastheadRef === a.fileRef
+                    ? <span className="thumb-badge current">Current masthead</span>
+                    : <button type="button" className="thumb-action" onClick={() => useMasthead(a.fileRef, a.legacyUnbackfilled)}>Set as masthead</button>)
+                    : a.isImage
+                      ? <label className="thumb-include"><input type="checkbox" checked={a.includeFlag !== 0}
+                          onChange={() => patchAttachment(a.fileRef, { include: a.includeFlag === 0 })} /> Include in article</label>
+                      : <span className="thumb-badge muted">Reference</span>}
+                </div>
+                {!a.cover && a.isImage && a.includeFlag === 0 && <span className="thumb-badge muted">Reference only</span>}
+                {!a.cover && !a.isImage && <span className="att-meta">{fmtBytes(a.size)}</span>}
+                {a.fileDeleted && <span className="thumb-badge muted">File deleted</span>}
+              </div>)}
             </div>}
             <ChatComposer
               className="convo-chat"
@@ -644,12 +698,11 @@ export default function ArtifactDetail() {
               legend="Message or feedback"
               placeholder="Message or feedback…"
               left={<>
-                <button className="plus chat-plus" type="button" title="Attach image" aria-label="Attach image" onClick={() => { setUploadMasthead(false); fileRef.current?.click(); }}>+</button>
-                <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(e) => upload(e.target.files)} />
+                <button className="plus chat-plus" type="button" title="Attach files" aria-label="Attach files" onClick={() => setPicker('attach')}>+</button>
               </>}
               foot={<ChatStatus state={statusView.cls as any} text={statusView.text} timing={statusView.timing}
                 right={<button type="button" className="tray-toggle" onClick={() => setTrayOpen((v) => !v)} aria-expanded={trayOpen}>
-                  {tray.length} image{tray.length === 1 ? '' : 's'}
+                  {tray.length} file{tray.length === 1 ? '' : 's'}
                 </button>} />}
             />
             {active && TERMINAL.includes(active.status) && active.status === 'failed' && <div className="actionbar">
@@ -661,6 +714,15 @@ export default function ArtifactDetail() {
         </section>
       </div>
     )}
+
+    {picker && <AttachmentPicker
+      artifactId={id}
+      folderId={(s as any).files_folder_id || null}
+      attachedFileIds={new Set(artifactFiles.map((a) => a.file_id).filter(Boolean) as string[])}
+      intent={picker}
+      onClose={() => setPicker(null)}
+      onAttached={onPickerAttach}
+    />}
 
     <nav className="nav" aria-label="Orbit">
       <NavLink to="/" end><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 10.5 12 4l8 6.5V20H14v-6h-4v6H4z"/></svg>Feed</NavLink>

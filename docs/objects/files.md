@@ -138,3 +138,98 @@ Soft delete sets `deleted_at` + `status='deleted'` + `data_json.deleted_by`; a
 folder delete cascades to live descendants with `data_json.trashed_root_id`.
 Trashed rows disappear from listings, search, resolve, manifests and ZIP, and are
 restorable for 30 days. Legacy `obj_assets` rows are never deleted by this surface.
+
+---
+
+## Artifact attachments (card 07)
+
+Artifacts reuse the same Files infrastructure — there is no second attachment
+store. A file (identity, versions, bytes) is separate from the **relationship**
+between a file and an artifact (`obj_artifact_files`).
+
+### Automatic artifact folder
+
+- Created lazily the first time an artifact receives an attachment (upload,
+  attach or back-fill) — never on artifact creation, so no empty folders exist.
+- `Artifacts/` is the single well-known root (`data_json.system='artifacts_root'`);
+  an existing top-level folder named `Artifacts` is adopted, never duplicated.
+- The artifact's folder carries `data_json.artifact_id = <artifact id>`; the
+  folder title is a copy of the artifact title at creation time and never
+  follows a rename. `GET /artifacts/:id` returns `files_folder_id`.
+- Deleting the folder is allowed; a later attach re-creates it.
+
+### Routes (all under `/api/v1`)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| `GET` | `/artifacts/:id/files` | — | `{folder, attachments, files, legacy_assets, masthead, cover_candidates}` |
+| `POST` | `/artifacts/:id/folder` | `{}` | `200 {folder, created}` — idempotent get-or-create |
+| `POST` | `/artifacts/:id/files` | `{file_ids: string[], role?: 'include'\|'reference'\|'cover'}` | `201 {attachments, created, folder_id}` |
+| `PATCH` | `/artifacts/:id/files/:fileId` | `{role?, include?, position?, revision_id?, state?}` | `{attachment}` |
+| `DELETE` | `/artifacts/:id/files/:fileId` | — | `{ok:true}` — removes the relationship only |
+| `POST` | `/artifacts/:id/images` | legacy upload body | `{ok, id, file_id, attachment_id, filename, mime, size, role, state}` — implemented over Files (no new `obj_assets` row) |
+| `POST` | `/artifacts/:id/feedback` | `{…, imageIds?, fileIds?}` | as before; `fileIds` accepts attachment, file or legacy asset ids |
+| `POST` | `/migrate/files?dryRun=1` | — | back-fill report (idempotent) |
+| `GET` | `/migrate/files/reconcile` | — | drift report; `ok` is true only when everything lines up |
+| `POST` | `/migrate/files/purge?dryRun=1` | — | human-only; hard-deletes trash > 30 days, then unreferenced blobs |
+
+`Attachment`:
+
+```jsonc
+{ "id": "afl_…", "artifact_id": "art_…", "file_id": "file_…", "filename": "IMG_8492.png",
+  "mime": "image/png", "file_kind": "image", "size": 421000,
+  "role": "include", "include_flag": 1, "position": 0, "revision_id": null, "state": null,
+  "legacy_asset_id": null, "url": "/api/v1/files/file_…/content",
+  "file_deleted": false, "request_id": null, "created_at": "…" }
+```
+
+### Roles (relationship properties)
+
+- `include` — embedded in the article. Images only. `include_flag = 1`.
+- `reference` — supporting material the agent may read; **default for every
+  non-image type** and never auto-embedded. `include_flag = 0`.
+- `cover` — masthead image. `state ∈ active|candidate|historical`; at most one
+  `active` per artifact (`PATCH {state:'active'}` demotes the previous one).
+- Non-image + `include`/`cover` → `422 {error:'role_not_allowed', allowed:['reference']}`.
+- `revision_id` scopes a link to an artifact revision (`null` = all revisions).
+
+### Shared identity and deletion
+
+- Attaching an existing file to a second artifact adds **one** `obj_artifact_files`
+  row and zero files, versions or blobs. Roles are per link.
+- `DELETE /artifacts/:id/files/:fileId` deletes the relationship; the file, its
+  versions, its blob and every other artifact are untouched.
+- `DELETE /files/:id`: a human may soft-delete a referenced file (the attachment
+  shows `file_deleted: true`); an agent gets `409 {error:'file_in_use', artifacts}`.
+- Legacy `DELETE /images/:id` on a back-filled asset detaches the relationship and
+  leaves the `obj_assets` row in place (published URLs keep resolving).
+
+### Legacy back-fill (`obj_assets` → Files)
+
+Per workspace, for each `obj_assets` row ordered by `(object_id, created_at, id)`:
+
+1. a link with `legacy_asset_id = asset.id` exists → skip (idempotency key);
+2. `object_id` must be a live `orbit.artifact`, else `skipped: orphan_asset`;
+3. `ensureArtifactFolder(artifact)` → folder;
+4. `orbit.file` (`legacy_asset_id`, `artifact_id`, `folder_id`, kind from the type
+   table, `created_at = asset.created_at`);
+5. `obj_file_versions` v1: `legacy_asset_id`, `blob_id NULL`, `source='import'`,
+   `content_hash = sha256(asset bytes)` — **no byte copy**;
+6. `obj_artifact_files`: `role='masthead'` → `cover` + `state`, `include_flag=1` →
+   `include`, else `reference`; `resolved_role`, `instruction`, `revision_id` copied;
+7. folder `position` follows artifact creation; file/link `position` follows the
+   asset order.
+
+`obj_assets` rows and BLOBs are never modified or deleted by the back-fill. A
+crash mid-run resumes at the first asset without a link (`legacy_asset_id` on the
+link row, the version row and the file row are the durable keys).
+
+### Agent payload
+
+`GET /agent/actions` (the bridge queue) adds `files: [{attachment_id, file_id,
+filename, mime, file_kind, size, role, include_flag, url, legacy_asset_id}]` to
+every artifact job — the live attachment list at pickup time. The legacy `images`
+array is unchanged. `submitFeedback` stores `file_ids` (attachment ids) and a
+`files` snapshot in the action's `input_json`. Agents retrieve bytes with
+`GET /api/v1/files/:file_id/content` or `orbit files read <file_id>` /
+`orbit files download <file_id>`.

@@ -7,8 +7,30 @@ export const MIGRATIONS = [
   '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
   '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
   '0021_runner_activity.sql', '0022_workflow_provenance.sql',
-  '0023_artifact_conversation.sql', '0024_inbox_outcomes.sql',
+  '0023_artifact_conversation.sql', '0024_inbox_outcomes.sql', '0025_files.sql',
 ];
+
+/**
+ * In-memory blob store test double for env.ORBIT_FILES_BLOB_STORE.
+ * Same shape as the subset of the R2 binding the worker uses.
+ */
+export function makeBlobStore() {
+  const blobs = new Map();
+  return {
+    blobs,
+    async put(key, bytes, mime) {
+      blobs.set(key, { bytes: new Uint8Array(bytes), mime });
+    },
+    async get(key, type) {
+      const hit = blobs.get(key);
+      if (!hit) return null;
+      if (type === 'arrayBuffer') return hit.bytes.buffer.slice(hit.bytes.byteOffset, hit.bytes.byteOffset + hit.bytes.byteLength);
+      if (type === 'text') return new TextDecoder().decode(hit.bytes);
+      return hit.bytes;
+    },
+    async delete(key) { blobs.delete(key); },
+  };
+}
 
 export function makeDb() {
   const raw = new DatabaseSync(':memory:');

@@ -1,0 +1,1456 @@
+// Files service — folders, files, versions, blobs, quota, paths, search,
+// resolve, soft delete/restore, tree and ZIP manifest (ARCHITECTURE.md §1, §4).
+//
+// Folders and files are ordinary obj_objects rows (kinds orbit.folder /
+// orbit.file) plus the three 0025 tables. Everything here is workspace-scoped
+// from the principal; a foreign id is not_found, never forbidden.
+
+import { first, all, run, batch, stmt, type Db } from './repo.ts';
+import {
+  KINDS, FILES_MAX_BYTES, FILES_TEXT_MAX, FILES_QUOTA, FILES_ZIP_MAX_ENTRIES, FILES_ZIP_MAX_BYTES,
+  nowIso, json,
+} from './types.ts';
+import { recordEvent, assetBytes, type Principal } from './service.ts';
+import {
+  typeInfoFor, isTextFileKind, sanitizeFilename, sanitizeFolderName, parseRefPath,
+  type FileKind,
+} from './file-types.ts';
+import { resolveBlobStore, blobStorageKey, blobStorageKind } from './blob-store.ts';
+
+const FOLDER = KINDS.folder;
+const FILE = KINDS.file;
+const MAX_VERSION_HISTORY = 100;
+const KEEP_EDIT_VERSIONS = 50;
+
+export type FileRecord = Record<string, any>;
+
+// ------------------------------------------------------------------ ids ---
+
+export type IdPrefix = 'fld' | 'file' | 'fver' | 'blob' | 'afl';
+
+export function newFileId(prefix: IdPrefix): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function limitsFrom(env: any) {
+  const maxBytes = Number(env?.ORBIT_FILES_MAX_BYTES);
+  const quota = Number(env?.ORBIT_FILES_WORKSPACE_QUOTA);
+  return {
+    maxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : FILES_MAX_BYTES,
+    textMax: FILES_TEXT_MAX,
+    quota: Number.isFinite(quota) && quota > 0 ? quota : FILES_QUOTA,
+  };
+}
+
+// --------------------------------------------------------------- errors ---
+
+export type FilesError = { error: string; status: number; extra?: Record<string, any> };
+
+export const fail = (error: string, status: number, extra: Record<string, any> = {}): FilesError =>
+  ({ error, status, extra });
+
+export const isFilesError = (v: any): v is FilesError =>
+  Boolean(v && typeof v === 'object' && typeof v.error === 'string' && typeof v.status === 'number');
+
+// ------------------------------------------------------------ row helpers ---
+
+type Row = Record<string, any>;
+
+function dataOf(row: Row): Record<string, any> {
+  return json(row.data_json, {});
+}
+
+async function rowById(db: Db, workspaceId: string, id: string, kind: string,
+  includeDeleted = false): Promise<Row | null> {
+  const row = await first(db,
+    `SELECT * FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?${includeDeleted ? '' : ' AND deleted_at IS NULL'}`,
+    id, workspaceId, kind);
+  return row || null;
+}
+
+async function liveTree(db: Db, principal: Principal) {
+  const folders = await all(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+     ORDER BY COALESCE(CAST(json_extract(data_json,'$.position') AS INTEGER), 0) ASC, lower(title) ASC, id ASC`,
+    principal.workspaceId, FOLDER);
+  const files = await all(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+     ORDER BY COALESCE(CAST(json_extract(data_json,'$.position') AS INTEGER), 0) ASC, lower(title) ASC, id ASC`,
+    principal.workspaceId, FILE);
+  const folderById = new Map<string, Row>();
+  for (const f of folders) folderById.set(f.id, f);
+  return { folders, files, folderById };
+}
+
+type Tree = Awaited<ReturnType<typeof liveTree>>;
+
+function parentOfFolder(row: Row): string | null {
+  const p = dataOf(row).parent_id;
+  return typeof p === 'string' && p ? p : null;
+}
+
+function folderOfFile(row: Row): string | null {
+  const p = dataOf(row).folder_id;
+  return typeof p === 'string' && p ? p : null;
+}
+
+function folderPath(tree: Tree, id: string | null): string {
+  const parts: string[] = [];
+  let cur = id;
+  const seen = new Set<string>();
+  while (cur) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const row = tree.folderById.get(cur);
+    if (!row) break;
+    parts.unshift(row.title);
+    cur = parentOfFolder(row);
+  }
+  return '/' + parts.join('/');
+}
+
+function folderPathWith(tree: Tree, row: Row): string {
+  return folderPath(tree, row.id);
+}
+
+function filePath(tree: Tree, row: Row): string {
+  const fid = folderOfFile(row);
+  const base = fid ? folderPath(tree, fid) : '';
+  return `${base}/${row.title}`;
+}
+
+function descendants(tree: Tree, folderId: string): { folders: Row[]; files: Row[] } {
+  const out = { folders: [] as Row[], files: [] as Row[] };
+  const queue = [folderId];
+  const seen = new Set<string>([folderId]);
+  while (queue.length) {
+    const current = queue.shift()!;
+    for (const f of tree.folders) {
+      if (parentOfFolder(f) === current && !seen.has(f.id)) {
+        seen.add(f.id);
+        out.folders.push(f);
+        queue.push(f.id);
+      }
+    }
+    for (const file of tree.files) {
+      if (folderOfFile(file) === current) out.files.push(file);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- views ---
+
+export function folderView(row: Row, tree: Tree): Record<string, any> {
+  const data = dataOf(row);
+  const kids = descendants(tree, row.id);
+  const directFolders = tree.folders.filter((f) => parentOfFolder(f) === row.id).length;
+  return {
+    id: row.id,
+    kind: 'folder',
+    name: row.title,
+    parent_id: parentOfFolder(row),
+    position: Number(data.position ?? 0),
+    artifact_id: data.artifact_id || null,
+    path: folderPathWith(tree, row),
+    file_count: kids.files.length,
+    folder_count: directFolders,
+    updated_at: row.updated_at,
+    created_at: row.created_at,
+  };
+}
+
+export function fileView(row: Row, tree: Tree, currentVersion?: number | null): Record<string, any> {
+  const data = dataOf(row);
+  const hash = String(data.content_hash || '');
+  return {
+    id: row.id,
+    kind: 'file',
+    filename: row.title,
+    folder_id: folderOfFile(row),
+    path: filePath(tree, row),
+    mime: data.mime || 'application/octet-stream',
+    file_kind: (data.kind || 'binary') as FileKind,
+    text: data.text === true,
+    size: Number(data.size ?? 0),
+    content_hash: hash,
+    etag: `"${hash}"`,
+    current_version_id: data.current_version_id || null,
+    current_version: currentVersion === undefined ? null : currentVersion,
+    artifact_id: data.artifact_id || null,
+    position: Number(data.position ?? 0),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function versionView(row: Row): Record<string, any> {
+  return {
+    id: row.id,
+    version: Number(row.version),
+    content_hash: row.content_hash,
+    size: Number(row.size),
+    mime: row.mime,
+    text: Boolean(row.text),
+    source: row.source,
+    actor: row.actor || null,
+    base_version_id: row.base_version_id || null,
+    created_at: row.created_at,
+  };
+}
+
+async function fileViewFor(db: Db, principal: Principal, row: Row): Promise<Record<string, any>> {
+  const tree = await liveTree(db, principal);
+  const version = await first(db,
+    'SELECT version FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
+    dataOf(row).current_version_id || '', principal.workspaceId);
+  return fileView(row, tree, version ? Number(version.version) : null);
+}
+
+async function folderViewFor(db: Db, principal: Principal, row: Row): Promise<Record<string, any>> {
+  const tree = await liveTree(db, principal);
+  return folderView(row, tree);
+}
+
+// ------------------------------------------------------- name uniqueness ---
+
+/**
+ * Names are unique (case-insensitive) among live siblings in one container.
+ * Folders and files share the namespace so a resolved path is deterministic.
+ */
+async function siblingNameTaken(db: Db, workspaceId: string, container: string | null,
+  name: string, excludeId: string | null = null): Promise<string | null> {
+  const key = container || '';
+  const row = await first(db,
+    `SELECT id FROM obj_objects
+      WHERE workspace_id = ? AND deleted_at IS NULL AND kind IN (?, ?)
+        AND lower(title) = lower(?)
+        AND (
+          (kind = ? AND COALESCE(json_extract(data_json,'$.parent_id'), '') = ?)
+          OR (kind = ? AND COALESCE(json_extract(data_json,'$.folder_id'), '') = ?)
+        )
+        AND id != ?
+      LIMIT 1`,
+    workspaceId, FOLDER, FILE, name, FOLDER, key, FILE, key, excludeId || '');
+  return row ? row.id : null;
+}
+
+async function nextPosition(db: Db, workspaceId: string, container: string | null): Promise<number> {
+  const key = container || '';
+  const row = await first(db,
+    `SELECT MAX(COALESCE(CAST(json_extract(data_json,'$.position') AS INTEGER), 0)) AS max_pos
+       FROM obj_objects
+      WHERE workspace_id = ? AND deleted_at IS NULL AND kind IN (?, ?)
+        AND (
+          (kind = ? AND COALESCE(json_extract(data_json,'$.parent_id'), '') = ?)
+          OR (kind = ? AND COALESCE(json_extract(data_json,'$.folder_id'), '') = ?)
+        )`,
+    workspaceId, FOLDER, FILE, FOLDER, key, FILE, key);
+  return row && row.max_pos != null ? Number(row.max_pos) + 1 : 0;
+}
+
+async function artifactIdForFolder(db: Db, workspaceId: string, folderId: string | null): Promise<string | null> {
+  let cur = folderId;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const row = await first(db,
+      'SELECT data_json FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?',
+      cur, workspaceId, FOLDER);
+    if (!row) return null;
+    const data = json(row.data_json, {});
+    if (data.artifact_id) return String(data.artifact_id);
+    cur = data.parent_id || null;
+  }
+  return null;
+}
+
+// -------------------------------------------------------------- folders ---
+
+export async function createFolder(db: Db, principal: Principal, input: {
+  parentId?: string | null; name: unknown;
+}): Promise<Record<string, any> | FilesError> {
+  const clean = sanitizeFolderName(input.name);
+  if (!clean.ok) return fail('invalid_name', 400);
+  const parentId = input.parentId ?? null;
+  if (parentId) {
+    const parent = await rowById(db, principal.workspaceId, String(parentId), FOLDER);
+    if (!parent) return fail('parent_not_found', 404);
+  } else if (typeof input.parentId === 'string' && input.parentId === '') {
+    // empty string is not a folder id
+    return fail('parent_not_found', 404);
+  }
+  const taken = await siblingNameTaken(db, principal.workspaceId, parentId, clean.name);
+  if (taken) return fail('name_taken', 409, { existing_id: taken });
+
+  const id = newFileId('fld');
+  const at = nowIso();
+  const position = await nextPosition(db, principal.workspaceId, parentId);
+  const data = { parent_id: parentId, position };
+  await run(db,
+    `INSERT INTO obj_objects
+      (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at, created_by, legacy_table)
+     VALUES (?, ?, ?, NULL, NULL, ?, 'active', ?, ?, ?, ?, NULL)`,
+    id, principal.workspaceId, FOLDER, clean.name, JSON.stringify(data), at, at, principal.id);
+  await recordEvent(db, principal, {
+    objectId: id, type: 'folder.created', payload: { id, parent_id: parentId, name: clean.name },
+  });
+  const row = await rowById(db, principal.workspaceId, id, FOLDER);
+  return { folder: await folderViewFor(db, principal, row!) };
+}
+
+/**
+ * GET /files?folder_id=... — one folder level (or the root). Pagination applies
+ * to folders + files together, in the requested sort order.
+ */
+export async function listFolderContents(db: Db, principal: Principal, opts: {
+  folderId?: string | null; limit?: number; offset?: number; sort?: string;
+}): Promise<Record<string, any> | FilesError> {
+  const tree = await liveTree(db, principal);
+  const folderId = opts.folderId || null;
+  let folderRow: Row | null = null;
+  const path: { id: string; name: string }[] = [];
+  if (folderId) {
+    folderRow = tree.folderById.get(folderId) || null;
+    if (!folderRow) return fail('folder_not_found', 404);
+    let cur: string | null = folderId;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const r = tree.folderById.get(cur);
+      if (!r) break;
+      path.unshift({ id: r.id, name: r.title });
+      cur = parentOfFolder(r);
+    }
+  }
+  const versionRows = await all(db,
+    `SELECT v.id, v.version FROM obj_file_versions v
+      JOIN obj_objects o ON o.id = v.file_id
+     WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
+    principal.workspaceId, FILE);
+  const versionMap = new Map(versionRows.map((v: any) => [v.id, Number(v.version)]));
+
+  const folders = tree.folders.filter((f) => parentOfFolder(f) === folderId);
+  const files = tree.files.filter((f) => folderOfFile(f) === folderId);
+  const sort = String(opts.sort || 'manual');
+  const sortRows = (rows: Row[]) => {
+    if (sort === 'name') return [...rows].sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
+    if (sort === 'updated') return [...rows].sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+    return rows; // manual: position order from liveTree
+  };
+  const combined: SortedRow[] = [
+    ...sortRows(folders).map((row) => ({ kind: 'folder' as const, row, key: sortKey(row) })),
+    ...sortRows(files).map((row) => ({ kind: 'file' as const, row, key: sortKey(row) })),
+  ];
+  if (sort === 'manual') {
+    combined.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+  const limit = Math.min(Math.max(Number(opts.limit ?? 50) || 50, 1), 100);
+  const offset = Math.max(Number(opts.offset ?? 0) || 0, 0);
+  const total = combined.length;
+  const page = combined.slice(offset, offset + limit);
+  const outFolders = page.filter((p) => p.kind === 'folder').map((p) => folderView(p.row, tree));
+  const outFiles = page.filter((p) => p.kind === 'file')
+    .map((p) => fileView(p.row, tree, versionMap.get(dataOf(p.row).current_version_id) ?? null));
+  return {
+    folder: folderRow ? folderView(folderRow, tree) : null,
+    path,
+    folders: outFolders,
+    files: outFiles,
+    limit, offset, total,
+    next_offset: offset + limit < total ? offset + limit : null,
+  };
+}
+
+type SortedRow = { kind: 'folder' | 'file'; row: Row; key: string };
+
+function sortKey(row: Row): string {
+  const pos = Number(dataOf(row).position ?? 0);
+  return `${String(pos).padStart(8, '0')}:${row.title.toLowerCase()}:${row.id}`;
+}
+
+export async function getFolder(db: Db, principal: Principal, id: string):
+  Promise<{ folder: Record<string, any>; path: { id: string; name: string }[];
+    folders: Record<string, any>[]; files: Record<string, any>[]; artifact: { id: string; title: string } | null } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FOLDER);
+  if (!row) return fail('not_found', 404);
+  const tree = await liveTree(db, principal);
+  const view = folderView(row, tree);
+  const path: { id: string; name: string }[] = [];
+  let cur: string | null = row.id;
+  const seen = new Set<string>();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const r = tree.folderById.get(cur);
+    if (!r) break;
+    path.unshift({ id: r.id, name: r.title });
+    cur = parentOfFolder(r);
+  }
+  const versionRows = await all(db,
+    `SELECT v.id, v.version FROM obj_file_versions v
+      JOIN obj_objects o ON o.id = v.file_id
+     WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
+    principal.workspaceId, FILE);
+  const versionMap = new Map(versionRows.map((v: any) => [v.id, Number(v.version)]));
+  const folders = tree.folders.filter((f) => parentOfFolder(f) === row.id).map((f) => folderView(f, tree));
+  const files = tree.files.filter((f) => folderOfFile(f) === row.id)
+    .map((f) => fileView(f, tree, versionMap.get(dataOf(f).current_version_id) ?? null));
+  let artifact: { id: string; title: string } | null = null;
+  const artifactId = dataOf(row).artifact_id;
+  if (artifactId) {
+    const art = await first(db,
+      'SELECT id, title FROM obj_objects WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL',
+      artifactId, principal.workspaceId);
+    if (art) artifact = { id: art.id, title: art.title };
+  }
+  return { folder: view, path, folders, files, artifact };
+}
+
+export async function patchFolder(db: Db, principal: Principal, id: string, patch: {
+  name?: unknown; parent_id?: string | null; position?: unknown;
+}): Promise<{ folder: Record<string, any> } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FOLDER);
+  if (!row) return fail('not_found', 404);
+  const data = dataOf(row);
+  let title = row.title;
+  let changedName = false;
+  let changedMove = false;
+  let changedPosition = false;
+
+  if (patch.name !== undefined) {
+    const clean = sanitizeFolderName(patch.name);
+    if (!clean.ok) return fail('invalid_name', 400);
+    if (clean.name !== row.title) {
+      const taken = await siblingNameTaken(db, principal.workspaceId, parentOfFolder(row), clean.name, row.id);
+      if (taken) return fail('name_taken', 409, { existing_id: taken });
+      title = clean.name;
+      changedName = true;
+    }
+  }
+
+  if (patch.parent_id !== undefined) {
+    const newParent = patch.parent_id === null || patch.parent_id === '' ? null : String(patch.parent_id);
+    if (newParent !== parentOfFolder(row)) {
+      if (newParent) {
+        if (newParent === row.id) return fail('cycle', 409);
+        const parent = await rowById(db, principal.workspaceId, newParent, FOLDER);
+        if (!parent) return fail('parent_not_found', 404);
+        // Walking up from the new parent must never reach this folder.
+        let cur: string | null = newParent;
+        const seen = new Set<string>();
+        while (cur && !seen.has(cur)) {
+          if (cur === row.id) return fail('cycle', 409);
+          seen.add(cur);
+          const r = await first(db,
+            'SELECT data_json FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?',
+            cur, principal.workspaceId, FOLDER);
+          if (!r) break;
+          cur = json(r.data_json, {}).parent_id || null;
+        }
+      }
+      const taken = await siblingNameTaken(db, principal.workspaceId, newParent, title, row.id);
+      if (taken) return fail('name_taken', 409, { existing_id: taken });
+      data.parent_id = newParent;
+      if (patch.position === undefined) data.position = await nextPosition(db, principal.workspaceId, newParent);
+      changedMove = true;
+    }
+  }
+
+  if (patch.position !== undefined) {
+    const pos = Number(patch.position);
+    if (!Number.isFinite(pos) || pos < 0) return fail('bad_request', 400);
+    data.position = Math.floor(pos);
+    changedPosition = true;
+  }
+
+  if (!changedName && !changedMove && !changedPosition) {
+    return { folder: await folderViewFor(db, principal, row) };
+  }
+  const at = nowIso();
+  await run(db,
+    `UPDATE obj_objects SET title = ?, data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
+    title, JSON.stringify(data), at, row.id, principal.workspaceId);
+  if (changedName) await recordEvent(db, principal, { objectId: row.id, type: 'folder.renamed', payload: { id: row.id, name: title } });
+  if (changedMove) await recordEvent(db, principal, { objectId: row.id, type: 'folder.moved', payload: { id: row.id, parent_id: data.parent_id ?? null } });
+  const updated = await rowById(db, principal.workspaceId, row.id, FOLDER);
+  return { folder: await folderViewFor(db, principal, updated!) };
+}
+
+export async function deleteFolder(db: Db, principal: Principal, id: string, opts: { recursive?: boolean } = {}):
+  Promise<{ ok: true; deleted_files: number; deleted_folders: number } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FOLDER);
+  if (!row) return fail('not_found', 404);
+  const tree = await liveTree(db, principal);
+  const kids = descendants(tree, id);
+  if ((kids.folders.length || kids.files.length) && !opts.recursive) {
+    return fail('not_empty', 409);
+  }
+  const at = nowIso();
+  const updates = [];
+  const markDeleted = (r: Row, extra: Record<string, any> = {}) => {
+    const data = { ...dataOf(r), deleted_by: principal.id, trashed_root_id: id, ...extra };
+    updates.push(stmt(db,
+      `UPDATE obj_objects SET status = 'deleted', deleted_at = ?, data_json = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ?`,
+      at, JSON.stringify(data), at, r.id, principal.workspaceId));
+  };
+  markDeleted(row);
+  for (const f of kids.folders) markDeleted(f);
+  for (const f of kids.files) markDeleted(f);
+  await batch(db, updates);
+  await recordEvent(db, principal, {
+    objectId: id, type: 'folder.deleted',
+    payload: { id, deleted_folders: kids.folders.length + 1, deleted_files: kids.files.length },
+  });
+  return { ok: true, deleted_files: kids.files.length, deleted_folders: kids.folders.length + 1 };
+}
+
+export async function restoreFolder(db: Db, principal: Principal, id: string):
+  Promise<{ folder: Record<string, any>; restored_files: number } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FOLDER, true);
+  if (!row) return fail('not_found', 404);
+  if (!row.deleted_at) {
+    return { folder: await folderViewFor(db, principal, row), restored_files: 0 };
+  }
+  // Everything trashed by the same delete (the folder itself + descendants with
+  // trashed_root_id = id).
+  const trashed = await all(db,
+    `SELECT * FROM obj_objects
+      WHERE workspace_id = ? AND deleted_at IS NOT NULL AND kind IN (?, ?)
+        AND (id = ? OR json_extract(data_json,'$.trashed_root_id') = ?)`,
+    principal.workspaceId, FOLDER, FILE, id, id);
+  const allRows = await all(db,
+    'SELECT id, kind, title, data_json, deleted_at FROM obj_objects WHERE workspace_id = ? AND kind IN (?, ?)',
+    principal.workspaceId, FOLDER, FILE);
+  const byId = new Map<string, Row>(allRows.map((r: any) => [r.id, r]));
+  const trashedIds = new Set(trashed.map((r: any) => r.id));
+
+  // Re-parent the restored root to its nearest live ancestor (or root).
+  const folderData = dataOf(row);
+  let curParent: string | null = folderData.parent_id || null;
+  const seen = new Set<string>();
+  while (curParent && !seen.has(curParent)) {
+    seen.add(curParent);
+    const p = byId.get(curParent);
+    if (!p || p.deleted_at === null) break;
+    if (trashedIds.has(p.id)) { curParent = null; break; }
+    curParent = json(p.data_json, {}).parent_id || null;
+  }
+  const targetParent = curParent && byId.get(curParent) && byId.get(curParent)!.deleted_at === null ? curParent : null;
+  // Name collision with a live sibling in the restore target: refuse rather than merge.
+  const taken = await siblingNameTaken(db, principal.workspaceId, targetParent, row.title, row.id);
+  if (taken) return fail('name_taken', 409, { existing_id: taken });
+
+  const at = nowIso();
+  const updates = [];
+  let restoredFiles = 0;
+  for (const r of trashed) {
+    const data = dataOf(r);
+    delete data.deleted_by;
+    delete data.trashed_root_id;
+    if (r.kind === FOLDER && r.id === id) data.parent_id = targetParent;
+    if (r.kind === FILE) {
+      // Restore a file whose folder is gone/not restoring to a live ancestor.
+      const fid = data.folder_id || null;
+      if (fid && !trashedIds.has(fid)) {
+        const f = byId.get(fid);
+        if (!f || f.deleted_at !== null) data.folder_id = targetParent;
+      }
+      restoredFiles += 1;
+    }
+    updates.push(stmt(db,
+      `UPDATE obj_objects SET status = 'active', deleted_at = NULL, data_json = ?, updated_at = ?
+        WHERE id = ? AND workspace_id = ?`,
+      JSON.stringify(data), at, r.id, principal.workspaceId));
+  }
+  await batch(db, updates);
+  await recordEvent(db, principal, { objectId: id, type: 'folder.restored', payload: { id, restored_files: restoredFiles } });
+  const updated = await rowById(db, principal.workspaceId, id, FOLDER);
+  return { folder: await folderViewFor(db, principal, updated!), restored_files: restoredFiles };
+}
+
+export async function folderTree(db: Db, principal: Principal, id: string, opts: { maxDepth?: number } = {}):
+  Promise<Record<string, any> | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FOLDER);
+  if (!row) return fail('not_found', 404);
+  const maxDepth = Math.min(Math.max(Number(opts.maxDepth ?? 12) || 12, 1), 12);
+  const tree = await liveTree(db, principal);
+  const folderPathAbs = folderPathWith(tree, row);
+  const folders: { id: string; path: string }[] = [];
+  const files: Record<string, any>[] = [];
+  let truncated = false;
+
+  const walk = (folderId: string, relPath: string, depth: number) => {
+    const childFolders = tree.folders.filter((f) => parentOfFolder(f) === folderId);
+    const childFiles = tree.files.filter((f) => folderOfFile(f) === folderId);
+    for (const f of childFiles) {
+      const data = dataOf(f);
+      files.push({
+        path: relPath ? `${relPath}/${f.title}` : f.title,
+        file_id: f.id,
+        version_id: data.current_version_id || null,
+        content_hash: data.content_hash || null,
+        size: Number(data.size ?? 0),
+        mime: data.mime || 'application/octet-stream',
+        file_kind: data.kind || 'binary',
+        updated_at: f.updated_at,
+      });
+    }
+    for (const f of childFolders) {
+      const sub = relPath ? `${relPath}/${f.title}` : f.title;
+      if (depth + 1 > maxDepth) { truncated = true; continue; }
+      folders.push({ id: f.id, path: sub });
+      walk(f.id, sub, depth + 1);
+    }
+  };
+  walk(row.id, '', 0);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  folders.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return {
+    folder: { id: row.id, name: row.title, path: folderPathAbs },
+    folders, files, truncated,
+  };
+}
+
+// ---------------------------------------------------------------- files ---
+
+async function insertVersion(db: Db, principal: Principal, input: {
+  fileId: string; version: number; contentHash: string; size: number; mime: string;
+  text: boolean; content?: string | null; blobId?: string | null; source: string;
+  baseVersionId?: string | null; at: string;
+}) {
+  const id = newFileId('fver');
+  await run(db,
+    `INSERT INTO obj_file_versions
+      (id, workspace_id, file_id, version, content_hash, size, mime, text, content, blob_id,
+       legacy_asset_id, source, actor, base_version_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+    id, principal.workspaceId, input.fileId, input.version, input.contentHash, input.size,
+    input.mime, input.text ? 1 : 0, input.content ?? null, input.blobId ?? null,
+    input.source, principal.id, input.baseVersionId ?? null, input.at);
+  return id;
+}
+
+async function currentVersionNumber(db: Db, workspaceId: string, fileId: string): Promise<number> {
+  const row = await first(db,
+    'SELECT MAX(version) AS max_version FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?',
+    fileId, workspaceId);
+  return row && row.max_version != null ? Number(row.max_version) : 0;
+}
+
+async function getVersionRow(db: Db, workspaceId: string, fileId: string, versionId: string): Promise<Row | null> {
+  const row = await first(db,
+    'SELECT * FROM obj_file_versions WHERE id = ? AND file_id = ? AND workspace_id = ?',
+    versionId, fileId, workspaceId);
+  return row || null;
+}
+
+async function pruneVersions(db: Db, workspaceId: string, fileId: string) {
+  const rows = await all(db,
+    'SELECT id, version, source FROM obj_file_versions WHERE file_id = ? AND workspace_id = ? ORDER BY version DESC',
+    fileId, workspaceId);
+  if (rows.length <= MAX_VERSION_HISTORY) return;
+  const keep = new Set<string>();
+  rows.forEach((r: any, i: number) => { if (i < KEEP_EDIT_VERSIONS) keep.add(r.id); });
+  for (const r of rows) if (r.source !== 'edit') keep.add(r.id);
+  const drop = rows.filter((r: any) => !keep.has(r.id)).map((r: any) => r.id);
+  if (!drop.length) return;
+  await batch(db, drop.map((vid) => stmt(db,
+    'DELETE FROM obj_file_versions WHERE id = ? AND file_id = ? AND workspace_id = ?', vid, fileId, workspaceId)));
+}
+
+export async function createTextFile(db: Db, principal: Principal, input: {
+  folderId?: string | null; filename: unknown; content: unknown; mime?: unknown; source?: string;
+}): Promise<{ file: Record<string, any>; version: Record<string, any> } | FilesError> {
+  const clean = sanitizeFilename(input.filename);
+  if (!clean.ok) return fail('invalid_name', 400);
+  const folderId = input.folderId ? String(input.folderId) : null;
+  if (folderId) {
+    const folder = await rowById(db, principal.workspaceId, folderId, FOLDER);
+    if (!folder) return fail('folder_not_found', 404);
+  }
+  const info = typeInfoFor(input.mime, clean.name);
+  if (!info.text || !isTextFileKind(info.kind)) {
+    return fail('unsupported_type', 400, { allowed: ['markdown', 'text', 'data'] });
+  }
+  const content = typeof input.content === 'string' ? input.content : null;
+  if (content === null) return fail('bad_request', 400, { detail: 'content must be a string' });
+  const bytes = new TextEncoder().encode(content);
+  if (bytes.length > FILES_TEXT_MAX) return fail('content_too_large', 413, { max: FILES_TEXT_MAX });
+  const taken = await siblingNameTaken(db, principal.workspaceId, folderId, clean.name);
+  if (taken) return fail('name_taken', 409, { existing_id: taken });
+
+  const fileId = newFileId('file');
+  const at = nowIso();
+  const hash = await sha256Hex(bytes);
+  const position = await nextPosition(db, principal.workspaceId, folderId);
+  const artifactId = await artifactIdForFolder(db, principal.workspaceId, folderId);
+  const versionId = await insertVersion(db, principal, {
+    fileId, version: 1, contentHash: hash, size: bytes.length, mime: info.mime, text: true,
+    content, source: input.source || 'upload', at,
+  });
+  const data: Record<string, any> = {
+    folder_id: folderId, position, filename: clean.name, mime: info.mime, size: bytes.length,
+    kind: info.kind, text: true, content_hash: hash, current_version_id: versionId,
+  };
+  if (artifactId) data.artifact_id = artifactId;
+  await run(db,
+    `INSERT INTO obj_objects
+      (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at, created_by, legacy_table)
+     VALUES (?, ?, ?, NULL, NULL, ?, 'active', ?, ?, ?, ?, NULL)`,
+    fileId, principal.workspaceId, FILE, clean.name, JSON.stringify(data), at, at, principal.id);
+  await recordEvent(db, principal, {
+    objectId: fileId, type: 'file.created',
+    payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
+  });
+  const tree = await liveTree(db, principal);
+  const row = tree.files.find((f) => f.id === fileId)!;
+  const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
+  return { file: fileView(row, tree, 1), version: versionView(ver!) };
+}
+
+async function putBlob(db: Db, principal: Principal, env: any, bytes: Uint8Array, mime: string):
+  Promise<{ blobId: string; storageKey: string } | FilesError> {
+  const hash = await sha256Hex(bytes);
+  const existing = await first(db,
+    'SELECT * FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?', principal.workspaceId, hash);
+  if (existing) return { blobId: existing.id, storageKey: existing.storage_key };
+  const limits = limitsFrom(env);
+  const used = await workspaceUsage(db, principal);
+  if (used + bytes.length > limits.quota) {
+    return fail('quota_exceeded', 429, { limit: limits.quota, used });
+  }
+  const store = resolveBlobStore(env);
+  if (!store) return fail('storage_unavailable', 503);
+  const key = blobStorageKey(principal.workspaceId, hash);
+  await store.put(key, bytes, mime);
+  const blobId = newFileId('blob');
+  const at = nowIso();
+  await run(db,
+    `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
+  return { blobId, storageKey: key };
+}
+
+export async function workspaceUsage(db: Db, principal: Principal): Promise<number> {
+  const row = await first(db,
+    'SELECT COALESCE(SUM(size), 0) AS used FROM obj_file_blobs WHERE workspace_id = ?', principal.workspaceId);
+  return row ? Number(row.used) : 0;
+}
+
+export async function createBinaryFile(db: Db, principal: Principal, env: any, input: {
+  folderId?: string | null; filename: unknown; bytes: Uint8Array; mime?: unknown; source?: string;
+}): Promise<{ file: Record<string, any>; version: Record<string, any> } | FilesError> {
+  const clean = sanitizeFilename(input.filename);
+  if (!clean.ok) return fail('invalid_name', 400);
+  const folderId = input.folderId ? String(input.folderId) : null;
+  if (folderId) {
+    const folder = await rowById(db, principal.workspaceId, folderId, FOLDER);
+    if (!folder) return fail('folder_not_found', 404);
+  }
+  const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(0);
+  if (!bytes.length) return fail('empty_file', 400);
+  const limits = limitsFrom(env);
+  if (bytes.length > limits.maxBytes) return fail('file_too_large', 413, { max: limits.maxBytes });
+  const taken = await siblingNameTaken(db, principal.workspaceId, folderId, clean.name);
+  if (taken) return fail('name_taken', 409, { existing_id: taken });
+  const info = typeInfoFor(input.mime, clean.name);
+  const position = await nextPosition(db, principal.workspaceId, folderId);
+  const artifactId = await artifactIdForFolder(db, principal.workspaceId, folderId);
+
+  // A text-kind upload (.md/.txt/.csv/.json via multipart) is stored inline as a
+  // text version, matching the type table (text: yes) — the editor can then
+  // update it through the markdown endpoint. Bytes that are not valid UTF-8
+  // fall back to a binary octet-stream file.
+  let textContent: string | null = null;
+  let textInfo = info;
+  if (info.text) {
+    try {
+      textContent = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      textContent = null;
+      textInfo = { kind: 'binary', mime: 'application/octet-stream', serveMime: 'application/octet-stream', text: false, inline: false };
+    }
+  }
+
+  const fileId = newFileId('file');
+  const at = nowIso();
+  if (textContent !== null) {
+    if (bytes.length > FILES_TEXT_MAX) return fail('content_too_large', 413, { max: FILES_TEXT_MAX });
+    const hash = await sha256Hex(bytes);
+    const versionId = await insertVersion(db, principal, {
+      fileId, version: 1, contentHash: hash, size: bytes.length, mime: textInfo.mime, text: true,
+      content: textContent, source: input.source || 'upload', at,
+    });
+    const data: Record<string, any> = {
+      folder_id: folderId, position, filename: clean.name, mime: textInfo.mime, size: bytes.length,
+      kind: textInfo.kind, text: true, content_hash: hash, current_version_id: versionId,
+    };
+    if (artifactId) data.artifact_id = artifactId;
+    await run(db,
+      `INSERT INTO obj_objects
+        (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at, created_by, legacy_table)
+       VALUES (?, ?, ?, NULL, NULL, ?, 'active', ?, ?, ?, ?, NULL)`,
+      fileId, principal.workspaceId, FILE, clean.name, JSON.stringify(data), at, at, principal.id);
+    await recordEvent(db, principal, {
+      objectId: fileId, type: 'file.created',
+      payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
+    });
+    const tree = await liveTree(db, principal);
+    const row = tree.files.find((f) => f.id === fileId)!;
+    const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
+    return { file: fileView(row, tree, 1), version: versionView(ver!) };
+  }
+
+  const blob = await putBlob(db, principal, env, bytes, textInfo.mime);
+  if (isFilesError(blob)) return blob;
+  const hash = await sha256Hex(bytes);
+  const versionId = await insertVersion(db, principal, {
+    fileId, version: 1, contentHash: hash, size: bytes.length, mime: textInfo.mime, text: false,
+    blobId: blob.blobId, source: input.source || 'upload', at,
+  });
+  const data: Record<string, any> = {
+    folder_id: folderId, position, filename: clean.name, mime: textInfo.mime, size: bytes.length,
+    kind: textInfo.kind, text: false, content_hash: hash, current_version_id: versionId,
+  };
+  if (artifactId) data.artifact_id = artifactId;
+  await run(db,
+    `INSERT INTO obj_objects
+      (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at, created_by, legacy_table)
+     VALUES (?, ?, ?, NULL, NULL, ?, 'active', ?, ?, ?, ?, NULL)`,
+    fileId, principal.workspaceId, FILE, clean.name, JSON.stringify(data), at, at, principal.id);
+  await recordEvent(db, principal, {
+    objectId: fileId, type: 'file.created',
+    payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
+  });
+  const tree = await liveTree(db, principal);
+  const row = tree.files.find((f) => f.id === fileId)!;
+  const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
+  return { file: fileView(row, tree, 1), version: versionView(ver!) };
+}
+
+export async function getFile(db: Db, principal: Principal, id: string):
+  Promise<{ file: Record<string, any> } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  return { file: await fileViewFor(db, principal, row) };
+}
+
+export async function patchFile(db: Db, principal: Principal, id: string, patch: {
+  filename?: unknown; folder_id?: string | null; position?: unknown;
+}): Promise<{ file: Record<string, any> } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  const data = dataOf(row);
+  let title = row.title;
+  let changedName = false;
+  let changedMove = false;
+  let changedPosition = false;
+
+  if (patch.filename !== undefined) {
+    const clean = sanitizeFilename(patch.filename);
+    if (!clean.ok) return fail('invalid_name', 400);
+    if (clean.name !== row.title) {
+      const taken = await siblingNameTaken(db, principal.workspaceId, folderOfFile(row), clean.name, row.id);
+      if (taken) return fail('name_taken', 409, { existing_id: taken });
+      title = clean.name;
+      data.filename = clean.name;
+      changedName = true;
+    }
+  }
+  if (patch.folder_id !== undefined) {
+    const newFolder = patch.folder_id === null || patch.folder_id === '' ? null : String(patch.folder_id);
+    if (newFolder !== folderOfFile(row)) {
+      if (newFolder) {
+        const folder = await rowById(db, principal.workspaceId, newFolder, FOLDER);
+        if (!folder) return fail('folder_not_found', 404);
+      }
+      const taken = await siblingNameTaken(db, principal.workspaceId, newFolder, title, row.id);
+      if (taken) return fail('name_taken', 409, { existing_id: taken });
+      data.folder_id = newFolder;
+      if (patch.position === undefined) data.position = await nextPosition(db, principal.workspaceId, newFolder);
+      const artifactId = await artifactIdForFolder(db, principal.workspaceId, newFolder);
+      if (artifactId) data.artifact_id = artifactId; else delete data.artifact_id;
+      changedMove = true;
+    }
+  }
+  if (patch.position !== undefined) {
+    const pos = Number(patch.position);
+    if (!Number.isFinite(pos) || pos < 0) return fail('bad_request', 400);
+    data.position = Math.floor(pos);
+    changedPosition = true;
+  }
+  if (!changedName && !changedMove && !changedPosition) {
+    return { file: await fileViewFor(db, principal, row) };
+  }
+  const at = nowIso();
+  await run(db,
+    'UPDATE obj_objects SET title = ?, data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
+    title, JSON.stringify(data), at, row.id, principal.workspaceId);
+  if (changedName) await recordEvent(db, principal, { objectId: row.id, type: 'file.renamed', payload: { id: row.id, filename: title } });
+  if (changedMove) await recordEvent(db, principal, { objectId: row.id, type: 'file.moved', payload: { id: row.id, folder_id: data.folder_id ?? null } });
+  const updated = await rowById(db, principal.workspaceId, row.id, FILE);
+  return { file: await fileViewFor(db, principal, updated!) };
+}
+
+export async function deleteFile(db: Db, principal: Principal, id: string):
+  Promise<{ ok: true; id: string } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  if (principal.kind !== 'user') {
+    const links = await all(db,
+      `SELECT DISTINCT l.artifact_id FROM obj_artifact_files l
+        WHERE l.workspace_id = ? AND l.file_id = ?
+          AND EXISTS (SELECT 1 FROM obj_objects a WHERE a.id = l.artifact_id
+                       AND a.workspace_id = l.workspace_id AND a.deleted_at IS NULL)`,
+      principal.workspaceId, id);
+    if (links.length) {
+      return fail('file_in_use', 409, { artifacts: links.map((l: any) => l.artifact_id) });
+    }
+  }
+  const at = nowIso();
+  const data = { ...dataOf(row), deleted_by: principal.id };
+  await run(db,
+    `UPDATE obj_objects SET status = 'deleted', deleted_at = ?, data_json = ?, updated_at = ?
+      WHERE id = ? AND workspace_id = ?`,
+    at, JSON.stringify(data), at, id, principal.workspaceId);
+  await recordEvent(db, principal, { objectId: id, type: 'file.deleted', payload: { id } });
+  return { ok: true, id };
+}
+
+export async function restoreFile(db: Db, principal: Principal, id: string):
+  Promise<{ file: Record<string, any> } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE, true);
+  if (!row) return fail('not_found', 404);
+  if (!row.deleted_at) return { file: await fileViewFor(db, principal, row) };
+  const data = dataOf(row);
+  delete data.deleted_by;
+  delete data.trashed_root_id;
+  // If the original folder is gone or still trashed, restore to the nearest live ancestor (or root).
+  const originalFolder = data.folder_id || null;
+  if (originalFolder) {
+    const folder = await rowById(db, principal.workspaceId, originalFolder, FOLDER, true);
+    if (!folder || folder.deleted_at) {
+      let cur: string | null = folder ? (json(folder.data_json, {}).parent_id || null) : null;
+      let live: string | null = null;
+      const seen = new Set<string>();
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const candidate = await rowById(db, principal.workspaceId, cur, FOLDER);
+        if (candidate) { live = candidate.id; break; }
+        const any = await rowById(db, principal.workspaceId, cur, FOLDER, true);
+        if (!any) break;
+        cur = json(any.data_json, {}).parent_id || null;
+      }
+      data.folder_id = live;
+      if (live) {
+        const artifactId = await artifactIdForFolder(db, principal.workspaceId, live);
+        if (artifactId) data.artifact_id = artifactId; else delete data.artifact_id;
+      } else {
+        delete data.artifact_id;
+      }
+    }
+  }
+  const taken = await siblingNameTaken(db, principal.workspaceId, data.folder_id || null, row.title, row.id);
+  if (taken) return fail('name_taken', 409, { existing_id: taken });
+  const at = nowIso();
+  await run(db,
+    `UPDATE obj_objects SET status = 'active', deleted_at = NULL, data_json = ?, updated_at = ?
+      WHERE id = ? AND workspace_id = ?`,
+    JSON.stringify(data), at, id, principal.workspaceId);
+  await recordEvent(db, principal, { objectId: id, type: 'file.restored', payload: { id } });
+  const updated = await rowById(db, principal.workspaceId, id, FILE);
+  return { file: await fileViewFor(db, principal, updated!) };
+}
+
+export function normalizeEtag(value: unknown): string {
+  return String(value || '').trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+}
+
+export async function updateTextFile(db: Db, principal: Principal, id: string, input: {
+  content: unknown; baseVersionId?: unknown; ifMatchHash?: unknown; source?: string;
+}): Promise<{ file: Record<string, any>; version: Record<string, any>; duplicate: boolean } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  const data = dataOf(row);
+  if (!isTextFileKind(data.kind) || data.text !== true) return fail('not_text', 415);
+  const currentVersionId = String(data.current_version_id || '');
+  const currentHash = String(data.content_hash || '');
+  const baseVersionId = input.baseVersionId ? String(input.baseVersionId) : '';
+  const ifMatch = input.ifMatchHash != null ? normalizeEtag(input.ifMatchHash) : '';
+  if (!baseVersionId && !ifMatch) return fail('precondition_required', 428);
+  const currentVersion = await getVersionRow(db, principal.workspaceId, id, currentVersionId);
+
+  const mismatch = (baseVersionId && baseVersionId !== currentVersionId)
+    || (ifMatch && ifMatch !== currentHash);
+  if (mismatch) {
+    return fail('conflict', 409, {
+      current_version_id: currentVersionId,
+      current_content_hash: currentHash,
+      current_content: currentVersion?.content ?? '',
+    });
+  }
+  const content = typeof input.content === 'string' ? input.content : null;
+  if (content === null) return fail('bad_request', 400, { detail: 'content must be a string' });
+  const bytes = new TextEncoder().encode(content);
+  if (bytes.length > FILES_TEXT_MAX) return fail('content_too_large', 413, { max: FILES_TEXT_MAX });
+  const hash = await sha256Hex(bytes);
+  if (hash === currentHash) {
+    const tree = await liveTree(db, principal);
+    const liveRow = tree.files.find((f) => f.id === id);
+    return {
+      file: fileView(liveRow || row, tree, currentVersion ? Number(currentVersion.version) : null),
+      version: versionView(currentVersion!),
+      duplicate: true,
+    };
+  }
+  const at = nowIso();
+  const nextVersion = (await currentVersionNumber(db, principal.workspaceId, id)) + 1;
+  const mime = data.mime || 'text/plain';
+  const versionId = await insertVersion(db, principal, {
+    fileId: id, version: nextVersion, contentHash: hash, size: bytes.length, mime,
+    text: true, content, source: input.source === 'agent' ? 'agent' : 'edit',
+    baseVersionId: currentVersionId, at,
+  });
+  data.content_hash = hash;
+  data.size = bytes.length;
+  data.current_version_id = versionId;
+  await run(db,
+    'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
+    JSON.stringify(data), at, id, principal.workspaceId);
+  await pruneVersions(db, principal.workspaceId, id);
+  await recordEvent(db, principal, {
+    objectId: id, type: 'file.version',
+    payload: { id, version_id: versionId, version: nextVersion, content_hash: hash, base_version_id: currentVersionId },
+  });
+  const tree = await liveTree(db, principal);
+  const liveRow = tree.files.find((f) => f.id === id)!;
+  const ver = await getVersionRow(db, principal.workspaceId, id, versionId);
+  return { file: fileView(liveRow, tree, nextVersion), version: versionView(ver!), duplicate: false };
+}
+
+export async function replaceBinaryFile(db: Db, principal: Principal, env: any, id: string, input: {
+  bytes: Uint8Array; mime?: unknown; baseVersionId?: unknown; ifMatchHash?: unknown; source?: string;
+}): Promise<{ file: Record<string, any>; version: Record<string, any>; duplicate: boolean } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  const data = dataOf(row);
+  if (isTextFileKind(data.kind) || data.text === true) return fail('is_text', 415);
+  const currentVersionId = String(data.current_version_id || '');
+  const currentHash = String(data.content_hash || '');
+  const baseVersionId = input.baseVersionId ? String(input.baseVersionId) : '';
+  const ifMatch = input.ifMatchHash != null ? normalizeEtag(input.ifMatchHash) : '';
+  if (!baseVersionId && !ifMatch) return fail('precondition_required', 428);
+  const mismatch = (baseVersionId && baseVersionId !== currentVersionId)
+    || (ifMatch && ifMatch !== currentHash);
+  if (mismatch) {
+    return fail('conflict', 409, {
+      current_version_id: currentVersionId,
+      current_content_hash: currentHash,
+    });
+  }
+  const bytes = input.bytes instanceof Uint8Array ? input.bytes : new Uint8Array(0);
+  if (!bytes.length) return fail('empty_file', 400);
+  const limits = limitsFrom(env);
+  if (bytes.length > limits.maxBytes) return fail('file_too_large', 413, { max: limits.maxBytes });
+  const hash = await sha256Hex(bytes);
+  const currentVersion = await getVersionRow(db, principal.workspaceId, id, currentVersionId);
+  if (hash === currentHash) {
+    const tree = await liveTree(db, principal);
+    const liveRow = tree.files.find((f) => f.id === id)!;
+    return {
+      file: fileView(liveRow, tree, currentVersion ? Number(currentVersion.version) : null),
+      version: versionView(currentVersion!),
+      duplicate: true,
+    };
+  }
+  const info = typeInfoFor(input.mime, row.title);
+  const blob = await putBlob(db, principal, env, bytes, info.mime);
+  if (isFilesError(blob)) return blob;
+  const at = nowIso();
+  const nextVersion = (await currentVersionNumber(db, principal.workspaceId, id)) + 1;
+  const versionId = await insertVersion(db, principal, {
+    fileId: id, version: nextVersion, contentHash: hash, size: bytes.length, mime: info.mime,
+    text: false, blobId: blob.blobId, source: input.source === 'agent' ? 'agent' : 'edit',
+    baseVersionId: currentVersionId, at,
+  });
+  data.content_hash = hash;
+  data.size = bytes.length;
+  data.mime = info.mime;
+  data.current_version_id = versionId;
+  await run(db,
+    'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
+    JSON.stringify(data), at, id, principal.workspaceId);
+  await pruneVersions(db, principal.workspaceId, id);
+  await recordEvent(db, principal, {
+    objectId: id, type: 'file.version',
+    payload: { id, version_id: versionId, version: nextVersion, content_hash: hash, base_version_id: currentVersionId },
+  });
+  const tree = await liveTree(db, principal);
+  const liveRow = tree.files.find((f) => f.id === id)!;
+  const ver = await getVersionRow(db, principal.workspaceId, id, versionId);
+  return { file: fileView(liveRow, tree, nextVersion), version: versionView(ver!), duplicate: false };
+}
+
+// ------------------------------------------------------------- content ---
+
+export async function readVersionBytes(db: Db, env: any, workspaceId: string, version: Row):
+  Promise<Uint8Array | null> {
+  if (version.text) {
+    return new TextEncoder().encode(version.content ?? '');
+  }
+  if (version.blob_id) {
+    const blob = await first(db,
+      'SELECT storage_key FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', version.blob_id, workspaceId);
+    if (!blob) return null;
+    const store = resolveBlobStore(env);
+    if (!store) return null;
+    return store.get(blob.storage_key);
+  }
+  if (version.legacy_asset_id) {
+    const asset = await first(db,
+      'SELECT data FROM obj_assets WHERE id = ? AND workspace_id = ?', version.legacy_asset_id, workspaceId);
+    if (!asset) return null;
+    return assetBytes(asset.data);
+  }
+  return null;
+}
+
+export async function getFileContent(db: Db, principal: Principal, env: any, id: string, opts: {
+  versionId?: string | null;
+} = {}): Promise<{ file: Row; version: Row; bytes: Uint8Array; typeInfo: ReturnType<typeof typeInfoFor> } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  const data = dataOf(row);
+  const versionId = opts.versionId ? String(opts.versionId) : String(data.current_version_id || '');
+  const version = await getVersionRow(db, principal.workspaceId, id, versionId);
+  if (!version) return fail('not_found', 404);
+  const bytes = await readVersionBytes(db, env, principal.workspaceId, version);
+  if (bytes === null) return fail('not_found', 404, { detail: 'content_unavailable' });
+  // Effective type comes from the stored kind (presentation hint fixed at creation)
+  // and the current mime; an old version keeps its own mime.
+  const info = typeInfoFor(data.mime, row.title);
+  return { file: row, version, bytes, typeInfo: info };
+}
+
+export async function listFileRevisions(db: Db, principal: Principal, id: string, opts: {
+  limit?: number; offset?: number;
+} = {}): Promise<{ revisions: Record<string, any>[]; limit: number; offset: number; total: number } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  const limit = Math.min(Math.max(Number(opts.limit ?? 50) || 50, 1), 100);
+  const offset = Math.max(Number(opts.offset ?? 0) || 0, 0);
+  const total = await first(db,
+    'SELECT COUNT(*) AS n FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?', id, principal.workspaceId);
+  const rows = await all(db,
+    `SELECT * FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?
+      ORDER BY version DESC LIMIT ? OFFSET ?`, id, principal.workspaceId, limit, offset);
+  return { revisions: rows.map(versionView), limit, offset, total: Number(total?.n || 0) };
+}
+
+export async function getFileRevision(db: Db, principal: Principal, id: string, versionRef: string, opts: {
+  content?: boolean;
+} = {}): Promise<{ version: Record<string, any>; content?: string } | FilesError> {
+  const row = await rowById(db, principal.workspaceId, id, FILE);
+  if (!row) return fail('not_found', 404);
+  let version: Row | null = null;
+  if (/^\d+$/.test(versionRef)) {
+    version = await first(db,
+      'SELECT * FROM obj_file_versions WHERE file_id = ? AND version = ? AND workspace_id = ?',
+      id, Number(versionRef), principal.workspaceId);
+  } else {
+    version = await getVersionRow(db, principal.workspaceId, id, versionRef);
+  }
+  if (!version) return fail('not_found', 404);
+  const out: { version: Record<string, any>; content?: string } = { version: versionView(version) };
+  if (opts.content && version.text) out.content = version.content ?? '';
+  return out;
+}
+
+// --------------------------------------------------------------- search ---
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (m) => '\\' + m);
+}
+
+export async function searchFiles(db: Db, principal: Principal, opts: {
+  q?: string; kind?: string | null; folderId?: string | null; limit?: number; offset?: number;
+}): Promise<{ results: Record<string, any>[]; total: number; limit: number; offset: number; next_offset: number | null } | FilesError> {
+  const q = String(opts.q ?? '').trim();
+  if (q.length < 1 || q.length > 200) return fail('bad_request', 400, { detail: 'q must be 1–200 chars' });
+  const kindFilter = opts.kind && ['folder', 'file'].includes(opts.kind) ? opts.kind : null;
+  const limit = Math.min(Math.max(Number(opts.limit ?? 20) || 20, 1), 100);
+  const offset = Math.max(Number(opts.offset ?? 0) || 0, 0);
+  const tree = await liveTree(db, principal);
+  const needle = q.toLowerCase();
+
+  let scopeFolderIds: Set<string> | null = null;
+  if (opts.folderId) {
+    const folder = await rowById(db, principal.workspaceId, String(opts.folderId), FOLDER);
+    if (!folder) return fail('not_found', 404);
+    scopeFolderIds = new Set<string>([folder.id, ...descendants(tree, folder.id).folders.map((f) => f.id)]);
+  }
+  const inScopeFolder = (fid: string | null) => {
+    if (!scopeFolderIds) return true;
+    return fid != null && scopeFolderIds.has(fid);
+  };
+
+  // Current text content for content-hit matching.
+  const textRows = await all(db,
+    `SELECT o.id AS file_id, v.content AS content
+       FROM obj_objects o
+       JOIN obj_file_versions v ON v.id = json_extract(o.data_json,'$.current_version_id')
+      WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL AND v.text = 1`,
+    principal.workspaceId, FILE);
+  const contentByFile = new Map<string, string>();
+  for (const r of textRows) contentByFile.set(r.file_id, String(r.content || '').toLowerCase());
+
+  const scored: { score: number[]; at: string; item: Record<string, any> }[] = [];
+  if (kindFilter !== 'file') {
+    for (const folder of tree.folders) {
+      if (!inScopeFolder(parentOfFolder(folder))) continue;
+      const name = folder.title.toLowerCase();
+      const idx = name.indexOf(needle);
+      if (idx < 0) continue;
+      scored.push({
+        score: [0, idx === 0 ? 0 : 1],
+        at: folder.updated_at,
+        item: { kind: 'folder', id: folder.id, name: folder.title, path: folderPath(tree, folder.id), updated_at: folder.updated_at },
+      });
+    }
+  }
+  if (kindFilter !== 'folder') {
+    for (const file of tree.files) {
+      if (!inScopeFolder(folderOfFile(file))) continue;
+      const data = dataOf(file);
+      const name = file.title.toLowerCase();
+      const idx = name.indexOf(needle);
+      let matchRank = -1;
+      if (idx === 0) matchRank = 0;
+      else if (idx > 0) matchRank = 1;
+      else if (contentByFile.get(file.id)?.includes(needle)) matchRank = 2;
+      if (matchRank < 0) continue;
+      scored.push({
+        score: [1, matchRank],
+        at: file.updated_at,
+        item: {
+          kind: 'file', id: file.id, name: file.title, path: filePath(tree, file),
+          mime: data.mime || 'application/octet-stream', size: Number(data.size ?? 0),
+          file_kind: data.kind || 'binary', updated_at: file.updated_at,
+        },
+      });
+    }
+  }
+  scored.sort((a, b) => {
+    if (a.score[0] !== b.score[0]) return a.score[0] - b.score[0];
+    if (a.score[1] !== b.score[1]) return a.score[1] - b.score[1];
+    if (a.at !== b.at) return a.at < b.at ? 1 : -1;
+    return a.item.name.localeCompare(b.item.name);
+  });
+  const total = scored.length;
+  const page = scored.slice(offset, offset + limit).map((s) => s.item);
+  const next = offset + limit < total ? offset + limit : null;
+  return { results: page, total, limit, offset, next_offset: next };
+}
+
+// -------------------------------------------------------------- resolve ---
+
+async function resolvedFolder(db: Db, principal: Principal, row: Row) {
+  const tree = await liveTree(db, principal);
+  return { kind: 'folder' as const, id: row.id, folder: folderView(row, tree), path: folderPath(tree, row.id) };
+}
+
+async function resolvedFile(db: Db, principal: Principal, row: Row) {
+  const tree = await liveTree(db, principal);
+  const version = await first(db,
+    'SELECT version FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
+    dataOf(row).current_version_id || '', principal.workspaceId);
+  return {
+    kind: 'file' as const, id: row.id,
+    file: fileView(row, tree, version ? Number(version.version) : null), path: filePath(tree, row),
+  };
+}
+
+export async function resolveRef(db: Db, principal: Principal, opts: {
+  ref?: string; kind?: string | null;
+}): Promise<Record<string, any> | FilesError> {
+  const ref = String(opts.ref ?? '').trim();
+  if (!ref || ref.length > 500) return fail('bad_request', 400);
+  const kindFilter = ['folder', 'file'].includes(String(opts.kind || '')) ? String(opts.kind) : null;
+
+  // 1. exact id
+  if (/^(fld|file)_[0-9a-f]{16}$/.test(ref) || /^(fld|file)_/.test(ref)) {
+    if (ref.startsWith('fld_')) {
+      if (kindFilter === 'file') return fail('not_found', 404);
+      const row = await rowById(db, principal.workspaceId, ref, FOLDER);
+      if (!row) return fail('not_found', 404);
+      return resolvedFolder(db, principal, row);
+    }
+    if (ref.startsWith('file_')) {
+      if (kindFilter === 'folder') return fail('not_found', 404);
+      const row = await rowById(db, principal.workspaceId, ref, FILE);
+      if (!row) return fail('not_found', 404);
+      return resolvedFile(db, principal, row);
+    }
+  }
+
+  // 2. absolute path walk (any ref containing a slash)
+  if (ref.includes('/')) {
+    const normalized = ref.startsWith('/') ? ref : '/' + ref;
+    const parsed = parseRefPath(normalized);
+    if (!parsed.ok) return fail('invalid_path', 400);
+    const tree = await liveTree(db, principal);
+    let container: string | null = null;
+    for (let i = 0; i < parsed.segments.length; i++) {
+      const seg = parsed.segments[i].toLowerCase();
+      const last = i === parsed.segments.length - 1;
+      const folders = tree.folders.filter((f) => parentOfFolder(f) === container && f.title.toLowerCase() === seg);
+      const files = tree.files.filter((f) => folderOfFile(f) === container && f.title.toLowerCase() === seg);
+      if (!last) {
+        if (folders.length !== 1) return fail('not_found', 404);
+        container = folders[0].id;
+        continue;
+      }
+      const candidates: { kind: 'folder' | 'file'; row: Row }[] = [
+        ...folders.map((row) => ({ kind: 'folder' as const, row })),
+        ...files.map((row) => ({ kind: 'file' as const, row })),
+      ].filter((c) => !kindFilter || c.kind === kindFilter);
+      if (candidates.length === 0) return fail('not_found', 404);
+      if (candidates.length > 1) {
+        return fail('ambiguous', 409, {
+          candidates: candidates.map((c) => ({
+            id: c.row.id, kind: c.kind,
+            path: c.kind === 'folder' ? folderPath(tree, c.row.id) : filePath(tree, c.row),
+          })),
+        });
+      }
+      return candidates[0].kind === 'folder'
+        ? resolvedFolder(db, principal, candidates[0].row)
+        : resolvedFile(db, principal, candidates[0].row);
+    }
+  }
+
+  // 3. bare name: root first, then workspace-wide; more than one match is ambiguous.
+  const name = ref.toLowerCase();
+  const tree = await liveTree(db, principal);
+  const collect = (rootOnly: boolean) => {
+    const out: { kind: 'folder' | 'file'; row: Row; path: string }[] = [];
+    if (kindFilter !== 'file') {
+      for (const f of tree.folders) {
+        if (rootOnly && parentOfFolder(f) !== null) continue;
+        if (f.title.toLowerCase() === name) out.push({ kind: 'folder', row: f, path: folderPath(tree, f.id) });
+      }
+    }
+    if (kindFilter !== 'folder') {
+      for (const f of tree.files) {
+        if (rootOnly && folderOfFile(f) !== null) continue;
+        if (f.title.toLowerCase() === name) out.push({ kind: 'file', row: f, path: filePath(tree, f) });
+      }
+    }
+    return out;
+  };
+  for (const rootOnly of [true, false]) {
+    const matches = collect(rootOnly);
+    if (matches.length === 1) {
+      const m = matches[0];
+      return m.kind === 'folder' ? resolvedFolder(db, principal, m.row) : resolvedFile(db, principal, m.row);
+    }
+    if (matches.length > 1) {
+      return fail('ambiguous', 409, {
+        candidates: matches.map((m) => ({ id: m.row.id, kind: m.kind, path: m.path })),
+      });
+    }
+  }
+  return fail('not_found', 404);
+}
+
+// --------------------------------------------------------------- recent ---
+
+export async function recentFiles(db: Db, principal: Principal, opts: { limit?: number } = {}):
+  Promise<{ files: Record<string, any>[] }> {
+  const limit = Math.min(Math.max(Number(opts.limit ?? 20) || 20, 1), 100);
+  const tree = await liveTree(db, principal);
+  const versionRows = await all(db,
+    `SELECT v.id, v.version FROM obj_file_versions v
+      JOIN obj_objects o ON o.id = v.file_id
+     WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
+    principal.workspaceId, FILE);
+  const versionMap = new Map(versionRows.map((v: any) => [v.id, Number(v.version)]));
+  const files = [...tree.files]
+    .sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0))
+    .slice(0, limit)
+    .map((f) => fileView(f, tree, versionMap.get(dataOf(f).current_version_id) ?? null));
+  return { files };
+}
+
+// ------------------------------------------------------------------ zip ---
+
+export type ZipEntry = {
+  name: string;
+  directory?: boolean;
+  bytes?: Uint8Array;
+  compressible?: boolean;
+};
+
+export async function zipEntries(db: Db, principal: Principal, env: any, folderId: string):
+  Promise<{ entries: ZipEntry[]; filename: string } | FilesError> {
+  const root = await rowById(db, principal.workspaceId, folderId, FOLDER);
+  if (!root) return fail('not_found', 404);
+  const tree = await liveTree(db, principal);
+
+  // Count first, stream second: refuse over the caps before any bytes are produced.
+  const allFolders: { row: Row; rel: string }[] = [{ row: root, rel: '' }];
+  const allFiles: { row: Row; rel: string }[] = [];
+  const walk = (folderId: string, rel: string) => {
+    for (const f of tree.files.filter((x) => folderOfFile(x) === folderId)) {
+      allFiles.push({ row: f, rel: rel ? `${rel}/${f.title}` : f.title });
+    }
+    for (const f of tree.folders.filter((x) => parentOfFolder(x) === folderId)) {
+      const sub = rel ? `${rel}/${f.title}` : f.title;
+      allFolders.push({ row: f, rel: sub });
+      walk(f.id, sub);
+    }
+  };
+  walk(root.id, '');
+  if (allFolders.length + allFiles.length > FILES_ZIP_MAX_ENTRIES) {
+    return fail('zip_too_large', 413, { max_entries: FILES_ZIP_MAX_ENTRIES });
+  }
+  let total = 0;
+  const entries: ZipEntry[] = [];
+  for (const f of allFolders.slice(1)) {
+    entries.push({ name: `${f.rel}/`, directory: true });
+  }
+  for (const { row, rel } of allFiles) {
+    const data = dataOf(row);
+    const version = await getVersionRow(db, principal.workspaceId, row.id, String(data.current_version_id || ''));
+    if (!version) continue;
+    const bytes = await readVersionBytes(db, env, principal.workspaceId, version);
+    if (bytes === null) return fail('not_found', 404, { detail: 'content_unavailable', file_id: row.id });
+    total += bytes.length;
+    if (total > FILES_ZIP_MAX_BYTES) {
+      return fail('zip_too_large', 413, { max_bytes: FILES_ZIP_MAX_BYTES });
+    }
+    const info = typeInfoFor(data.mime, row.title);
+    entries.push({ name: rel, bytes, compressible: info.text });
+  }
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return { entries, filename: `${sanitizeFilename(root.title).ok ? sanitizeFilename(root.title).name : 'folder'}.zip` };
+}
+
+// ------------------------------------------------------ work-file helper ---
+
+/** Files in a folder subtree (used by card 08's folder snapshot input). */
+export async function folderManifest(db: Db, principal: Principal, folderId: string):
+  Promise<{ folder_id: string; path: string; files: Record<string, any>[] } | FilesError> {
+  const tree = await folderTree(db, principal, folderId);
+  if (isFilesError(tree)) return tree;
+  return { folder_id: folderId, path: tree.folder.path, files: tree.files };
+}

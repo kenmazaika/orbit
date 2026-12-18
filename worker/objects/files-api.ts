@@ -1,0 +1,341 @@
+// Files API — /api/v1/files and /api/v1/folders routes plus the shared scope
+// gate (ARCHITECTURE.md §4.1, §4.3, §4.4, §4.8).
+//
+// Authorization lives here, in the shared core, so self-hosted and hosted get
+// the same rules. Reads require files:read (or objects:read, or *), writes
+// require files:write (or artifacts:write, or *); a human session has *.
+
+import {
+  listFolderContents, createFolder, getFolder, patchFolder, deleteFolder, restoreFolder,
+  folderTree, createTextFile, createBinaryFile, getFile, fileView, patchFile, deleteFile,
+  restoreFile, updateTextFile, replaceBinaryFile, getFileContent, listFileRevisions,
+  getFileRevision, searchFiles, resolveRef, recentFiles, zipEntries, limitsFrom,
+  isFilesError, type FilesError,
+} from './files.ts';
+import { typeInfoFor } from './file-types.ts';
+import { zipStream } from './zip.ts';
+import { first, run } from './repo.ts';
+import { nowIso, json } from './types.ts';
+
+type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
+
+function jsonResponse(data: any, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+const err = (code: string, status = 400, extra: Record<string, any> = {}) =>
+  jsonResponse({ error: code, ...extra }, status);
+
+function failResponse(e: FilesError) {
+  return err(e.error, e.status, e.extra || {});
+}
+
+const has = (scopes: string[], scope: string) => Array.isArray(scopes) && scopes.includes(scope);
+
+export function canReadFiles(p: Principal): boolean {
+  return p.kind === 'user' || has(p.scopes, '*') || has(p.scopes, 'files:read') || has(p.scopes, 'objects:read');
+}
+
+export function canWriteFiles(p: Principal): boolean {
+  return p.kind === 'user' || has(p.scopes, '*') || has(p.scopes, 'files:write') || has(p.scopes, 'artifacts:write');
+}
+
+const isFilesRoute = (route: string) =>
+  route === '/files' || route.startsWith('/files/') || route === '/folders' || route.startsWith('/folders/');
+
+function contentDisposition(mode: 'inline' | 'attachment', filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `${mode}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+async function bodyJson(request: Request): Promise<{ ok: true; body: any } | { ok: false }> {
+  try {
+    const body = await request.json();
+    return { ok: true, body: body && typeof body === 'object' ? body : {} };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function handleFilesApi(
+  request: Request, env: any, url: URL, route: string,
+  principal: Principal, agent: any,
+): Promise<Response | null> {
+  if (!isFilesRoute(route)) return null;
+  const db = env?.ORBIT_OBJECTS_DB;
+  if (!db) return err('db_not_configured', 503);
+
+  const method = request.method.toUpperCase();
+  const params = url.searchParams;
+
+  if (method === 'GET' || method === 'HEAD') {
+    if (!canReadFiles(principal)) return err('insufficient_scope', 403, { need: 'files:read' });
+  } else if (!canWriteFiles(principal)) {
+    return err('insufficient_scope', 403, { need: 'files:write' });
+  }
+
+  // ------------------------------------------------------------- folders ---
+  if (route === '/folders' && method === 'POST') {
+    const parsed = await bodyJson(request);
+    if (!parsed.ok) return err('bad_json');
+    const result = await createFolder(db, principal, {
+      parentId: parsed.body.parent_id ?? null, name: parsed.body.name,
+    });
+    if (isFilesError(result)) return failResponse(result);
+    return jsonResponse(result, 201);
+  }
+  const folderOne = route.match(/^\/folders\/([^/]+)$/);
+  if (folderOne) {
+    const id = decodeURIComponent(folderOne[1]);
+    if (method === 'GET') {
+      const result = await getFolder(db, principal, id);
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+    if (method === 'PATCH') {
+      const parsed = await bodyJson(request);
+      if (!parsed.ok) return err('bad_json');
+      const result = await patchFolder(db, principal, id, parsed.body);
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+    if (method === 'DELETE') {
+      const recursive = params.get('recursive') === '1' || params.get('recursive') === 'true';
+      const result = await deleteFolder(db, principal, id, { recursive });
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+  }
+  const folderRestore = route.match(/^\/folders\/([^/]+)\/restore$/);
+  if (folderRestore && method === 'POST') {
+    const result = await restoreFolder(db, principal, decodeURIComponent(folderRestore[1]));
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  const folderTreeRoute = route.match(/^\/folders\/([^/]+)\/tree$/);
+  if (folderTreeRoute && method === 'GET') {
+    const result = await folderTree(db, principal, decodeURIComponent(folderTreeRoute[1]), {
+      maxDepth: Number(params.get('max_depth') || 12),
+    });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  const folderZip = route.match(/^\/folders\/([^/]+)\/zip$/);
+  if (folderZip && method === 'GET') {
+    const id = decodeURIComponent(folderZip[1]);
+    const result = await zipEntries(db, principal, env, id);
+    if (isFilesError(result)) return failResponse(result);
+    const stream = zipStream(result.entries);
+    const ascii = result.filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'application/zip',
+        'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(result.filename)}`,
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    });
+  }
+
+  // --------------------------------------------------------------- files ---
+  if (route === '/files' && method === 'GET') {
+    const folderParam = params.get('folder_id');
+    const folderId = !folderParam || folderParam === 'root' ? null : folderParam;
+    const result = await listFolderContents(db, principal, {
+      folderId,
+      limit: Number(params.get('limit') || 50),
+      offset: Number(params.get('offset') || 0),
+      sort: params.get('sort') || 'manual',
+    });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  if (route === '/files/recent' && method === 'GET') {
+    return jsonResponse(await recentFiles(db, principal, { limit: Number(params.get('limit') || 20) }));
+  }
+  if (route === '/files/search' && method === 'GET') {
+    const result = await searchFiles(db, principal, {
+      q: params.get('q') || '',
+      kind: params.get('kind'),
+      folderId: params.get('folder_id'),
+      limit: Number(params.get('limit') || 20),
+      offset: Number(params.get('offset') || 0),
+    });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  if (route === '/files/resolve' && method === 'GET') {
+    const result = await resolveRef(db, principal, { ref: params.get('ref') || '', kind: params.get('kind') });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  if (route === '/files' && method === 'POST') {
+    return createFileRoute(request, env, principal, agent);
+  }
+  const fileOne = route.match(/^\/files\/([^/]+)$/);
+  if (fileOne) {
+    const id = decodeURIComponent(fileOne[1]);
+    if (method === 'GET') {
+      const result = await getFile(db, principal, id);
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+    if (method === 'PATCH') {
+      const parsed = await bodyJson(request);
+      if (!parsed.ok) return err('bad_json');
+      const result = await patchFile(db, principal, id, parsed.body);
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+    if (method === 'DELETE') {
+      const result = await deleteFile(db, principal, id);
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+  }
+  const fileRestore = route.match(/^\/files\/([^/]+)\/restore$/);
+  if (fileRestore && method === 'POST') {
+    const result = await restoreFile(db, principal, decodeURIComponent(fileRestore[1]));
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  const fileContent = route.match(/^\/files\/([^/]+)\/content$/);
+  if (fileContent) {
+    const id = decodeURIComponent(fileContent[1]);
+    if (method === 'GET' || method === 'HEAD') {
+      const result = await getFileContent(db, principal, env, id, {
+        versionId: params.get('version'),
+      });
+      if (isFilesError(result)) return failResponse(result);
+      const { file, version, bytes, typeInfo } = result;
+      const etag = `"${version.content_hash}"`;
+      if (request.headers.get('if-none-match') === etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            etag, 'cache-control': 'private, max-age=0, must-revalidate',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      }
+      const download = params.get('download') === '1';
+      const mode = typeInfo.inline && !download ? 'inline' : 'attachment';
+      const cache = params.get('version')
+        ? 'private, max-age=31536000, immutable'
+        : 'private, max-age=0, must-revalidate';
+      return new Response(method === 'HEAD' ? null : bytes, {
+        status: 200,
+        headers: {
+          'content-type': typeInfo.serveMime,
+          'content-length': String(bytes.length),
+          'content-disposition': contentDisposition(mode, file.title),
+          etag,
+          'cache-control': cache,
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+    if (method === 'PUT') {
+      const raw = new Uint8Array(await request.arrayBuffer());
+      const result = await replaceBinaryFile(db, principal, env, id, {
+        bytes: raw,
+        mime: request.headers.get('content-type'),
+        baseVersionId: params.get('base_version_id') || undefined,
+        ifMatchHash: request.headers.get('if-match') || undefined,
+        source: params.get('source') || 'edit',
+      });
+      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    }
+  }
+  const fileMarkdown = route.match(/^\/files\/([^/]+)\/markdown$/);
+  if (fileMarkdown && method === 'PUT') {
+    const parsed = await bodyJson(request);
+    if (!parsed.ok) return err('bad_json');
+    const body = parsed.body;
+    const result = await updateTextFile(db, principal, decodeURIComponent(fileMarkdown[1]), {
+      content: body.content,
+      baseVersionId: body.base_version_id ?? body.baseVersionId ?? params.get('base_version_id') ?? undefined,
+      ifMatchHash: request.headers.get('if-match') || body.if_match || undefined,
+      source: body.source,
+    });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  const fileRevs = route.match(/^\/files\/([^/]+)\/revisions$/);
+  if (fileRevs && method === 'GET') {
+    const result = await listFileRevisions(db, principal, decodeURIComponent(fileRevs[1]), {
+      limit: Number(params.get('limit') || 50), offset: Number(params.get('offset') || 0),
+    });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+  const fileRevOne = route.match(/^\/files\/([^/]+)\/revisions\/([^/]+)$/);
+  if (fileRevOne && method === 'GET') {
+    const result = await getFileRevision(db, principal,
+      decodeURIComponent(fileRevOne[1]), decodeURIComponent(fileRevOne[2]), {
+        content: params.get('content') === '1' || params.get('content') === 'true',
+      });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
+
+  return err('not_found', 404);
+}
+
+async function createFileRoute(request: Request, env: any, principal: Principal, agent: any): Promise<Response> {
+  const db = env.ORBIT_OBJECTS_DB;
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  const idempotencyKey = String(request.headers.get('idempotency-key') || '').trim();
+  const metaKey = idempotencyKey ? `file_upload:${principal.workspaceId}:${idempotencyKey.slice(0, 200)}` : '';
+  if (metaKey) {
+    const prior = await first(db, 'SELECT v FROM obj_meta WHERE k = ?', metaKey);
+    if (prior) {
+      try {
+        const marker = JSON.parse(prior.v);
+        const age = Date.now() - Date.parse(marker.at || 0);
+        if (age < 24 * 60 * 60 * 1000 && marker.file_id) {
+          const existing = await getFile(db, principal, marker.file_id);
+          if (!isFilesError(existing)) {
+            return jsonResponse({ ...existing, duplicate: true }, 200);
+          }
+        }
+      } catch { /* corrupt marker: ignore and create */ }
+    }
+  }
+
+  let result: any;
+  if (contentType.includes('multipart/form-data')) {
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return err('bad_request', 400, { detail: 'invalid multipart body' });
+    }
+    const part: any = form.get('file');
+    if (!part || typeof part === 'string' || typeof part.arrayBuffer !== 'function') {
+      return err('bad_request', 400, { detail: 'file part required' });
+    }
+    const folderField = form.get('folder_id');
+    const folderId = folderField == null || folderField === '' || folderField === 'root' ? null : String(folderField);
+    if (folderField == null) return err('bad_request', 400, { detail: 'folder_id required' });
+    const filenameField = form.get('filename');
+    const filename = filenameField ? String(filenameField) : String(part.name || '');
+    const bytes = new Uint8Array(await part.arrayBuffer());
+    const limits = limitsFrom(env);
+    if (bytes.length > limits.maxBytes) return err('file_too_large', 413, { max: limits.maxBytes });
+    if (!bytes.length) return err('empty_file', 400);
+    result = await createBinaryFile(db, principal, env, {
+      folderId, filename, bytes, mime: part.type || null,
+      source: agent ? 'upload' : 'upload',
+    });
+  } else {
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return err('bad_json');
+    }
+    if (!body || typeof body !== 'object') return err('bad_request', 400);
+    const folderRaw = body.folder_id ?? body.folderId;
+    const folderId = folderRaw == null || folderRaw === '' || folderRaw === 'root' ? null : String(folderRaw);
+    result = await createTextFile(db, principal, {
+      folderId, filename: body.filename, content: body.content, mime: body.mime,
+      source: 'upload',
+    });
+  }
+  if (isFilesError(result)) return failResponse(result);
+  if (metaKey) {
+    await run(db,
+      `INSERT INTO obj_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+      metaKey, JSON.stringify({ file_id: result.file.id, at: nowIso() }));
+  }
+  return jsonResponse(result, 201);
+}

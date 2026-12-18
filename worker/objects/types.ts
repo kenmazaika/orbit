@@ -21,7 +21,25 @@ export const KINDS = Object.freeze({
   evaluationLabel: 'orbit.evaluation_label',
   // Immutable judgment, distinct from the request-shaped orbit.feedback.
   feedbackRating: 'orbit.feedback_rating',
+  // Files: folders and files are ordinary object rows; writes only through
+  // the files service (`worker/objects/files.ts`), never the generic routes.
+  folder: 'orbit.folder',
+  file: 'orbit.file',
 });
+
+// Kinds whose writes bypass the generic object routes. Reads (GET /objects/:id,
+// resolve) keep working because they are ordinary rows.
+export const FILES_ONLY_KINDS = Object.freeze([KINDS.folder, KINDS.file]);
+
+// Files limits (ARCHITECTURE.md D11). Env vars override in production:
+// ORBIT_FILES_MAX_BYTES, ORBIT_FILES_WORKSPACE_QUOTA.
+export const FILES_MAX_BYTES = 25 * 1024 * 1024;      // 25 MiB per file
+export const FILES_TEXT_MAX = 1024 * 1024;            // 1 MiB inline text body
+export const FILES_QUOTA = 2 * 1024 * 1024 * 1024;    // 2 GiB live bytes per workspace
+export const FILES_ZIP_MAX_ENTRIES = 200;
+export const FILES_ZIP_MAX_BYTES = 200 * 1024 * 1024; // 200 MiB uncompressed
+
+export const ARTIFACT_FILE_ROLES = Object.freeze(['include', 'reference', 'cover']);
 
 // Kinds whose contents are judgments or evaluation records. They may only be
 // created/updated through their dedicated model functions, never through the

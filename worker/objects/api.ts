@@ -25,7 +25,8 @@ import {
   backfillInbox, reconcileInbox,
   backfillDispatches, reconcileDispatches, exportDispatches,
 } from './migrate.ts';
-import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText, PROTECTED_OBJECT_KINDS } from './types.ts';
+import { handleFilesApi } from './files-api.ts';
+import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText, PROTECTED_OBJECT_KINDS, FILES_ONLY_KINDS } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
 import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
@@ -169,6 +170,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   // Work has its own additive domain; all other routes fall through unchanged.
   const work = await handleWorkApi(request, { db, principal, agent, url, route, env });
   if (work) return work;
+
+  // Files: /files and /folders. Mounted before the artifacts section; every
+  // write goes through the files service (scopes, workspace isolation).
+  const files = await handleFilesApi(request, env, url, route, principal, agent);
+  if (files) return files;
 
   // Migration tooling is agent-only and idempotent.
   if (route === '/migrate/artifacts' && request.method === 'POST') {
@@ -952,6 +958,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     // Judgments and evaluation records have dedicated model paths with their own
     // authorization and invariants. The generic create route must not forge them.
     if (PROTECTED_OBJECT_KINDS.includes(String(body.kind))) return err('use_dedicated_route', 403);
+    // Folders and files have their own service (name rules, blobs, versions).
+    if (FILES_ONLY_KINDS.includes(String(body.kind))) return err('use_files_api', 400);
     const workSessionId = String(body.work_session_id || '').trim();
     const intent = String(body.intent || body.artifact_intent || '').trim().toLowerCase();
     // Work-genesis artifact identity. A Work session that started from an
@@ -1025,6 +1033,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
   if (objOne && request.method === 'PATCH') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    const existing = await getObjectAny(db, principal, decodeURIComponent(objOne[1]));
+    if (existing && FILES_ONLY_KINDS.includes(existing.kind)) return err('use_files_api', 400);
     const object: any = await updateObject(db, principal, decodeURIComponent(objOne[1]), body);
     if (object && object.error) return err(object.error, 409);
     if (!object) return err('not_found', 404);

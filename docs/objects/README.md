@@ -3,6 +3,8 @@
 Status: **Artifacts and Inbox run on `obj_*` in production.** The Worker uses the shared D1 binding.
 The generic bridge consumes `obj_agent_actions` through `/api/v1/agent/actions`.
 
+Files (folders, files, versions, blobs, ZIP): [`files.md`](./files.md).
+
 ## Baseline before migration
 
 One Cloudflare Worker (`worker/index.js`) serves a password gate, a static Astro build inlined as

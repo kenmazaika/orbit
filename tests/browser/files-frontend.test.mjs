@@ -322,7 +322,8 @@ test('New folder, new markdown, and uploads: success, duplicate-name failure, re
   await page.evaluate(() => document.querySelector('.files-dlg button[type="submit"]').click());
   await page.waitForFunction(() => Array.from(document.querySelectorAll('.files-name')).some((el) => el.textContent.includes('Scratch')), { timeout: 8000 });
 
-  // New markdown from the folder detail lands on the editor placeholder.
+  // New markdown from the folder detail lands in the editor (card 06: the
+  // placeholder was replaced by the real basic editor, which opens empty).
   await open(page, `/files/${seeded.folders.timely}`, '.files-sec');
   await page.evaluate(() => Array.from(document.querySelectorAll('.files-actions .files-btn')).find((b) => b.textContent.includes('New markdown')).click());
   await page.waitForSelector('.files-dlg input');
@@ -330,9 +331,9 @@ test('New folder, new markdown, and uploads: success, duplicate-name failure, re
   assert.equal(prefill, 'Untitled.md', 'default markdown name');
   await page.evaluate(() => document.querySelector('.files-dlg button[type="submit"]').click());
   await page.waitForFunction(() => /\/files\/file_[0-9a-f]+\/edit$/.test(location.pathname), { timeout: 10000 });
-  await page.waitForSelector('.files-raw');
-  const raw = await text(page, '.files-raw');
-  assert.equal(raw, '(empty file)', 'a new markdown file is empty');
+  await page.waitForSelector('.ed-block textarea');
+  const raw = await page.$eval('.ed-block textarea', (el) => el.value);
+  assert.equal(raw, '', 'a new markdown file is empty');
   await page.goto(`${base}/files/${seeded.folders.timely}`, { waitUntil: 'networkidle2' });
   await page.waitForSelector('.files-rows');
   assert.ok((await texts(page, '.files-rows .files-name')).includes('Untitled.md'), 'the created markdown should be listed');
@@ -517,7 +518,9 @@ test('mobile: no sideways scroll at 320 or 390, 16px inputs, 44px touch targets'
   for (const width of [320, 390]) {
     const page = await newPage(width, 844);
     for (const path of paths) {
-      await open(page, path, '.files-wrap');
+      // Card 06: the editor route renders the full-height editor shell, not the
+      // Files page wrapper.
+      await open(page, path, path.endsWith('/edit') ? '[data-testid="markdown-editor"]' : '.files-wrap');
       const overflow = await page.evaluate(() => {
         const vw = document.documentElement.clientWidth;
         const se = document.scrollingElement || document.documentElement;

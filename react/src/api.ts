@@ -234,3 +234,65 @@ export function uploadFile(
     xhr.send(form);
   });
 }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   MARKDOWN EDITOR — card 06 (react/src/pages/FileEditor.tsx, lib/markdown-edit.ts)
+   PUT /files/:id/markdown with the base-version precondition (§1.8, §4.4),
+   revision history reads, and a keepalive save for page-hide exits.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/** The 409 body `PUT /files/:id/markdown` returns on a stale base version. */
+export type ConflictBody = {
+  error: 'conflict';
+  current_version_id: string;
+  current_content_hash: string;
+  current_content: string;
+};
+
+export type SaveMarkdownInput = { content: string; base_version_id?: string; source?: 'edit' | 'agent' };
+export type SaveMarkdownResult = { file: FileRec; version: FileVersion; duplicate: boolean };
+export type RevisionsPage = { revisions: FileVersion[]; limit: number; offset: number; total: number };
+export type RevisionDetail = { version: FileVersion; content?: string };
+
+export const editorApi = {
+  /** PUT /files/:id/markdown — a changed hash creates version N+1; identical
+   *  content returns `duplicate:true` without a new revision; a stale base
+   *  version returns 409 with the current version id + content on `err.body`. */
+  saveMarkdown: (id: string, body: SaveMarkdownInput) =>
+    api(`/files/${encodeURIComponent(id)}/markdown`, { method: 'PUT', body: JSON.stringify(body) }) as Promise<SaveMarkdownResult>,
+
+  /** GET /files/:id/revisions — newest first. */
+  revisions: (id: string, opts: { limit?: number; offset?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.limit) q.set('limit', String(opts.limit));
+    if (opts.offset) q.set('offset', String(opts.offset));
+    const s = q.toString();
+    return api(`/files/${encodeURIComponent(id)}/revisions${s ? `?${s}` : ''}`) as Promise<RevisionsPage>;
+  },
+
+  /** GET /files/:id/revisions/:versionId?content=1 — version metadata + text. */
+  revision: (id: string, versionId: string) =>
+    api(`/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(versionId)}?content=1`) as Promise<RevisionDetail>,
+};
+
+/** Last-moment save for pagehide / component unmount: a keepalive PUT that
+ *  outlives the page. The local draft is already stored; this is a bonus flush. */
+export function saveMarkdownKeepalive(id: string, body: SaveMarkdownInput): boolean {
+  try {
+    void fetch(`${API}/files/${encodeURIComponent(id)}/markdown`, {
+      method: 'PUT',
+      keepalive: true,
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Download URL for a markdown/text file's saved bytes (the original markdown). */
+export function markdownDownloadUrl(id: string): string {
+  return filesApi.contentUrl(id, { download: true });
+}

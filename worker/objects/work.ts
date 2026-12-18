@@ -1187,9 +1187,13 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
       title: session.title,
     });
   }
+  // For an Explore plan the drafting skill is the one chosen on the plan — never
+  // the session's explore workflow, which is not an authoring skill. Passing null
+  // (rather than undefined) stops createAction from inheriting it.
+  const actionWorkflow = isExplorePlan ? (acceptedSkill || null) : (acceptedSkill || undefined);
   const actionId = await createAction(db, principal, session, 'execute', actionInput,
     String(input?.idempotencyKey || `accept:${plan.id}`),
-    acceptedSkill || undefined);
+    actionWorkflow);
   if (acceptedDeliverTo) await touch(db, session, { deliver_to: acceptedDeliverTo });
   await appendMessage(db, principal, session, {
     role: 'system', text: 'Plan accepted — work started.', kind: 'plan_accepted', planId: plan.external_id || plan.id,

@@ -179,18 +179,39 @@
   white-space: normal; overflow-wrap: anywhere; text-align: left; min-height: 40px;
 }
 
-/* Header hardening: long workflow names truncate instead of overflowing. */
+/* Header hardening: long workflow names truncate, controls never squeeze. */
 .work-page .work-top-in { min-width: 0; }
-.work-page .work-top-in > * { min-width: 0; }
-.work-page .work-mode { flex: 0 0 auto; }
+.work-page .work-back,
+.work-page .work-mode,
+.work-page .work-actions,
+.work-page .navmenu { flex: 0 0 auto; }
+.work-page .work-actions { display: flex; align-items: center; gap: 10px; }
 .work-page .work-wf-select {
-  min-width: 0; max-width: min(34vw, 150px); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; min-width: 0; max-width: min(34vw, 150px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .work-page .work-state { flex: 0 0 auto; white-space: nowrap; }
 @media (max-width: 620px) {
   .work-page .work-wf-select { max-width: min(26vw, 112px); font-size: 16px; padding: 2px 4px; }
+  .work-page .work-actions { gap: 6px; }
   .plan-pick { grid-template-columns: 54px minmax(0, 1fr); }
   .plan-select { font-size: 16px; }
   .plan-pick > span { font-size: .54rem; }
+}
+/* A narrow phone cannot fit back + mode + workflow + status + Close + Stop +
+   menu on one line (at 320px the old row squeezed the buttons to slivers and
+   clipped the menu button). Let the row wrap: the controls that run the session
+   stay on the first line, the status and close/stop pair move to a second line
+   as one unit, right-aligned. It only wraps when it has to; wider screens stay
+   one row. */
+@media (max-width: 520px) {
+  .work-page .work-top-in { flex-wrap: wrap; row-gap: 5px; }
+  .work-page .work-back { order: 1; }
+  .work-page .work-word { order: 2; }
+  .work-page .work-top-in > .spacer { order: 3; }
+  .work-page .work-mode { order: 4; }
+  .work-page .work-wf-select { order: 5; }
+  .work-page .work-live { order: 6; }
+  .work-page .navmenu { order: 7; margin-left: 0; }
+  .work-page .work-actions { order: 8; margin-left: auto; }
 }

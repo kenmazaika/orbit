@@ -977,10 +977,12 @@ export default function WorkThread() {
         {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
       </select>}
       {running && <span className="work-live"><i />{elapsed}s</span>}
-      <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
-      {!TERMINAL.includes(w.state) && <button className="work-close" type="button" onClick={closeWork} disabled={busy}
-        title="Mark this work as closed — stops any queued actions">Close</button>}
-      {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
+      <span className="work-actions">
+        <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
+        {!TERMINAL.includes(w.state) && <button className="work-close" type="button" onClick={closeWork} disabled={busy}
+          title="Mark this work as closed — stops any queued actions">Close</button>}
+        {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
+      </span>
       <NavMenu />
     </div>
     <div className="work-top-nav"><MastheadNav /></div>

@@ -441,6 +441,12 @@
   .files-viewall, .files-linkbtn { min-height: 44px; }
   .files-dlg-x { width: 44px; height: 44px; }
 }
+@media (max-width: 370px) {
+  /* Brand + folder icon + menu already fill a 320px masthead; the Private pill
+   * is decorative and must not push the page sideways. */
+  .masthead-in { gap: 8px; }
+  .masthead .private-pill { display: none; }
+}
 @media (max-width: 430px) {
   .files-wrap {
     padding: var(--surface-pad-top-sm, 22px) var(--surface-pad-x-sm, 16px)

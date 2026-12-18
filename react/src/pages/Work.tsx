@@ -917,6 +917,10 @@ export default function WorkThread() {
 
   const w = s.work;
   const explore = w.mode === 'explore';
+  // An Execute-task session is its own mode: it starts working immediately and
+  // has no plan gate. Name it honestly in the header rather than calling it Guided.
+  const execute = String((w as any).mode || '') === 'execute';
+  const modeLabel = execute ? 'Execute' : explore ? 'Explore' : 'Guided';
   // A retry is genuinely scheduled when the last action is stale below its cap;
   // that is different from a settled failure, which the thread explains in words.
   const retrying = !running && !queued && s.lastAction?.status === 'stale'
@@ -963,10 +967,15 @@ export default function WorkThread() {
       <span className="spacer" />
       <div className="work-mode">
         <button ref={modeBtn} className="work-mode-btn" type="button" aria-haspopup="menu" aria-expanded={modeMenu} onClick={() => setModeMenu((v) => !v)}>
-          {explore ? 'Explore' : 'Guided'} <span aria-hidden="true">⌄</span>
+          {modeLabel} <span aria-hidden="true">⌄</span>
         </button>
         {modeMenu && <AnchoredMenu anchorRef={modeBtn} onClose={() => setModeMenu(false)} label="Work mode">
-          <button type="button" role="menuitem" onClick={() => switchMode(otherMode)}>Switch to {otherMode === 'explore' ? 'Explore' : 'Guided'}</button>
+          {execute ? (<>
+            <button type="button" role="menuitem" onClick={() => switchMode('guided')}>Switch to Guided</button>
+            <button type="button" role="menuitem" onClick={() => switchMode('explore')}>Switch to Explore</button>
+          </>) : (
+            <button type="button" role="menuitem" onClick={() => switchMode(otherMode)}>Switch to {otherMode === 'explore' ? 'Explore' : 'Guided'}</button>
+          )}
           <button type="button" role="menuitem" className="muted" onClick={() => setModeMenu(false)}>Cancel</button>
         </AnchoredMenu>}
       </div>

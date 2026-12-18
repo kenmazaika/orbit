@@ -325,7 +325,7 @@ export default function Inbox() {
   };
 
   /** The option menu — Work modes plus the workspace's enabled workflows. */
-  const renderMenu = (item: InboxItem, opts: { includeMeta?: boolean } = {}) => {
+  const renderMenu = (item: InboxItem) => {
     const k = keyOf(item);
     if (menu?.k !== k) return null;
     const options = optionsFor(item);
@@ -356,18 +356,6 @@ export default function Inbox() {
                 <em>{o.mode === 'explore' ? 'Explore' : 'Guided'}</em>
               </button>
             ))}
-          </div>
-        ) : null}
-        {opts.includeMeta ? (
-          <div className="ib-wfmenu-group ib-wfmenu-meta" role="group" aria-label="Other actions">
-            <button role="menuitem" type="button" className="ib-wfmenu-item" disabled={busyHere}
-              data-option="read" onClick={() => { setMenu(null); act(item, 'read'); }}>
-              <span className="ib-wfmenu-label">Mark as read</span>
-            </button>
-            <button role="menuitem" type="button" className="ib-wfmenu-item"
-              data-option="details" onClick={() => { setMenu(null); toggleOpen(k); }}>
-              <span className="ib-wfmenu-label">{detailsOpen ? 'Hide details' : 'Details'}</span>
-            </button>
           </div>
         ) : null}
       </div>
@@ -453,6 +441,18 @@ export default function Inbox() {
                 </button>
               ) : null}
             </div>
+            {/* Overflow stays secondary: Mark as read and Details, one tap away. */}
+            <details className="ib-menu">
+              <summary className="ib-menu-btn" aria-label="More actions">•••</summary>
+              <div className="ib-menu-body">
+                <button type="button" className="ib-menu-item" disabled={busyHere} onClick={() => act(item, 'read')}>
+                  Mark as read
+                </button>
+                <button type="button" className="ib-menu-item" onClick={() => toggleOpen(k)}>
+                  {detailsOpen ? 'Hide details' : 'Details'}
+                </button>
+              </div>
+            </details>
           </div>
         );
       }
@@ -566,7 +566,7 @@ export default function Inbox() {
         {item.status === 'submitted' || item.status === 'processing' ? executionLine(item) : null}
         {item.execution?.status === 'failed' ? executionLine(item) : null}
         {renderActions(item)}
-        {renderMenu(item, { includeMeta: true })}
+        {renderMenu(item)}
         {err[k] ? (
           <p className="ib-error">
             {err[k]}

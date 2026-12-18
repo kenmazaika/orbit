@@ -127,7 +127,8 @@ async function cardState(page, title) {
     const el = [...document.querySelectorAll('.ib-item')]
       .find((a) => (a.querySelector('.ib-title')?.textContent || '').includes(title));
     if (!el) return null;
-    const buttons = [...el.querySelectorAll('button')].map((b) => ({
+    // A <summary> is the quiet overflow trigger (•••); read it beside the buttons.
+    const buttons = [...el.querySelectorAll('button, summary')].map((b) => ({
       cls: b.className, text: (b.textContent || '').trim(), label: b.getAttribute('aria-label') || '',
       h: b.getBoundingClientRect().height, w: b.getBoundingClientRect().width,
       expanded: b.getAttribute('aria-expanded'),
@@ -224,7 +225,10 @@ test('an actionable item keeps one clear primary and a compact caret whose menu 
   assert.ok(labels.includes('Write a blog post'), 'artifact workflow from the registry');
   assert.ok(labels.includes('Personal Strategist'), 'explore workflow from the registry');
   assert.ok(menu.items.some((i) => i.workflow === 'papercut-finder'), 'every enabled explore workflow is offered');
-  assert.ok(menu.items.some((i) => i.option === 'read'), 'Mark as read stays reachable, secondary');
+  // Overflow stays secondary: Mark as read and Details live in the quiet ••• menu.
+  assert.ok(card.buttons.some((b) => b.cls.includes('ib-menu-btn')), 'the overflow trigger is still present');
+  assert.ok(card.buttons.some((b) => /^Mark as read$/.test(b.text) && b.cls.includes('ib-menu-item')), 'Mark as read stays reachable, secondary');
+  await shot(page, 'desktop-inbox-split.png');
   assert.ok(menu.items.every((i) => i.h >= 44), `every row is a 44px target: ${JSON.stringify(menu.items.map((i) => i.h))}`);
   // Execute task is named as the one that starts now; the modes are explained in a word.
   assert.equal(menu.items.find((i) => i.option === 'execute').hint, 'start now');
@@ -326,6 +330,9 @@ test('choosing Execute task starts an execute-mode Work session at once, with th
   const pageText = await page.evaluate(() => document.body.innerText);
   assert.match(pageText, /Two candidates need a scheduling decision by Friday/);
   assert.equal(/Approve the plan|Plan is ready|Propose a plan/i.test(pageText), false, 'no plan approval step on an Execute task');
+  // The header names the mode honestly — an Execute session is not "Guided".
+  const headerMode = await page.evaluate(() => (document.querySelector('.work-mode-btn')?.textContent || '').trim());
+  assert.match(headerMode, /^Execute/, `header labels the session Execute: ${headerMode}`);
   await shot(page, 'desktop-work-execute.png');
   // Back in the Inbox the item has left the active queue.
   await open(page, '/inbox');

@@ -516,6 +516,49 @@ export function buildWorkPrompt(state, mode) {
 - If a step requires one of those, stop and emit an authorization interaction with the exact payload; do not claim it happened.
 - Do not expose hidden reasoning. Report only observable work: what you checked, what you found, what you produced.`;
 
+  // Execute task (card 10): the person chose "Execute task" on an Inbox item, which
+  // is authorization to begin the requested task now. The prompt must not ask for
+  // a plan or a confirmation, and must still name the approval boundaries the task
+  // never crosses on its own.
+  if (w.mode === 'execute') {
+    return `You are Orbit Work, Ken's collaborator. Ken chose "Execute task" for this item: that choice is authorization to begin the requested task now.
+
+GENESIS (${genesis.type || 'source'}: ${genesis.title || w.title})
+Ref: ${genesis.ref || '(none)'}
+URL: ${genesis.url || '(none)'}
+
+<<<SOURCE
+${String(genesis.snapshot || '').slice(0, 60000)}
+SOURCE>>>
+
+SESSION
+Title: ${w.title}
+Goal: ${w.goal || '(not set)'}
+State: ${w.state}
+Mode: execute (authorized to start)
+
+${briefBlock}
+RECENT USER FEEDBACK
+${feedback}
+
+CONVERSATION SO FAR
+${messages || '(no messages yet)'}
+
+YOUR TASK — EXECUTE TASK
+Begin the requested task now. Do not open with exploratory questions, do not propose a plan for approval, do not ask Ken to confirm routine reversible steps, and do not wait for a second instruction. The source above is the Inbox item and the agent recommendation that produced it — use it; do not ask for information it already contains.
+- Do the work with your real tools (repo inspection, file reads, web research, reversible local tests) and verify what you changed.
+- Report what actually changed, what you verified, and anything that remains. Never claim an action happened if it did not.
+- Anything that leaves the workspace, is irreversible, or needs elevated authorization still needs Ken's explicit approval at the normal checkpoint: sending messages/email, posting or publishing, opening third-party PRs, spending money, deleting data, deploying to production, granting new permissions. When you reach one of those, stop and return an interaction of type "authorization" with the exact payload.
+- If genuinely important information is missing, ask ONE concise question (interaction type "collaboration") — never a confirmation of what is already obvious.
+- If you need another turn to finish, set "continue": true.
+
+${boundaries}
+
+OUTPUT CONTRACT — return ONLY one JSON object, no prose before or after it:
+{"reply":"<markdown update for Ken: what you did, found, verified>","plan":null,"interaction":{"type":"collaboration|authorization|manual","prompt":"<the decision or handoff>","context":"<short context>","options":[{"id":"a","label":"Use the first"}],"payload":{}}|null,"result":{"summary":"<what was accomplished>","links":[{"label":"...","url":"..."}],"verified":["..."],"remaining":"..."}|null,"continue":false,"state":"working|awaiting_feedback|awaiting_authorization|awaiting_manual|blocked|completed"}
+A prose reply instead of this object is a failed run. Set interaction and result to null when they do not apply.`;
+  }
+
   if (mode === 'plan') {
     return `You are Orbit Work, Ken's collaborator. A Work session starts from an observation and you take responsibility for turning it into a concrete outcome.
 
@@ -677,6 +720,11 @@ export function parseWorkResult(raw) {
     interaction: obj.interaction && typeof obj.interaction === 'object' ? obj.interaction : null,
     result: obj.result && typeof obj.result === 'object' ? obj.result : null,
     state: typeof obj.state === 'string' ? obj.state : null,
+    // The prompt has always told the agent to set `continue: true` when it needs
+    // another turn to finish the same outcome (card 10). Passing the field through
+    // is what makes that instruction true: without it the server never saw it and
+    // the person had to click "continue" for an internal stage.
+    continue: obj.continue === true,
   };
 }
 

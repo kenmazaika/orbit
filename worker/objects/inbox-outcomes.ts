@@ -19,12 +19,13 @@ import {
 import { moveInboxToWork } from './work.ts';
 import {
   evaluateDirectExecute, normalizeOutcome, OUTCOME_LABELS, INBOX_OUTCOMES,
-  type InboxOutcome, type BoundedAction,
+  type InboxOutcome, type BoundedAction, type PolicyVerdict,
 } from './inbox-policy.ts';
 import {
   installWorkflow, listAgents, resolveWorkflowDefinition, scheduleFromCron, describeSchedule,
   validTimezone,
 } from './workflow-installations.ts';
+import { resolveWorkflow } from './workflows.ts';
 
 type OutcomeResult = Record<string, any> & { error?: string };
 
@@ -70,6 +71,12 @@ function open(item: any) {
  */
 export async function recordInboxOutcome(db: Db, principal: Principal, id: string, input: {
   outcome: string;
+  /** Work mode chosen on the item: guided (default) | explore | execute. */
+  mode?: string;
+  /** Installed workflow skill chosen on the item (validated against the registry). */
+  workflow?: string;
+  /** Optional delivery destination for the result. */
+  deliverTo?: any;
   choices?: string[];
   instruction?: string;
   idempotencyKey?: string;
@@ -96,6 +103,10 @@ export async function recordInboxOutcome(db: Db, principal: Principal, id: strin
   }
 
   if (outcome === 'read') return recordRead(db, principal, item);
+  // Work with mode 'execute' is Execute task: one route, not two.
+  if (outcome === 'work' && String(input.mode ?? '').trim().toLowerCase() === 'execute') {
+    return recordExecute(db, principal, item, input);
+  }
   if (outcome === 'work') return recordWork(db, principal, item, input);
   return recordExecute(db, principal, item, input);
 }
@@ -138,27 +149,100 @@ async function recordRead(db: Db, principal: Principal, item: any) {
 
 // ------------------------------------------------------------------- work ---
 
-async function recordWork(db: Db, principal: Principal, item: any, input: { choices?: string[]; instruction?: string; baseUrl?: string }) {
+/**
+ * Validate the Work mode + workflow a person chose on an Inbox item before any
+ * record is claimed: a bad request must leave the item untouched.
+ */
+async function resolveInboxRouting(db: Db, principal: Principal, input: { mode?: string; workflow?: string }) {
+  const rawMode = input.mode === undefined || input.mode === null || String(input.mode).trim() === ''
+    ? 'guided' : String(input.mode).trim().toLowerCase();
+  const mode = rawMode === 'guided' || rawMode === 'explore' || rawMode === 'execute' ? rawMode : null;
+  if (!mode) {
+    return { error: 'invalid_mode', status: 400, allowed: ['guided', 'explore', 'execute'], message: 'Choose Guided, Explore, or Execute task.' };
+  }
+  const wanted = clampText(String(input.workflow || ''), 120).trim();
+  if (!wanted) return { mode, skill: null as string | null };
+  const row = await resolveWorkflow(db, principal, wanted, mode === 'explore' ? 'explore' : 'artifact');
+  if (!row) {
+    return { error: 'invalid_workflow', status: 400, workflow: wanted, message: 'That workflow is not enabled in this workspace.' };
+  }
+  return { mode, skill: String(row.skill) };
+}
+
+/**
+ * A second request for the same item+outcome raced with the first. Wait briefly for
+ * the winner to record the Work session it is creating, then answer with that same
+ * session instead of starting a second one.
+ */
+async function waitForRecordedWork(db: Db, principal: Principal, objectId: string, outcome: 'work' | 'execute', waitMs = 1200) {
+  const deadline = Date.now() + waitMs;
+  let row = await getInboxExecution(db, principal, objectId, outcome);
+  while (Date.now() < deadline) {
+    const result = json(row?.result_json, {});
+    if (result?.work_id) return { row, workId: String(result.work_id) };
+    if (row && ['failed', 'denied', 'declined'].includes(String(row.status))) return { row, workId: null };
+    await new Promise((r) => setTimeout(r, 20));
+    row = await getInboxExecution(db, principal, objectId, outcome);
+  }
+  return { row, workId: String(json(row?.result_json, {})?.work_id || '') || null };
+}
+
+async function recordWork(db: Db, principal: Principal, item: any, input: {
+  choices?: string[]; instruction?: string; baseUrl?: string;
+  mode?: string; workflow?: string; deliverTo?: any;
+}) {
   if (item.work_id) {
     return { ok: true, duplicate: true, outcome: 'work', workId: item.work_id, execution: item.execution };
   }
   if (!open(item)) return { error: 'not_actionable', status: 409 };
+  const routing = await resolveInboxRouting(db, principal, input);
+  if ('error' in routing) return routing;
+
+  // Atomic claim of the one (item, outcome) record. A concurrent tap gets
+  // created:false below and waits for this request's session instead of creating
+  // a second one.
+  const claim = await createInboxExecution(db, principal, {
+    objectId: item.object_id, outcome: 'work', status: 'queued', result: { pending: true },
+  });
+  if (!claim.created) {
+    const row = claim.row;
+    if (String(row?.status) === 'failed') {
+      // A previous attempt failed before creating a session: retry in place.
+      await updateInboxExecution(db, principal, row.id, { status: 'queued', error: null, completedAt: null, result: { pending: true } });
+    } else {
+      const won = await waitForRecordedWork(db, principal, item.object_id, 'work');
+      return {
+        ok: true, duplicate: true, outcome: 'work', workId: won.workId,
+        execution: won.row ? { id: won.row.id, status: won.row.status } : null,
+      };
+    }
+  }
+  const rowId = claim.row.id;
+
   const moved: any = await moveInboxToWork(db, principal, item.object_id, {
     choices: input.choices, instruction: input.instruction, baseUrl: input.baseUrl,
+    mode: routing.mode, workflow: routing.skill || undefined, deliverTo: input.deliverTo,
   });
-  if (moved?.error) return { error: moved.error, status: moved.error === 'not_found' ? 404 : 409 };
-  const { row } = await createInboxExecution(db, principal, {
-    objectId: item.object_id, outcome: 'work', status: 'succeeded',
-    result: { work_id: moved.workId },
-  });
-  if (row && row.status !== 'succeeded') {
-    await updateInboxExecution(db, principal, row.id, {
-      status: 'succeeded', completedAt: nowIso(), result: { work_id: moved.workId },
+  if (moved?.error) {
+    const status = moved.error === 'not_found' ? 409
+      : (moved.error === 'invalid_workflow' || moved.error === 'invalid_mode' ? 400 : 409);
+    await updateInboxExecution(db, principal, rowId, {
+      status: 'failed', error: String(moved.error), completedAt: nowIso(), result: { error: moved.error },
     });
+    return {
+      error: moved.error, status,
+      ...(moved.allowed ? { allowed: moved.allowed } : {}),
+      ...(moved.workflow ? { workflow: moved.workflow } : {}),
+      ...(moved.error === 'invalid_workflow' ? { message: 'That workflow is not enabled in this workspace.' } : {}),
+    };
   }
+  const result = { work_id: moved.workId, mode: moved.mode || 'guided', workflow: moved.workflow || null };
+  await updateInboxExecution(db, principal, rowId, { status: 'succeeded', completedAt: nowIso(), error: null, result });
   return {
-    ok: true, duplicate: false, outcome: 'work', workId: moved.workId, reused: Boolean(moved.reused),
-    execution: row ? { id: row.id, status: 'succeeded' } : null,
+    ok: true, duplicate: false, outcome: 'work', workId: moved.workId,
+    mode: result.mode, workflow: result.workflow,
+    reused: Boolean(moved.reused),
+    execution: { id: rowId, status: 'succeeded' },
   };
 }
 
@@ -369,19 +453,30 @@ async function applyExecute(db: Db, principal: Principal, item: any, action: Bou
 
 
 async function recordExecute(db: Db, principal: Principal, item: any, input: {
+  mode?: string; workflow?: string; deliverTo?: any; choices?: string[]; baseUrl?: string;
   instruction?: string; idempotencyKey?: string; action?: any;
 }) {
+  const modeWanted = String(input.mode ?? '').trim().toLowerCase();
+  const wantsExecuteTask = modeWanted === 'execute';
+  if (modeWanted && !wantsExecuteTask) {
+    return { error: 'invalid_mode', status: 400, allowed: ['execute'], message: 'Execute records mode "execute". Choose Guided or Explore through the work outcome.' };
+  }
+
   const action = await declaredAction(db, principal, item.object_id);
   const existing = await getInboxExecution(db, principal, item.object_id, 'execute');
+  const existingWorkId = String(json(existing?.result_json, {})?.work_id || '') || null;
 
   if (existing && ['queued', 'running'].includes(String(existing.status))) {
-    return { ok: true, duplicate: true, outcome: 'execute', execution: execSummary(existing) };
+    // Already dispatched: a repeated tap or a retry after a dropped response
+    // returns the record that is executing instead of starting a second one.
+    return { ok: true, duplicate: true, outcome: 'execute', execution: execSummary(existing),
+      ...(existingWorkId ? { workId: existingWorkId, mode: 'execute' } : {}) };
   }
   if (existing && existing.status === 'succeeded') {
-    return { ok: true, duplicate: true, outcome: 'execute', execution: execSummary(existing) };
+    return { ok: true, duplicate: true, outcome: 'execute', execution: execSummary(existing),
+      ...(existingWorkId ? { workId: existingWorkId, mode: 'execute' } : {}) };
   }
-  if (!action) return { error: 'no_execution_proposed', status: 409 };
-  if (actionMismatch(action, input.action)) {
+  if (action && actionMismatch(action, input.action)) {
     return {
       error: 'action_mismatch', status: 409,
       message: 'Direct execution authorizes only the action this item presented.',
@@ -390,24 +485,13 @@ async function recordExecute(db: Db, principal: Principal, item: any, input: {
 
   // Authorization runs here, on the server, over the presented action and the
   // item headline. The agent's own risk label is never consulted.
-  const verdict = evaluateDirectExecute({ action, title: item.title });
-  if (!verdict.allowed) {
-    const written = await createInboxExecution(db, principal, {
-      objectId: item.object_id, outcome: 'execute', status: 'denied',
-      boundedAction: action, policy: verdict, error: verdict.message,
-    });
-    await updateInboxExecution(db, principal, written.row.id, { policy: verdict, error: verdict.message, completedAt: nowIso() });
-    await recordEvent(db, principal, {
-      objectId: item.object_id, type: 'inbox.execution_denied',
-      payload: { reasons: verdict.reasons, code: verdict.code },
-    });
-    return {
-      error: 'escalate_to_work', status: 409, code: verdict.code,
-      reasons: verdict.reasons, message: verdict.message, suggested_outcome: 'work',
-      execution: execSummary(written.row),
-    };
-  }
+  const verdict = action ? evaluateDirectExecute({ action, title: item.title }) : null;
 
+  // A bounded action the policy allows is still handled exactly as before: the
+  // server applies it (or queues precisely that action for the bridge). Choosing
+  // Execute task on an item that presents one does not widen it or replace it
+  // with a Work session.
+  if (action && verdict && verdict.allowed) {
   // A failed execution is retryable; a terminal item is not reopened by a retry
   // unless its recorded execution is the thing that failed.
   const retrying = existing && existing.status === 'failed';
@@ -505,6 +589,117 @@ async function recordExecute(db: Db, principal: Principal, item: any, input: {
   await updateInboxExecution(db, principal, row.id, { actionId, attempt: attempt - 1, result: { queued_at: at } });
   return {
     ok: true, duplicate: false, outcome: 'execute', actionId, attempt,
+    execution: execSummary(await getInboxExecution(db, principal, item.object_id, 'execute')),
+  };
+  } // end: allowed bounded direct execution
+
+  // From here the item has no allowed bounded action: either none is proposed, or
+  // the proposal was refused by policy (the refusal is kept for the escalation).
+  if (!wantsExecuteTask) {
+    if (!action) return { error: 'no_execution_proposed', status: 409 };
+    const refused = verdict as Extract<PolicyVerdict, { allowed: false }>;
+    const written = await createInboxExecution(db, principal, {
+      objectId: item.object_id, outcome: 'execute', status: 'denied',
+      boundedAction: action, policy: refused, error: refused.message,
+    });
+    await updateInboxExecution(db, principal, written.row.id, { policy: refused, error: refused.message, completedAt: nowIso() });
+    await recordEvent(db, principal, {
+      objectId: item.object_id, type: 'inbox.execution_denied',
+      payload: { reasons: refused.reasons, code: refused.code },
+    });
+    return {
+      error: 'escalate_to_work', status: 409, code: refused.code,
+      reasons: refused.reasons, message: refused.message, suggested_outcome: 'work',
+      execution: execSummary(written.row),
+    };
+  }
+
+  // Execute task: the general route. One execute-mode Work session is created and
+  // dispatched now with the Inbox context as its source, and no plan gate is in
+  // its path. A bounded action policy refused above still binds the autonomous
+  // server applier — the agent runs inside the same approval boundaries and stops
+  // for a real decision rather than claiming a consequential action happened.
+  return startExecuteTask(db, principal, item, input, verdict && !verdict.allowed ? verdict : null, existing);
+}
+
+// ---------------------------------------------------- general Execute task ---
+
+/**
+ * The general "Execute task" route: a Work session in execute mode, created from
+ * the Inbox item's context and dispatched immediately. Idempotent by the same
+ * guards as the work outcome — the item's work_id, the idempotency key, and the
+ * one execution row per item — so repeated taps never start a second session.
+ */
+async function startExecuteTask(db: Db, principal: Principal, item: any, input: {
+  workflow?: string; deliverTo?: any; choices?: string[]; instruction?: string; baseUrl?: string;
+}, refused: PolicyVerdict | null, existing: any): Promise<OutcomeResult> {
+  const routing = await resolveInboxRouting(db, principal, { mode: 'execute', workflow: input.workflow });
+  if ('error' in routing) return routing;
+
+  // Claim the one execution row for this item before creating anything: the
+  // unique (workspace, item, outcome) identity is the atomic guard two concurrent
+  // taps race on. A refused or failed earlier record is reused in place.
+  let row: any = null;
+  if (existing && ['denied', 'failed'].includes(String(existing.status))) {
+    await updateInboxExecution(db, principal, existing.id, {
+      status: 'queued', error: null, completedAt: null, result: { pending: true },
+    });
+    row = existing;
+  } else {
+    const claim = await createInboxExecution(db, principal, {
+      objectId: item.object_id, outcome: 'execute', status: 'queued', result: { pending: true },
+    });
+    if (!claim.created) {
+      if (String(claim.row?.status) === 'failed') {
+        await updateInboxExecution(db, principal, claim.row.id, {
+          status: 'queued', error: null, completedAt: null, result: { pending: true },
+        });
+        row = claim.row;
+      } else {
+        const won = await waitForRecordedWork(db, principal, item.object_id, 'execute');
+        return {
+          ok: true, duplicate: true, outcome: 'execute', execution: execSummary(won.row),
+          ...(won.workId ? { workId: won.workId, mode: 'execute' } : {}),
+        };
+      }
+    } else row = claim.row;
+  }
+  const rowId = row.id;
+
+  const moved: any = await moveInboxToWork(db, principal, item.object_id, {
+    choices: input.choices, instruction: input.instruction, baseUrl: input.baseUrl,
+    mode: 'execute', workflow: routing.skill || undefined, deliverTo: input.deliverTo,
+  });
+  if (moved?.error) {
+    const status = moved.error === 'not_found' ? 409
+      : (moved.error === 'invalid_workflow' || moved.error === 'invalid_mode' ? 400 : 409);
+    await updateInboxExecution(db, principal, rowId, {
+      status: 'failed', error: String(moved.error), completedAt: nowIso(), result: { error: moved.error },
+    });
+    return {
+      error: moved.error, status,
+      ...(moved.allowed ? { allowed: moved.allowed } : {}),
+      ...(moved.workflow ? { workflow: moved.workflow } : {}),
+    };
+  }
+  const result = {
+    via: 'work', work_id: moved.workId, mode: 'execute', workflow: moved.workflow || null,
+    ...(refused ? {
+      bounded_action_refused: refused.reasons,
+      bounded_action_note: 'The proposed bounded action is not applied server-side. The agent starts the task inside the normal approval boundaries and stops for a real decision.',
+    } : {}),
+  };
+  await updateInboxExecution(db, principal, rowId, { status: 'queued', error: null, completedAt: null, result });
+  await recordEvent(db, principal, {
+    objectId: item.object_id, type: 'inbox.execute_task',
+    payload: {
+      work_id: moved.workId, workflow: moved.workflow || null,
+      reused: Boolean(moved.reused), bounded_action_refused: Boolean(refused),
+    },
+  });
+  return {
+    ok: true, duplicate: false, outcome: 'execute', mode: 'execute', workId: moved.workId,
+    workflow: moved.workflow || null, reused: Boolean(moved.reused),
     execution: execSummary(await getInboxExecution(db, principal, item.object_id, 'execute')),
   };
 }

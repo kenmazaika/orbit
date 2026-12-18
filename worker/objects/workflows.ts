@@ -29,14 +29,14 @@ function clean(value: any, max: number) {
 
 export async function listWorkflows(db: Db, principal: Principal, type?: string | null) {
   const rows = type
-    ? await all(db, `SELECT skill, label, description, workflow, version, content_hash, synced_at FROM obj_workflows
+    ? await all(db, `SELECT skill, label, description, workflow, result_kind, version, content_hash, synced_at FROM obj_workflows
         WHERE workspace_id = ? AND active = 1 AND workflow = ? ORDER BY label COLLATE NOCASE`, principal.workspaceId, type)
-    : await all(db, `SELECT skill, label, description, workflow, version, content_hash, synced_at FROM obj_workflows
+    : await all(db, `SELECT skill, label, description, workflow, result_kind, version, content_hash, synced_at FROM obj_workflows
         WHERE workspace_id = ? AND active = 1 ORDER BY workflow, label COLLATE NOCASE`, principal.workspaceId);
   return {
     workflows: rows.map((r: any) => ({
       skill: r.skill, label: r.label, description: r.description,
-      workflow: r.workflow, version: r.version || null, contentHash: r.content_hash || null,
+      workflow: r.workflow, resultKind: r.result_kind || 'other', version: r.version || null, contentHash: r.content_hash || null,
       syncedAt: r.synced_at,
     })),
   };

@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, InboxItem, InboxOutcomeName } from '../api';
+import { api, InboxItem, InboxOutcomeName, InboxWorkOption } from '../api';
 import { plainText } from '../plain-text.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
@@ -50,6 +50,36 @@ function steps(v?: string[] | string) {
 }
 
 const FREE_TEXT = /something else|comments|feedback|other/i;
+
+/* Starting Work from an Inbox item (Part III).
+ *
+ * Every item can be started in any enabled Work mode or workflow — the list is
+ * `item.work_options`, read from the installed-workflow registry by the server.
+ * The browser never invents an option and never widens one: it posts the chosen
+ * mode/workflow to /inbox/:id/outcome and the server validates it, authorizes it
+ * and dispatches it.
+ *
+ *   Execute task  → outcome 'execute', mode 'execute': begin now, no plan gate
+ *                   (a bounded action the item presents is still applied as
+ *                   exactly that action, server-side).
+ *   Guided        → outcome 'work', mode 'guided': plan first, then execute.
+ *   Explore       → outcome 'work', mode 'explore': conversation first.
+ *   <workflow>    → outcome 'work', mode + skill: the chosen workflow runs on
+ *                   the Inbox item's context.
+ *
+ * The control is a split button — primary (the default for this item) plus a
+ * compact caret — so an item stays visually simple and every choice is one tap. */
+
+type MenuAnchor = { k: string; left: number; top: number; width: number; maxHeight: number };
+
+function startLabel(opt: InboxWorkOption) {
+  if (opt.kind === 'mode') {
+    if (opt.mode === 'execute') return 'Execute task';
+    if (opt.mode === 'guided') return 'Move to Work';
+    return 'Start exploring';
+  }
+  return `Start ${opt.label}`;
+}
 
 /* Raw behavioral observations (FB-1 §10.4). These are appended beside the primary
    action, never instead of it and never surfaced as an error: a triage action must
@@ -101,6 +131,52 @@ export default function Inbox() {
   const [busy, setBusy] = React.useState<Record<string, string>>({});
   const [err, setErr] = React.useState<Record<string, string>>({});
   const [denied, setDenied] = React.useState<Record<string, boolean>>({});
+  const [menu, setMenu] = React.useState<MenuAnchor | null>(null);
+
+  // Close the workflow menu on an outside tap, Escape, resize, or a scroll that is
+  // not inside the menu itself — a fixed popover must never outlive its anchor.
+  React.useEffect(() => {
+    if (!menu) return;
+    const inside = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(el && typeof el.closest === 'function' && el.closest('.ib-wfmenu, .ib-split, .ib-wf-trigger'));
+    };
+    const onDown = (e: Event) => { if (!inside(e.target)) setMenu(null); };
+    const onScroll = (e: Event) => { if (!inside(e.target)) setMenu(null); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenu(null); };
+    const onResize = () => setMenu(null);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [menu]);
+
+  /** Open the option menu anchored to the control that opened it, clamped on-screen. */
+  const toggleMenu = (k: string, el: HTMLElement | null) => {
+    if (menu?.k === k) { setMenu(null); return; }
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(268, vw - 16);
+    const left = Math.max(8, Math.min(r.right - width, vw - width - 8));
+    const spaceBelow = vh - Math.max(0, r.bottom) - 12;
+    const spaceAbove = Math.min(vh, r.top) - 12;
+    const placeAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(160, Math.min(440, placeAbove ? spaceAbove : spaceBelow));
+    // Clamp the top so the box always fits on screen, even if the anchor was
+    // scrolled or measured while off-screen.
+    const top = Math.max(8, Math.min(placeAbove ? r.top - 6 - maxHeight : r.bottom + 6, vh - maxHeight - 8));
+    setMenu({ k, left, top, width, maxHeight });
+  };
 
   // Evaluation is a filtered view inside Inbox, behind the workspace gate. The
   // default view is always the ordinary inbox, and nothing here forces a session.
@@ -139,7 +215,21 @@ export default function Inbox() {
     await qc.invalidateQueries({ queryKey: ['work'] });
   };
 
-  const act = async (item: InboxItem, outcome: InboxOutcomeName) => {
+  /** The options this item may start, as the server resolved them from the registry. */
+  const optionsFor = (item: InboxItem): InboxWorkOption[] => item.work_options || [];
+
+  /** The option the primary half of the split button runs: Execute task when the item
+      presents a bounded action, Guided for any other decision, nothing for an FYI
+      (which keeps its quiet "Mark as read" primary). */
+  const defaultOption = (item: InboxItem): InboxWorkOption | null => {
+    const opts = optionsFor(item);
+    if (!opts.length) return null;
+    if (offers(item, 'execute')) return opts.find((o) => o.id === 'execute') || null;
+    if (offers(item, 'work')) return opts.find((o) => o.id === 'guided') || opts.find((o) => o.kind === 'mode') || null;
+    return null;
+  };
+
+  const act = async (item: InboxItem, outcome: InboxOutcomeName, opts: { mode?: string; workflow?: string } = {}) => {
     const k = keyOf(item);
     if (busy[k]) return;
     const choices = picked[k] || [];
@@ -147,7 +237,7 @@ export default function Inbox() {
     if (outcome === 'work' && choices.some((c) => FREE_TEXT.test(c)) && !instruction) {
       setErr((e) => ({ ...e, [k]: 'Add your instruction before moving this to Work.' })); return;
     }
-    setBusy((b) => ({ ...b, [k]: outcome }));
+    setBusy((b) => ({ ...b, [k]: opts.mode === 'execute' ? 'execute' : opts.workflow ? `workflow:${opts.workflow}` : outcome }));
     setErr((e) => ({ ...e, [k]: '' }));
     setDenied((d) => ({ ...d, [k]: false }));
     try {
@@ -155,12 +245,17 @@ export default function Inbox() {
         method: 'POST',
         body: JSON.stringify({
           outcome,
+          ...(opts.mode ? { mode: opts.mode } : {}),
+          ...(opts.workflow ? { workflow: opts.workflow } : {}),
           ...(outcome === 'work' ? { choices, instruction } : {}),
           ...(outcome === 'read' ? { instruction } : {}),
         }),
       });
-      if (outcome === 'work') {
-        noteBehavior(item, 'moved_to_work', { work_id: r.workId });
+      // Execute task with a server applier finishes inline (no Work). Everything
+      // that creates a Work session — Guided, Explore, a workflow, or Execute task
+      // run as a Work session — opens that session.
+      if (outcome === 'work' || (outcome === 'execute' && (r.workId || opts.mode === 'execute'))) {
+        noteBehavior(item, 'moved_to_work', { work_id: r.workId || null, mode: opts.mode || 'guided', workflow: opts.workflow || null });
         await refresh();
         if (r.workId) nav(`/work/${encodeURIComponent(r.workId)}`);
       } else if (outcome === 'read') {
@@ -180,10 +275,24 @@ export default function Inbox() {
         setErr((x) => ({ ...x, [k]: 'This action needs a signed-in session.' }));
       } else if (e?.message === 'read_only') {
         setErr((x) => ({ ...x, [k]: body.message || 'This item can only be marked read.' }));
+      } else if (e?.message === 'invalid_workflow') {
+        setErr((x) => ({ ...x, [k]: body.message || 'That workflow is no longer enabled in this workspace.' }));
+      } else if (e?.message === 'explore_disabled') {
+        setErr((x) => ({ ...x, [k]: 'Explore is turned off for this deployment.' }));
       } else {
         setErr((x) => ({ ...x, [k]: 'That did not go through. Nothing was lost — try again.' }));
       }
     } finally { setBusy((b) => ({ ...b, [k]: '' })); }
+  };
+
+  /** Run one chosen option, whatever kind it is. */
+  const runOption = (item: InboxItem, opt: InboxWorkOption) => {
+    setMenu(null);
+    if (opt.kind === 'mode') {
+      if (opt.mode === 'execute') return act(item, 'execute', { mode: 'execute' });
+      return act(item, 'work', { mode: opt.mode });
+    }
+    return act(item, 'work', { mode: opt.mode, workflow: opt.skill });
   };
 
   const readOnlyRead = (item: InboxItem) => act(item, 'read');
@@ -215,6 +324,44 @@ export default function Inbox() {
     return null;
   };
 
+  /** The option menu — Work modes plus the workspace's enabled workflows. */
+  const renderMenu = (item: InboxItem) => {
+    const k = keyOf(item);
+    if (menu?.k !== k) return null;
+    const options = optionsFor(item);
+    const modes = options.filter((o) => o.kind === 'mode');
+    const workflows = options.filter((o) => o.kind === 'workflow');
+    const busyHere = Boolean(busy[k]);
+    const detailsOpen = open.has(k);
+    return (
+      <div className="ib-wfmenu" role="menu" aria-label="Start in Work"
+        style={{ left: menu.left, top: menu.top, width: menu.width, maxHeight: menu.maxHeight }}>
+        <div className="ib-wfmenu-head">Start in Work</div>
+        <div className="ib-wfmenu-group" role="group" aria-label="Work mode">
+          {modes.map((o) => (
+            <button key={o.id} role="menuitem" type="button" className="ib-wfmenu-item" disabled={busyHere}
+              data-option={o.id} onClick={() => runOption(item, o)}>
+              <span className="ib-wfmenu-label">{o.label}</span>
+              <em>{o.mode === 'execute' ? 'start now' : o.mode === 'guided' ? 'plan first' : 'talk it through'}</em>
+            </button>
+          ))}
+        </div>
+        {workflows.length ? (
+          <div className="ib-wfmenu-group" role="group" aria-label="Workflows">
+            <div className="ib-wfmenu-head">Workflows</div>
+            {workflows.map((o) => (
+              <button key={o.id} role="menuitem" type="button" className="ib-wfmenu-item" disabled={busyHere}
+                data-option={o.id} data-workflow={o.skill || ''} onClick={() => runOption(item, o)}>
+                <span className="ib-wfmenu-label">{o.label}</span>
+                <em>{o.mode === 'explore' ? 'Explore' : 'Guided'}</em>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderFyi = (item: InboxItem) => {
     const k = keyOf(item);
     const label = (item.label || 'FYI').toUpperCase();
@@ -237,14 +384,24 @@ export default function Inbox() {
               <CopyId id={item.orbit_id || item.id} kind="inbox item" />
             </div>
           </div>
-          <button type="button" className="ib-read" disabled={Boolean(busy[k])}
-            onClick={() => readOnlyRead(item)}
-            aria-label={`Mark “${item.title}” as read`}>
-            {busy[k] === 'read' ? 'Marking…' : 'Mark as read'}
-          </button>
+          <div className="ib-fyi-actions">
+            <button type="button" className="ib-read" disabled={Boolean(busy[k])}
+              onClick={() => readOnlyRead(item)}
+              aria-label={`Mark “${item.title}” as read`}>
+              {busy[k] === 'read' ? 'Marking…' : 'Mark as read'}
+            </button>
+            {optionsFor(item).length ? (
+              <button type="button" className="ib-read ib-wf-trigger" aria-haspopup="menu"
+                aria-expanded={menu?.k === k} aria-label={`Start “${item.title}” in Work`}
+                disabled={Boolean(busy[k])} onClick={(e) => toggleMenu(k, e.currentTarget)}>
+                {busy[k] ? 'Starting…' : 'Move to Work'} <span className="ib-caret" aria-hidden="true">▾</span>
+              </button>
+            ) : null}
+          </div>
         </div>
         {item.summary ? <p className="ib-fyi-summary">{item.summary}</p> : null}
         {body ? <p className="ib-fyi-body">{body}</p> : null}
+        {renderMenu(item)}
         {err[k] ? <p className="ib-error">{err[k]}</p> : null}
       </article>
     );
@@ -264,7 +421,43 @@ export default function Inbox() {
     );
 
     if (variant === 'b') {
-      // Inline primary + overflow menu: one prominent action, the rest one tap away.
+      // Split button: the item's default action on the left, every other enabled
+      // mode/workflow one tap away behind the caret. The list is the server's
+      // `work_options` — never hardcoded, never widened here.
+      const opt = defaultOption(item);
+      const options = optionsFor(item);
+      if (opt) {
+        const menuOpen = menu?.k === k;
+        return (
+          <div className="ib-actions ib-actions--inline">
+            <div className="ib-split">
+              <button type="button" className="ib-btn primary ib-split-main" disabled={busyHere || isDenied}
+                onClick={() => runOption(item, opt)}>{busyHere ? 'Starting…' : startLabel(opt)}</button>
+              {options.length > 1 ? (
+                <button type="button" className="ib-btn primary ib-split-caret" aria-haspopup="menu"
+                  aria-expanded={menuOpen} aria-label="Choose how to start this"
+                  disabled={busyHere || isDenied} onClick={(e) => toggleMenu(k, e.currentTarget)}>
+                  <span aria-hidden="true">▾</span>
+                </button>
+              ) : null}
+            </div>
+            {/* Overflow stays secondary: Mark as read and Details, one tap away. */}
+            <details className="ib-menu">
+              <summary className="ib-menu-btn" aria-label="More actions">•••</summary>
+              <div className="ib-menu-body">
+                <button type="button" className="ib-menu-item" disabled={busyHere} onClick={() => act(item, 'read')}>
+                  Mark as read
+                </button>
+                <button type="button" className="ib-menu-item" onClick={() => toggleOpen(k)}>
+                  {detailsOpen ? 'Hide details' : 'Details'}
+                </button>
+              </div>
+            </details>
+          </div>
+        );
+      }
+      // No work options offered (an item with no declared action): one prominent
+      // action, the rest one tap away.
       return (
         <div className="ib-actions ib-actions--inline">
           {primary ? (
@@ -373,6 +566,7 @@ export default function Inbox() {
         {item.status === 'submitted' || item.status === 'processing' ? executionLine(item) : null}
         {item.execution?.status === 'failed' ? executionLine(item) : null}
         {renderActions(item)}
+        {renderMenu(item)}
         {err[k] ? (
           <p className="ib-error">
             {err[k]}

@@ -19,6 +19,7 @@ import {
   assetBytes,
 } from './service.ts';
 import { recordInboxOutcome } from './inbox-outcomes.ts';
+import { inboxWorkOptions, withInboxWorkOptions } from './inbox-routing.ts';
 import { requestOrigin } from './origin.ts';
 import {
   backfillArtifacts, reconcileArtifacts, exportLegacy, queueForBridge,
@@ -450,10 +451,23 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   }
 
   // ---- inbox -------------------------------------------------------------
+  // The options an Inbox item offers for starting Work — the Work modes and the
+  // workspace's enabled workflows — are read from the installed-workflow registry
+  // once per request and attached to each item (card 10). The same flag that
+  // guards POST /work decides whether Explore is offered.
+  const workOptionsFor = (reqEnv: any) => inboxWorkOptions(db, principal, {
+    exploreEnabled: reqEnv?.ORBIT_WORK_EXPLORE !== 'false',
+  });
   if (route === '/inbox' && request.method === 'GET') {
     const scope = url.searchParams.get('scope') || 'all';
     if (!['all', 'active', 'outbox', 'outboxed'].includes(scope)) return err('bad_scope');
-    return json(await listInbox(db, principal, scope));
+    const list: any = await listInbox(db, principal, scope);
+    const options = await workOptionsFor(env);
+    const decorate = (items: any[]) => (items || []).map((i: any) => withInboxWorkOptions(i, options));
+    if (Array.isArray(list.items)) list.items = decorate(list.items);
+    if (Array.isArray(list.active)) list.active = decorate(list.active);
+    if (Array.isArray(list.outbox)) list.outbox = decorate(list.outbox);
+    return json(list);
   }
   if (route === '/inbox' && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
@@ -478,7 +492,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const inboxOne = route.match(/^\/inbox\/([^/]+)$/);
   if (inboxOne && request.method === 'GET') {
     const item = await getInboxItem(db, principal, decodeURIComponent(inboxOne[1]));
-    return item ? json({ item }) : err('not_found', 404);
+    if (!item) return err('not_found', 404);
+    return json({ item: withInboxWorkOptions(item, await workOptionsFor(env)) });
   }
   const inboxPatch = route.match(/^\/inbox\/([^/]+)$/);
   if (inboxPatch && request.method === 'PATCH') {
@@ -510,9 +525,15 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   if (inboxOutcome && request.method === 'POST') {
     if (agent) return err('human_only', 403);
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    if (String(body.mode || '') === 'explore' && env?.ORBIT_WORK_EXPLORE === 'false') {
+      return err('explore_disabled', 403);
+    }
     const id = decodeURIComponent(inboxOutcome[1]);
     const result: any = await recordInboxOutcome(db, principal, id, {
       outcome: String(body.outcome || ''),
+      mode: body.mode === undefined ? undefined : String(body.mode),
+      workflow: body.workflow === undefined ? undefined : String(body.workflow),
+      deliverTo: body.deliverTo && typeof body.deliverTo === 'object' ? body.deliverTo : undefined,
       choices: Array.isArray(body.choices) ? body.choices.map(String) : Array.isArray(body.actions) ? body.actions.map(String) : undefined,
       instruction: body.instruction === undefined ? undefined : String(body.instruction),
       idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : String(request.headers.get('Idempotency-Key') || ''),
@@ -524,7 +545,8 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     if (result.error) {
       const status = result.status
         || (result.error === 'not_found' ? 404
-          : result.error === 'unknown_outcome' || result.error === 'bad_outcome' ? 400
+          : result.error === 'unknown_outcome' || result.error === 'bad_outcome'
+            || result.error === 'invalid_mode' || result.error === 'invalid_workflow' ? 400
             : result.error === 'queue_failed' ? 500 : 409);
       return err(result.error, status, {
         ...(result.code ? { code: result.code } : {}),
@@ -532,13 +554,15 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
         ...(result.message ? { message: result.message } : {}),
         ...(result.suggested_outcome ? { suggested_outcome: result.suggested_outcome } : {}),
         ...(result.allowed ? { allowed: result.allowed } : {}),
+        ...(result.workflow ? { workflow: result.workflow } : {}),
         ...(result.reason ? { reason: result.reason } : {}),
         ...(result.declared_outcome ? { declared_outcome: result.declared_outcome } : {}),
         ...(result.execution ? { execution: result.execution } : {}),
       });
     }
     const { error, status, ...ok } = result;
-    return json({ ...ok, item: await getInboxItem(db, principal, id) });
+    const fresh = await getInboxItem(db, principal, id);
+    return json({ ...ok, item: fresh ? withInboxWorkOptions(fresh, await workOptionsFor(env)) : fresh });
   }
 
   const inboxMove = route.match(/^\/inbox\/([^/]+)\/move-to-work$/);
@@ -547,15 +571,29 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
     // like submit/close: an agent may create the card, never resolve it.
     if (agent) return err('human_only', 403);
     let body: any; try { body = await request.json(); } catch { body = {}; }
+    const mode = body.mode === undefined ? undefined : String(body.mode);
+    if (mode === 'explore' && env?.ORBIT_WORK_EXPLORE === 'false') return err('explore_disabled', 403);
     const result: any = await recordInboxOutcome(db, principal, decodeURIComponent(inboxMove[1]), {
-      outcome: 'work',
+      // A legacy move-to-work with an explicit Execute task asks for the same
+      // route the outcome contract names; everything else stays the work outcome.
+      outcome: mode === 'execute' ? 'execute' : 'work',
+      mode,
+      workflow: body.workflow === undefined ? undefined : String(body.workflow),
+      deliverTo: body.deliverTo && typeof body.deliverTo === 'object' ? body.deliverTo : undefined,
       choices: Array.isArray(body.choices) ? body.choices.map(String) : undefined,
       instruction: body.instruction === undefined ? '' : String(body.instruction),
       baseUrl: requestOrigin(env, url),
     });
     if (result.error) {
       const code = String(result.error);
-      return err(code, code === 'not_found' ? 404 : code === 'not_actionable' ? 409 : 400);
+      const status = result.status
+        || (code === 'not_found' ? 404 : code === 'not_actionable' ? 409
+          : code === 'invalid_workflow' || code === 'invalid_mode' ? 400 : 400);
+      return err(code, status, {
+        ...(result.message ? { message: result.message } : {}),
+        ...(result.allowed ? { allowed: result.allowed } : {}),
+        ...(result.workflow ? { workflow: result.workflow } : {}),
+      });
     }
     const { error, status, ...ok } = result;
     return json(ok);

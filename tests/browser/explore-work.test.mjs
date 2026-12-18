@@ -450,6 +450,40 @@ test('chosen skill and Deliver-to are saved, dispatched to the bridge, and honou
   }
 });
 
+test('desktop header stays a single row and the mode menu still opens inside the viewport', { skip }, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
+    await open(page, `/work/${seeded.seeded.exploreWorkId}`);
+    const before = await page.evaluate(() => {
+      const de = document.documentElement;
+      const row = document.querySelector('.work-top-in');
+      const rowRect = row.getBoundingClientRect();
+      const kids = [...row.children].filter((el) => el.getBoundingClientRect().width > 0);
+      const maxChildH = Math.max(...kids.map((el) => el.getBoundingClientRect().height));
+      const btn = document.querySelector('.work-mode-btn').getBoundingClientRect();
+      return {
+        rowH: rowRect.height, maxChildH, btn: btn.toJSON(),
+        scrollW: de.scrollWidth, clientW: de.clientWidth,
+      };
+    });
+    assert.ok(before.scrollW <= before.clientW, 'no horizontal overflow at desktop width');
+    assert.ok(before.rowH <= before.maxChildH + 24,
+      `header controls stay on one row on desktop (row ${before.rowH}, tallest child ${before.maxChildH})`);
+    await page.click('.work-mode-btn');
+    await new Promise((r) => setTimeout(r, 200));
+    const menu = await page.evaluate(() => {
+      const m = document.querySelector('.work-mode-menu');
+      return m ? { rect: m.getBoundingClientRect().toJSON(), vw: window.innerWidth, vh: window.innerHeight } : null;
+    });
+    assert.ok(menu, 'menu opened on desktop');
+    assert.ok(rectInside(menu.rect, menu.vw, menu.vh), `desktop menu inside viewport: ${JSON.stringify(menu.rect)}`);
+    assert.ok(Math.abs(menu.rect.left - before.btn.left) < 80, 'menu anchors near its trigger on desktop');
+  } finally {
+    await page.close();
+  }
+});
+
 test('choosing This Work session delivers into the conversation and closes without an artifact', { skip }, async () => {
   const id = await newExploreSession();
   await proposePlan(id);

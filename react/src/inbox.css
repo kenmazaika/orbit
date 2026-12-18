@@ -20,6 +20,39 @@
 .ib-read:hover{color:var(--purple,#6D35C5);border-bottom-color:currentColor}
 .ib-read:disabled{opacity:.5;cursor:default}
 
+/* --- split button + workflow menu (card 10) ------------------------------- */
+/* The halves of the split button are one control: square inner corners, a single
+ * hairline between them, and a 44px caret. Higher specificity than .ib-btn so the
+ * shared 7px radius does not notch the seam. */
+.ib-split{display:inline-flex;align-items:stretch;min-width:0;max-width:100%}
+.ib-split .ib-btn.ib-split-main{border-top-right-radius:0;border-bottom-right-radius:0;border-right-width:0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ib-split .ib-btn.ib-split-caret{border-top-left-radius:0;border-bottom-left-radius:0;min-width:44px;padding:0 10px;font-size:.95rem;border-left:1px solid rgba(255,255,255,.35)}
+.ib-fyi-actions{display:flex;align-items:center;gap:12px;flex:0 0 auto}
+.ib-caret{font-size:.8rem;margin-left:2px}
+
+/* Fixed, viewport-clamped option menu. Position and max height are set inline from
+ * the anchor's rect (see toggleMenu) so it stays inside a phone screen even at the
+ * bottom edge; the list scrolls inside instead of running off the viewport. */
+.ib-wfmenu{position:fixed;z-index:60;background:#fff;border:1px solid #e3dde9;border-radius:11px;
+  box-shadow:0 10px 32px rgba(35,25,55,.16);padding:6px;display:flex;flex-direction:column;
+  overflow-y:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box}
+.ib-wfmenu-head{font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.11em;text-transform:uppercase;
+  color:#8b8394;padding:8px 12px 4px}
+.ib-wfmenu-group{display:flex;flex-direction:column;min-width:0}
+.ib-wfmenu-group + .ib-wfmenu-group{border-top:1px solid #f0ecf4;margin-top:4px;padding-top:2px}
+.ib-wfmenu-item{display:flex;align-items:center;justify-content:space-between;gap:12px;background:none;border:0;
+  text-align:left;padding:10px 12px;min-height:44px;font:inherit;font-size:.9rem;color:#2b2730;border-radius:7px;
+  cursor:pointer;box-sizing:border-box;width:100%}
+.ib-wfmenu-item:hover{background:#f7f4fb}
+.ib-wfmenu-item:disabled{opacity:.5;cursor:default}
+.ib-wfmenu-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-wfmenu-item em{font-style:normal;flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.58rem;
+  letter-spacing:.08em;text-transform:uppercase;color:#8b8394}
+@media (max-width:430px){
+  .ib-wfmenu-item{font-size:.92rem}
+  .ib-split .ib-btn.ib-split-main{max-width:calc(100vw - 140px)}
+}
+
 /* --- actionable items: one prominent action, the rest one tap away --------- */
 .ib-item--action{padding:var(--surface-row-pad,26px) 0;border-bottom:1px solid var(--surface-hairline,#e9e5e2)}
 .ib-item--action:last-child{border-bottom:0}

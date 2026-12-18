@@ -10,6 +10,7 @@ import { resolveWorkflow, listWorkflows } from './workflows.ts';
 import { deriveWorkTitle, detectDictation } from './work-title.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
 import { absoluteLink } from './origin.ts';
+import { WORK_MODE_LABELS, inboxContextExtras, traceInboxWorkCompletion } from './inbox-routing.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -2141,6 +2142,11 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       await touch(db, settled, { state: 'awaiting_feedback', attention: true });
     }
   }
+  // An Inbox-born session that finished closes its Inbox record with the same
+  // truth: the execution row created for it stops reading `queued` for ever.
+  if (String(settled?.data?.state) === 'completed') {
+    await traceInboxWorkCompletion(db, principal, settled, 'completed').catch(() => null);
+  }
   await resolvePendingMode(db, principal, row.id);
   const out = await getWork(db, principal, id);
   return {
@@ -2302,14 +2308,59 @@ export async function handleWorkApi(
 
 // ------------------------------------------------- inbox → work handoff ---
 // The Inbox is a triage queue; Work is where an item is processed. This is the
-// single seam between them: it turns an Inbox item (plus any selected option and
-// custom instruction) into one Guided Work session, then closes the Inbox item.
-// Human-only at the API boundary. Idempotent per Inbox object.
+// single seam between them: it turns an Inbox item (plus any selected option, a
+// chosen Work mode or workflow, and a custom instruction) into one Work session,
+// then closes the Inbox item.
+//
+// Routing (ARCHITECTURE §7.1, one table):
+//   mode 'guided'  (default) → a Guided session; the agent proposes a plan.
+//   mode 'explore'           → an Explore session (conversation first).
+//   mode 'execute'           → an Execute-task session: created in 'working' with
+//                              one work.execute action and no plan gate. Choosing
+//                              it is the authorization to begin the requested task
+//                              within the existing approval boundaries.
+// `workflow` is an installed skill from this workspace's catalog, validated for
+// the mode's workflow type; an unknown or inactive skill is refused, never
+// guessed. Human-only at the API boundary. Idempotent per Inbox object: the first
+// Work session created wins and every retry returns it.
+//
 // The human's turn is their own words. Selection-only moves carry no message at
 // all (createWork records a system genesis note), because the choices and the
 // item body are already in the model-facing source.
 function interactionLine(instruction: string) {
   return instruction ? instruction : '';
+}
+
+function inboxWorkingAgreement(mode: 'guided' | 'explore' | 'execute'): string[] {
+  if (mode === 'execute') {
+    return [
+      '## Working agreement',
+      'This is an explicit Execute task: the person chose it and initiated it, which is authorization to begin',
+      'the requested task now, within the existing safety and permission boundaries.',
+      'Begin immediately. Do not open an exploratory conversation, do not propose a plan for approval, do not',
+      'ask for confirmation of routine reversible steps, and do not wait for a second instruction.',
+      'Do the work, then verify what you changed. Anything that needs no outside effect is yours to do.',
+      'Sending messages or email, posting or publishing, opening third-party PRs, spending money, deleting',
+      'data, deploying to production, or any other external, irreversible, or elevated action still requires',
+      'explicit human approval at the normal checkpoint — stop and ask there, and never claim it happened.',
+      'If a genuinely important detail is missing, ask one concise question; do not ask one merely because',
+      'the item was moved to Work.',
+      '',
+      '## First response',
+      'Start the work now and report what you did and verified. Do not restate this context document or',
+      'describe it as a handoff.',
+    ];
+  }
+  return [
+    '## Working agreement',
+    'This is a collaborative request. Understand the goal, inspect the real state, and propose a plan.',
+    'Publishing, sending messages, opening third-party PRs, or any other external action still requires',
+    'explicit human approval at the normal checkpoint. Do not treat the Inbox action as blanket authorization.',
+    '',
+    '## First response',
+    'Open with one or two sentences explaining that Work is where you and the user investigate and finish',
+    'this together, then state your plan. Do not restate this context document or describe it as a handoff.',
+  ];
 }
 
 export async function moveInboxToWork(db: Db, principal: Principal, id: string, input: {
@@ -2319,13 +2370,35 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
    * built from it, so a staging session never hands the person a production URL.
    */
   baseUrl?: string;
+  /** Work mode chosen on the Inbox item. Absent = guided (the long-standing default). */
+  mode?: string;
+  /** Installed workflow skill chosen on the Inbox item (validated against the registry). */
+  workflow?: string;
+  /** Optional delivery destination for the result (artifact / this session). */
+  deliverTo?: any;
 }) {
   const item: any = await getInboxItem(db, principal, id);
   if (!item) return { error: 'not_found' as const };
-  // Retry after a partial success: reuse the Work session already created.
+  // Retry after a partial success: reuse the Work session already created. One
+  // Inbox item never produces two Work sessions, whatever the retry asks for.
   if (item.work_id) return { ok: true, workId: item.work_id, reused: true };
   if (item.outbox || ['closed', 'dismissed', 'outboxed', 'outbox'].includes(item.status)) {
     return { error: 'not_actionable' as const };
+  }
+
+  const rawMode = input.mode === undefined || input.mode === null || String(input.mode).trim() === ''
+    ? 'guided' : String(input.mode).trim().toLowerCase();
+  const mode = rawMode === 'guided' || rawMode === 'explore' || rawMode === 'execute' ? rawMode : null;
+  if (!mode) return { error: 'invalid_mode' as const, allowed: ['guided', 'explore', 'execute'] };
+
+  // A workflow is an installed skill name; it must exist in this workspace's
+  // active catalog and match the mode's workflow type. explore skills run in
+  // Explore; artifact skills run in Guided or Execute task.
+  const workflowWanted = clampText(String(input.workflow || ''), 120).trim();
+  let workflowRow: any = null;
+  if (workflowWanted) {
+    workflowRow = await resolveWorkflow(db, principal, workflowWanted, mode === 'explore' ? 'explore' : 'artifact');
+    if (!workflowRow) return { error: 'invalid_workflow' as const, workflow: workflowWanted };
   }
 
   const allowed = new Set((item.actions || []).map((a: any) => String(a.label || '')).filter(Boolean));
@@ -2341,11 +2414,18 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     ? det.next_steps.map((s: any) => String(s)).filter(Boolean)
     : String(det.next_steps || '').split(/\n/).map((s) => s.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean);
 
+  // Everything else the item carries travels with it: links, referenced files and
+  // artifacts, the person's own feedback on the item, and the objects it is
+  // related to. The Work session must never have to rediscover its own source.
+  const extras = await inboxContextExtras(db, principal, item.object_id);
+
   const lines: string[] = [
     `# Inbox → Work: ${item.title}`,
     '',
     `Source Inbox item: ${item.orbit_id}`,
     `Type: ${item.type}${item.label ? ` · ${item.label}` : ''}`,
+    `Chosen Work mode: ${WORK_MODE_LABELS[mode]}`,
+    workflowRow ? `Chosen workflow: ${workflowRow.label || workflowRow.skill} (${workflowRow.skill})` : '',
     item.summary ? `\nSummary: ${item.summary}` : '',
     item.body ? `\n## Original item\n${item.body}` : '',
     det.why ? `\n## Why it matters\n${det.why}` : '',
@@ -2356,15 +2436,14 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     allowed.size ? `\n## Available options\n${[...allowed].map((c) => `- ${c}`).join('\n')}` : '',
     choices.length ? `\n## Selected option(s)\n${choices.map((c) => `- ${c}`).join('\n')}` : '',
     instruction ? `\n## Instruction from the user\n${instruction}` : '',
+    extras.feedback.length ? `\n## Feedback the user left on this item\n${extras.feedback.map((f) => `- ${[...f.tags, f.comment].filter(Boolean).join(' · ')}`).join('\n')}` : '',
+    extras.links.length ? `\n## Links\n${extras.links.map((l) => `- ${l.label}: ${l.url}`).join('\n')}` : '',
+    extras.references.length ? `\n## Referenced files and artifacts\n${extras.references.map((r) => (r.kind === 'file'
+      ? `- file ${r.id} — retrieve with \`GET /api/v1/files/${r.id}\``
+      : `- artifact ${r.id} — retrieve with \`GET /api/v1/artifacts/${r.id}\``)).join('\n')}` : '',
+    extras.relations.length ? `\n## Related objects\n${extras.relations.map((r) => `- ${r.relation}: ${r.kind} ${r.id}${r.title ? ` (${r.title})` : ''}`).join('\n')}` : '',
     '',
-    '## Working agreement',
-    'This is a collaborative request. Understand the goal, inspect the real state, and propose a plan.',
-    'Publishing, sending messages, opening third-party PRs, or any other external action still requires',
-    'explicit human approval at the normal checkpoint. Do not treat the Inbox action as blanket authorization.',
-    '',
-    '## First response',
-    'Open with one or two sentences explaining that Work is where you and the user investigate and finish',
-    'this together, then state your plan. Do not restate this context document or describe it as a handoff.',
+    ...inboxWorkingAgreement(mode),
   ].filter(Boolean);
   const context = lines.join('\n').slice(0, 20000);
 
@@ -2376,13 +2455,20 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     title: item.title,
     goal: det.goal || item.summary || item.title,
     message: interactionLine(instruction),
-    mode: 'guided',
+    mode,
+    workflow: workflowRow?.skill || undefined,
+    deliver_to: input.deliverTo || undefined,
+    // Traceability both ways: the session names the Inbox item it came from, and
+    // the relation graph records the origin.
+    authorization: { kind: 'inbox_outcome', inbox_item_id: item.object_id, inbox_ref: item.orbit_id, mode, at: nowIso() },
     genesis: {
       type: 'inbox', ref: item.orbit_id, title: item.title,
       url: absoluteLink(input.baseUrl || '', '/inbox/'),
       snapshot: context, summary: item.summary || item.title,
     },
-    idempotencyKey: `inbox:${item.object_id}`,
+    // Mode is part of the key: a retry of the same choice finds its own session;
+    // the item's work_id short-circuit above is the primary guard.
+    idempotencyKey: `inbox:${item.object_id}:${mode}`,
   });
   if (created?.error) return { error: String(created.error) };
   const work = created.work;
@@ -2392,13 +2478,23 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
 
   if (!created.duplicate) {
     await addRelation(db, principal, item.object_id, { toObjectId: workObjectId, relation: 'moved_to' });
+    await addRelation(db, principal, workObjectId, { toObjectId: item.object_id, relation: 'started_from' });
   }
   if (item.status !== 'closed') {
+    const label = WORK_MODE_LABELS[mode];
     await updateObject(db, principal, item.object_id, {
       status: 'closed',
-      data: { outbox: true, completed_at: nowIso(), disposition: `Moved to Work ${workId}`, work_id: workId },
+      data: {
+        outbox: true, completed_at: nowIso(), work_id: workId, work_mode: mode,
+        disposition: mode === 'guided'
+          ? `Moved to Work ${workId}`
+          : `Moved to Work ${workId} (${label})`,
+      },
     });
-    await recordEvent(db, principal, { objectId: item.object_id, type: 'inbox.moved', payload: { work_id: workId } });
+    await recordEvent(db, principal, {
+      objectId: item.object_id, type: 'inbox.moved',
+      payload: { work_id: workId, mode, workflow: workflowRow?.skill || null },
+    });
   }
-  return { ok: true, workId, reused: Boolean(created.duplicate) };
+  return { ok: true, workId, reused: Boolean(created.duplicate), mode, workflow: workflowRow?.skill || null };
 }

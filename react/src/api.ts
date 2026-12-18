@@ -74,9 +74,25 @@ export type InboxItem = {
   execution_proposal?: { kind?: string | null; label?: string | null; description?: string | null; reversible?: boolean; external?: boolean } | null;
   execution?: InboxExecution | null;
   work_id?: string | null;
+  /** Work modes and enabled workflows this item may start, read from the registry (card 10). */
+  work_options?: InboxWorkOption[];
 };
 export type ContentNote = {
   slug: string; title: string; description?: string; category: string; pubDate: string;
   body: string; minutes: number;
 };
 export type ContentReport = ContentNote & { summary?: string };
+
+// --- inbox workflow choice (card 10) ----------------------------------------
+// An item's `work_options` come from the server: the Work modes plus this
+// workspace's enabled workflow registry entries. The browser renders them and
+// never invents one.
+export type InboxWorkModeName = 'execute' | 'guided' | 'explore';
+export type InboxWorkOption = {
+  id: string;
+  kind: 'mode' | 'workflow';
+  mode: InboxWorkModeName;
+  label: string;
+  workflow?: 'artifact' | 'explore';
+  skill?: string;
+};

@@ -111,3 +111,86 @@
   .plan-step { font-size: .9rem; }
   .plan-step-state { font-size: .62rem; }
 }
+
+/* ── Proposed-plan selections (Skill / Deliver to) ─────────────────────────
+   Controls exist only inside the proposed-plan approval block. Compact native
+   selects keep the phone picker inside the viewport and never widen the page. */
+.plan-approve { background: #fbf9ff; }
+.plan-picks { display: grid; gap: 7px; margin: 0 0 11px; }
+.plan-pick {
+  display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 8px;
+  font-family: var(--mono, 'IBM Plex Mono', monospace);
+  font-size: .58rem; letter-spacing: .1em; text-transform: uppercase; color: #6f6878;
+}
+.plan-select {
+  width: 100%; min-width: 0; max-width: 100%;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif); font-size: .82rem;
+  letter-spacing: 0; text-transform: none; color: var(--ink, #171619);
+  background: #fff; border: 1px solid #d8d2dd; border-radius: 8px;
+  padding: 7px 9px; text-overflow: ellipsis;
+}
+.plan-approve-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.plan-approve-actions .primary {
+  flex: 1 1 100%; width: 100%; min-height: 46px;
+  background: #6D35C5; color: #fff; border: 0; border-radius: 9px;
+  font: inherit; font-size: .92rem; font-weight: 600; cursor: pointer;
+}
+.plan-approve-actions .ghost {
+  flex: 1 1 100%; background: none; border: 0; padding: 6px 0;
+  font: inherit; font-size: .82rem; color: #5d5651; cursor: pointer;
+}
+.plan-approve-what { margin: 6px 0 0; font-size: .78rem; line-height: 1.45; color: #6f6878; text-align: center; }
+.plan-approve-line { font-size: .92rem; }
+
+/* ── Captured dictation (the verbatim original submission) ───────────────── */
+.wdict {
+  border: 1px solid #e3d9f4; background: #faf8ff; border-radius: 12px;
+  margin: 4px 0 16px; padding: 12px 14px; min-width: 0;
+}
+.wdict-head { display: flex; align-items: center; gap: 10px; }
+.wdict-ico {
+  width: 30px; height: 30px; flex: 0 0 auto; display: grid; place-items: center;
+  border-radius: 8px; background: #efe7fc; color: #6D35C5;
+}
+.wdict-ico svg { width: 16px; height: 16px; }
+.wdict-titles { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.wdict-titles b { font-family: var(--sans, 'Inter', system-ui, sans-serif); font-size: .9rem; font-weight: 650; color: var(--ink, #171619); }
+.wdict-titles span { font-size: .72rem; color: #8f8781; }
+.wdict-text {
+  margin: 9px 0 0; font-family: var(--serif, 'Literata Variable', Georgia, serif);
+  font-size: .98rem; line-height: 1.5; color: #241f2b; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.wdict-foot { display: flex; align-items: center; gap: 10px; margin-top: 9px; font-size: .74rem; color: #8f8781; flex-wrap: wrap; }
+.wdict-toggle {
+  margin-left: auto; background: none; border: 0; padding: 6px 0; cursor: pointer;
+  font: inherit; font-size: .76rem; color: #6D35C5;
+}
+
+/* ── Fixed, viewport-clamped mode menu (mobile Guided/Explore switch) ──────
+   The absolute menu inside the flex header overflowed the left edge on phones
+   (−73px at 390px). AnchoredMenu positions this layer in fixed coordinates and
+   clamps it to the visual viewport, including keyboard-open states. */
+.work-mode-menu.is-fixed {
+  position: fixed; right: auto; top: auto; left: auto;
+  min-width: 0; width: auto; max-width: calc(100vw - 16px);
+  z-index: 130; box-sizing: border-box;
+}
+.work-mode-menu.is-fixed button {
+  white-space: normal; overflow-wrap: anywhere; text-align: left; min-height: 40px;
+}
+
+/* Header hardening: long workflow names truncate instead of overflowing. */
+.work-page .work-top-in { min-width: 0; }
+.work-page .work-top-in > * { min-width: 0; }
+.work-page .work-mode { flex: 0 0 auto; }
+.work-page .work-wf-select {
+  min-width: 0; max-width: min(34vw, 150px); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.work-page .work-state { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 620px) {
+  .work-page .work-wf-select { max-width: min(26vw, 112px); font-size: 16px; padding: 2px 4px; }
+  .plan-pick { grid-template-columns: 54px minmax(0, 1fr); }
+  .plan-select { font-size: 16px; }
+  .plan-pick > span { font-size: .54rem; }
+}

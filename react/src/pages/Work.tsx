@@ -11,7 +11,7 @@ import { CopyId } from '../copy-id';
 import { ChatList, ChatTurn, ChatNote, ChatComposer, ChatStatus } from '../chat-ui';
 
 type WorkMode = 'guided' | 'explore';
-export type WorkflowOption = { skill: string; label: string; description?: string; workflow: 'explore' | 'artifact' };
+export type WorkflowOption = { skill: string; label: string; description?: string; workflow: 'explore' | 'artifact'; resultKind?: string };
 export function useWorkflowCatalog(type: 'explore' | 'artifact') {
   const { data } = useQuery({
     queryKey: ['workflows', type],
@@ -40,7 +40,12 @@ type WorkBrief = {
 };
 type WorkMessage = { id: string; role: string; text: string; kind?: string; createdAt: string };
 type WorkStep = { id?: string; title: string; detail?: string; status?: string };
-type WorkPlan = { id: string; revision: number; goal: string; rationale?: string; status: string; steps: WorkStep[]; createdAt?: string };
+type DeliverTo = { kind: 'artifact' | 'session'; mode?: 'new' | 'existing' | 'session'; artifact_id?: string | null; title?: string | null };
+type WorkDestination = { kind: 'artifact' | 'session'; mode?: string; artifact_id?: string; title?: string; label: string };
+type WorkPlan = {
+  id: string; revision: number; goal: string; rationale?: string; status: string; steps: WorkStep[];
+  skill?: string | null; deliverTo?: DeliverTo | null; createdAt?: string;
+};
 type WorkInteraction = {
   id: string; type: string; prompt: string; context?: string; state: string;
   options?: { id: string; label: string }[]; payload?: any; response?: any;
@@ -49,6 +54,9 @@ type WorkState = {
   work: WorkRow & {
     result?: any; results?: any[]; feedbackPending?: boolean; planId?: string;
     playbook?: 'editorial' | null;
+    deliverTo?: DeliverTo | null;
+    titleSource?: string | null;
+    dictation?: { likely?: boolean; score?: number; signals?: string[] } | null;
     draft?: WorkDraft | null;
     draftError?: { code: string; message?: string; workflow?: string | null } | null;
   };
@@ -64,6 +72,7 @@ type WorkState = {
 
 type WorkDraft = {
   workflow?: string; label?: string | null;
+  deliver_to?: DeliverTo | null; delivered_to?: 'artifact' | 'session';
   artifact_id?: string; artifact_title?: string;
   revision_id?: string | null; revision_number?: number | null;
   brief_revision?: number | null; authorized_at?: string; created_at?: string;
@@ -73,7 +82,10 @@ type DraftOptions = {
   blocker: string | null;
   state: string;
   eligible: WorkflowOption[];
+  skills?: WorkflowOption[];
+  destinations?: WorkDestination[];
   default: string | null;
+  defaultDeliverTo?: DeliverTo | null;
   briefRevision: number;
   draft: WorkDraft | null;
   draftError: { code: string; message?: string } | null;
@@ -318,6 +330,136 @@ function DraftPanel({ id, work, briefRevision }: {
   </section>;
 }
 
+/** A menu positioned against its trigger, clamped inside the visual viewport.
+ *  Absolute positioning inside a flex header pushed the Guided/Explore menu off
+ *  the left edge on phones; fixed + measured geometry keeps it on-screen at any
+ *  width, flips it above when there is no room below, and lets long option
+ *  labels wrap instead of widening the page. */
+function AnchoredMenu({ anchorRef, onClose, children, className = 'work-mode-menu', label }: {
+  anchorRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  children: React.ReactNode;
+  className?: string;
+  label?: string;
+}) {
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = React.useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
+
+  const place = React.useCallback(() => {
+    const anchor = anchorRef.current;
+    const menu = menuRef.current;
+    if (!anchor) return;
+    const r = anchor.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const ox = vv ? vv.offsetLeft : 0;
+    const oy = vv ? vv.offsetTop : 0;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const margin = 8;
+    const width = Math.min(Math.max(r.width, 200), vw - margin * 2);
+    const natural = menu ? menu.scrollHeight : 120;
+    const spaceBelow = (oy + vh) - r.bottom - margin - 6;
+    const spaceAbove = r.top - oy - margin - 6;
+    const placeAbove = spaceBelow < Math.min(natural, 120) && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(96, Math.min(placeAbove ? spaceAbove : spaceBelow, 320));
+    const usedH = Math.min(natural, maxHeight);
+    let left = r.left;
+    left = Math.max(ox + margin, Math.min(left, ox + vw - margin - width));
+    let top = placeAbove ? r.top - usedH - 6 : r.bottom + 6;
+    top = Math.max(oy + margin, Math.min(top, oy + vh - margin - usedH));
+    setPos({ left, top, width, maxHeight });
+  }, [anchorRef]);
+
+  React.useLayoutEffect(() => {
+    place();
+    const onResize = () => place();
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
+      onClose();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onResize, true);
+    window.visualViewport?.addEventListener('resize', onResize);
+    window.visualViewport?.addEventListener('scroll', onResize);
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onResize, true);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.visualViewport?.removeEventListener('scroll', onResize);
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [place, onClose, anchorRef]);
+
+  return <div ref={menuRef} className={`${className} is-fixed`} role="menu" aria-label={label}
+    style={pos ? { left: pos.left, top: pos.top, width: pos.width, maxWidth: `calc(100vw - 16px)`, maxHeight: pos.maxHeight, overflowY: 'auto' } : { visibility: 'hidden' }}>
+    {children}
+  </div>;
+}
+
+/** The original submission, shown as the source it is. The transcript is the
+ *  verbatim message; nothing here rewrites it. */
+function DictationCard({ text, at }: { text: string; at?: string }) {
+  const [open, setOpen] = React.useState(false);
+  const long = text.length > 260;
+  const shown = open || !long ? text : `${text.slice(0, 220).trimEnd()}…`;
+  return <section className="wdict" aria-label="Captured dictation">
+    <div className="wdict-head">
+      <span className="wdict-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      </span>
+      <div className="wdict-titles"><b>Captured dictation</b><span>Your input source</span></div>
+    </div>
+    <p className="wdict-text">{shown}</p>
+    <div className="wdict-foot">
+      {at && <span>Captured {fmtDate(at)}</span>}
+      {long && <button type="button" className="wdict-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {open ? 'Collapse transcript ⌃' : 'Expand transcript ⌄'}
+      </button>}
+    </div>
+  </section>;
+}
+
+function draftDone(draft: WorkDraft | null | undefined) {
+  if (!draft) return null;
+  if (draft.delivered_to === 'session') {
+    return <section className="wdraft wdraft-done" aria-label="Delivery">
+      <div className="wdraft-head"><span className="wdraft-kicker">Delivered</span><span className="wdraft-state">In this session</span></div>
+      <p className="wdraft-line">The document is in this conversation. Nothing was created in Artifacts, and this Work is closed.</p>
+      {draft.label && <div className="wdraft-actions"><span className="wdraft-skill">{draft.label}</span></div>}
+    </section>;
+  }
+  if (!draft.artifact_id) return null;
+  return <section className="wdraft wdraft-done" aria-label="Delivery">
+    <div className="wdraft-head"><span className="wdraft-kicker">Delivered</span>
+      <span className="wdraft-state">Orbit artifact{draft.revision_number ? ` · V${draft.revision_number}` : ''}</span></div>
+    <p className="wdraft-line"><b>{draft.artifact_title || 'The artifact'}</b> is linked to this Work session and stays available for chat and revision.</p>
+    <div className="wdraft-actions">
+      <Link className="wdraft-open" to={`/artifacts/${draft.artifact_id}`}>Open the artifact →</Link>
+      {draft.label && <span className="wdraft-skill">{draft.label}</span>}
+    </div>
+  </section>;
+}
+
+const destinationValue = (d?: DeliverTo | null) =>
+  !d ? '' : (d.kind === 'session' ? 'session' : (d.mode === 'existing' && d.artifact_id ? `artifact:${d.artifact_id}` : 'artifact:new'));
+
+function parseDestination(value: string): DeliverTo {
+  if (value === 'session') return { kind: 'session' };
+  if (value.startsWith('artifact:')) {
+    const id = value.slice('artifact:'.length);
+    if (id && id !== 'new') return { kind: 'artifact', mode: 'existing', artifact_id: id };
+  }
+  return { kind: 'artifact', mode: 'new' };
+}
+
+const destinationKey = (d: WorkDestination) =>
+  d.kind === 'session' ? 'session' : (d.mode === 'existing' && d.artifact_id ? `artifact:${d.artifact_id}` : 'artifact:new');
+
 /** The plan's own verdict, from its status word and its steps. A plan that can
  *  be approved is Proposed even if the stored status has not caught up; a plan
  *  with a blocked step is Blocked no matter what else it says. */
@@ -339,8 +481,17 @@ function planVerdict(plan: WorkPlan, canAccept: boolean, workState: string): { c
   return { cls: 'proposed', label: 'Proposed' };
 }
 
-function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
+type PlanPick = {
+  skills: WorkflowOption[];
+  destinations: WorkDestination[];
+  skill: string;
+  deliverTo: string;
+  onPick: (patch: { skill?: string; deliver_to?: DeliverTo }) => void;
+};
+
+function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks }: {
   plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean; workState: string;
+  picks?: PlanPick;
 }) {
   const [showAll, setShowAll] = React.useState(false);
   const steps = plan.steps || [];
@@ -350,6 +501,8 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
   const active = steps.find((s) => s.status === 'active');
   const next = active || steps.find((s) => s.status !== 'done' && s.status !== 'blocked');
   const first = steps.find((s) => s.status !== 'done');
+  const skills = picks?.skills || [];
+  const destinations = picks?.destinations || [];
   // The one line that says what happens if the person does nothing: it is the
   // difference between a plan that reads well and a plan someone can act on.
   const nextLine = canAccept
@@ -360,7 +513,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
           : '';
   return <section className="plan" aria-label="Plan">
     <div className="plan-head">
-      <span className="plan-kicker">Plan</span>
+      <span className="plan-kicker">Proposed plan</span>
       <span className={`plan-status ${verdict.cls}`} data-plan="status">{verdict.label}</span>
       <span className="spacer" />
       <span className="plan-rev">rev {plan.revision}</span>
@@ -385,7 +538,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
       {steps.map((s, i) => {
         const st = s.status || 'pending';
         const stateWord = st === 'done' ? '✓' : st === 'active' ? 'now' : st === 'blocked' ? 'blocked' : '';
-        const showDetail = !!s.detail && (showAll || st === 'active' || st === 'blocked');
+        const showDetail = !!s.detail && (showAll || st === 'active' || st === 'blocked' || (canAccept && i < 2));
         return <li key={s.id || i} className={`plan-step is-${st}`}>
           <span className="plan-step-num" aria-hidden="true">{i + 1}</span>
           <span className="plan-step-title">{s.title}</span>
@@ -396,15 +549,31 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState }: {
     </ol>
 
     {canAccept && <div className="plan-approve" data-plan="approval">
-      <p className="plan-approve-line">Approving starts this plan. <b>Nothing runs until you do.</b></p>
-      <p className="plan-approve-what">
-        First: {first ? first.title : 'the first step above'}.
-        {' '}You can redirect after any step, and Stop ends it.
-      </p>
+      {/* Controls live only here — while the plan is proposed. Ordinary Explore
+          turns never show workflow or destination configuration. */}
+      {(skills.length > 0 || destinations.length > 0) && <div className="plan-picks">
+        {skills.length > 0 && <label className="plan-pick">
+          <span>Skill</span>
+          <select className="plan-select" data-plan="skill" value={picks?.skill || ''} disabled={busy}
+            onChange={(e) => picks?.onPick({ skill: e.target.value })} aria-label="Drafting skill">
+            {skills.map((w) => <option key={w.skill} value={w.skill}>{w.label || w.skill}</option>)}
+          </select>
+        </label>}
+        {destinations.length > 0 && <label className="plan-pick">
+          <span>Deliver to</span>
+          <select className="plan-select" data-plan="deliver-to" value={picks?.deliverTo || ''} disabled={busy}
+            onChange={(e) => picks?.onPick({ deliver_to: parseDestination(e.target.value) })} aria-label="Deliver to">
+            {destinations.map((d) => <option key={destinationKey(d)} value={destinationKey(d)}>{d.label}</option>)}
+          </select>
+        </label>}
+      </div>}
       <div className="plan-approve-actions">
-        <button type="button" className="primary" onClick={onAccept} disabled={busy}>Sounds good — start it</button>
+        <button type="button" className="primary" onClick={onAccept} disabled={busy}>Approve &amp; start</button>
         <button type="button" className="ghost" onClick={onChange} disabled={busy}>Change approach</button>
       </div>
+      <p className="plan-approve-what">
+        {first ? <>Starts with: {first.title}. </> : null}Nothing runs until you approve.
+      </p>
     </div>}
 
     <div className="plan-foot">
@@ -544,6 +713,8 @@ export default function WorkThread() {
   const [busy, setBusy] = React.useState(false);
   const [notice, setNotice] = React.useState('');
   const [modeMenu, setModeMenu] = React.useState(false);
+  const modeBtn = React.useRef<HTMLButtonElement | null>(null);
+  const [pick, setPick] = React.useState<{ skill?: string; deliver_to?: DeliverTo }>({});
   const exploreWfs = useWorkflowCatalog('explore');
   const [pendingInteraction, setPendingInteraction] = React.useState<WorkInteraction | null>(null);
   const [atBottom, setAtBottom] = React.useState(true);
@@ -563,6 +734,21 @@ export default function WorkThread() {
     },
   });
   const s = state.data;
+  const proposedPlan = Boolean(s?.currentPlan && s.currentPlan.status === 'proposed' && s.work?.state === 'awaiting_direction');
+  // Skill + destination options are loaded only while a plan is proposed. The
+  // proposed-plan card is the single place these controls exist.
+  const draftQuery = useQuery({
+    queryKey: ['work-draft', id, s?.work?.state, s?.currentPlan?.id],
+    queryFn: () => api(`/work/${encodeURIComponent(id)}/draft`) as Promise<DraftOptions>,
+    enabled: Boolean(id && proposedPlan),
+    staleTime: 3000,
+  });
+  const planOptions = draftQuery.data;
+  const planSkills = planOptions?.skills || planOptions?.eligible || [];
+  const planDestinations = planOptions?.destinations || [];
+  React.useEffect(() => { setPick({}); }, [s?.currentPlan?.id]);
+  const chosenSkill = pick.skill || s?.currentPlan?.skill || planOptions?.default || '';
+  const chosenDeliverTo = pick.deliver_to ?? s?.currentPlan?.deliverTo ?? planOptions?.defaultDeliverTo ?? { kind: 'artifact' as const, mode: 'new' as const };
   const activeStatus = s?.activeAction?.status || '';
   const running = ['claimed', 'working', 'needs_input'].includes(activeStatus);
   const queued = activeStatus === 'pending';
@@ -660,8 +846,33 @@ export default function WorkThread() {
   const accept = async () => {
     if (busy || !s?.currentPlan) return;
     setBusy(true); setNotice('');
-    try { await api(`/work/${encodeURIComponent(id)}/plan/accept`, { method: 'POST', body: JSON.stringify({ planId: s.currentPlan.id, idempotencyKey: crypto.randomUUID() }) }); refresh(); }
-    catch (e: any) { setNotice(`Could not accept: ${e.message}`); } finally { setBusy(false); }
+    try {
+      await api(`/work/${encodeURIComponent(id)}/plan/accept`, {
+        method: 'POST',
+        body: JSON.stringify({
+          planId: s.currentPlan.id,
+          ...(chosenSkill ? { skill: chosenSkill } : {}),
+          ...(chosenDeliverTo ? { deliver_to: chosenDeliverTo } : {}),
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      refresh();
+    } catch (e: any) { setNotice(`Could not accept: ${e.message}`); } finally { setBusy(false); }
+  };
+  const pickPlan = async (patch: { skill?: string; deliver_to?: DeliverTo }) => {
+    if (!s?.currentPlan || busy) return;
+    setPick((p) => ({ ...p, ...patch }));
+    setNotice('');
+    try {
+      await api(`/work/${encodeURIComponent(id)}/plan`, {
+        method: 'POST',
+        body: JSON.stringify({ planId: s.currentPlan.id, ...patch }),
+      });
+      refresh();
+    } catch (e: any) {
+      setPick({});
+      setNotice(`Could not update the plan: ${e.message}`);
+    }
   };
   const changeApproach = () => {
     setText('Change approach: ');
@@ -727,7 +938,14 @@ export default function WorkThread() {
   // proposed are rendered without an approval claim instead of advertising a
   // button that cannot exist. PlanCard derives the visible verdict from both the
   // stored status and the steps, so this is the single approval gate.
-  const canAccept = !explore && w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
+  const canAccept = w.state === 'awaiting_direction' && s.currentPlan?.status === 'proposed';
+  const planPicks = {
+    skills: planSkills,
+    destinations: planDestinations,
+    skill: chosenSkill,
+    deliverTo: destinationValue(chosenDeliverTo),
+    onPick: pickPlan,
+  };
   const lastActionFailure = !running && !queued && !retrying && s.lastAction && (
     s.lastAction.status === 'failed'
     || (s.lastAction.status === 'stale' && (s.lastAction.attempts ?? 0) >= (s.lastAction.maxAttempts ?? 3))
@@ -744,13 +962,13 @@ export default function WorkThread() {
       <span className="work-word">Work</span>
       <span className="spacer" />
       <div className="work-mode">
-        <button className="work-mode-btn" type="button" aria-haspopup="menu" aria-expanded={modeMenu} onClick={() => setModeMenu((v) => !v)}>
+        <button ref={modeBtn} className="work-mode-btn" type="button" aria-haspopup="menu" aria-expanded={modeMenu} onClick={() => setModeMenu((v) => !v)}>
           {explore ? 'Explore' : 'Guided'} <span aria-hidden="true">⌄</span>
         </button>
-        {modeMenu && <div className="work-mode-menu" role="menu">
+        {modeMenu && <AnchoredMenu anchorRef={modeBtn} onClose={() => setModeMenu(false)} label="Work mode">
           <button type="button" role="menuitem" onClick={() => switchMode(otherMode)}>Switch to {otherMode === 'explore' ? 'Explore' : 'Guided'}</button>
           <button type="button" role="menuitem" className="muted" onClick={() => setModeMenu(false)}>Cancel</button>
-        </div>}
+        </AnchoredMenu>}
       </div>
       {explore && exploreWfs.length > 0 && <select className="work-wf-select"
         value={(w as any).workflow || ''} onChange={(e) => setSessionWorkflow(e.target.value)}
@@ -779,11 +997,15 @@ export default function WorkThread() {
           </>}
         </p>
         {s.brief?.content && <BriefCard brief={s.brief} />}
-        {explore && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
+        {explore && !s.currentPlan && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
+        {(s.currentPlan || !explore) && w.draft && draftDone(w.draft)}
         <ChatList>
         {s.messages.map((m) => <React.Fragment key={m.id}>
           {m.role === 'user' ? (() => {
             const t = normalizeContent(m.text);
+            if (m.kind === 'genesis' && (w as any).dictation?.likely) {
+              return <DictationCard text={m.text} at={m.createdAt} />;
+            }
             const doc = t.length > 600 || /^#{1,6}\s/m.test(t);
             return <ChatTurn role="user" className={doc ? 'doc' : ''}><Markdown body={m.text} /></ChatTurn>;
           })()
@@ -799,9 +1021,9 @@ export default function WorkThread() {
                     ? <details className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
                     : block;
                 })()}
-          {!explore && m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} />}
+          {m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} />}
         </React.Fragment>)}
-        {!explore && s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} />}
+        {s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <ChatTurn role="agent" className="activity" aria-live="polite">
           <span className="pulse" aria-hidden="true" />

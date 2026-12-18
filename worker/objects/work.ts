@@ -4,9 +4,10 @@
 
 import { first, all, run, stmt, batch, type Db } from './repo.ts';
 import { nowIso, uuid, json, clampText, LEASE_MS, MAX_ATTEMPTS } from './types.ts';
-import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, resolveArtifact } from './service.ts';
+import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, resolveArtifact, listObjects } from './service.ts';
 import type { Principal } from './service.ts';
 import { resolveWorkflow, listWorkflows } from './workflows.ts';
+import { deriveWorkTitle, detectDictation } from './work-title.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
 import { absoluteLink } from './origin.ts';
 
@@ -28,6 +29,25 @@ export const WORK_STATES = Object.freeze([
 // blog-author. A workspace with no artifact workflow at all refuses cleanly
 // instead of inventing a path it cannot execute.
 export const DRAFT_DEFAULT_SKILL = 'working-draft';
+
+export type DeliverTo = { kind: 'artifact' | 'session'; mode?: 'new' | 'existing'; artifact_id?: string | null; title?: string | null };
+
+/** Normalise a Deliver-to selection. Unknown kinds collapse to null so a bad
+ *  client value can never masquerade as a destination. */
+export function normalizeDeliverTo(value: any): DeliverTo | null {
+  if (!value || typeof value !== 'object') return null;
+  const kind = value.kind === 'artifact' ? 'artifact' : (value.kind === 'session' ? 'session' : null);
+  if (!kind) return null;
+  if (kind === 'session') return { kind: 'session' };
+  const artifactId = clean(value.artifact_id || value.artifactId || '', 120).trim() || null;
+  const mode = value.mode === 'existing' || artifactId ? 'existing' : 'new';
+  return {
+    kind: 'artifact',
+    mode,
+    ...(mode === 'existing' && artifactId ? { artifact_id: artifactId } : {}),
+    ...(value.title ? { title: clean(value.title, 160) } : {}),
+  };
+}
 
 const ACTIVE_ACTION = ['pending', 'claimed', 'working', 'needs_input'];
 const TERMINAL_ACTION = ['completed', 'failed', 'stale', 'cancelled'];
@@ -121,9 +141,14 @@ function sessionView(row: any, awaitingReview = false) {
     title: s.title,
     goal: d.goal || '',
     state: d.state || 'preparing',
-    mode: d.mode === 'explore' ? 'explore' : 'guided',
+    mode: d.mode === 'explore' ? 'explore' : (d.mode === 'execute' ? 'execute' : 'guided'),
     workflow: d.workflow || null,
     exploreWorkflow: d.explore_workflow || null,
+    deliverTo: normalizeDeliverTo(d.deliver_to),
+    titleSource: d.title_source || null,
+    originTextHash: d.origin_text_hash || null,
+    dictation: d.dictation && typeof d.dictation === 'object' ? d.dictation : null,
+    authorization: d.authorization && typeof d.authorization === 'object' ? d.authorization : null,
     pendingMode: d.pending_mode === 'explore' ? 'explore' : (d.pending_mode === 'guided' ? 'guided' : null),
     briefId: d.brief_id || null,
     playbook: d.playbook === 'editorial' ? 'editorial' : null,
@@ -328,7 +353,7 @@ function reviewReady(data: any, msgs: any[], hasOpenInteraction: boolean) {
 
 
 function modeOf(session: any) {
-  return session?.data?.mode === 'explore' ? 'explore' : 'guided';
+  return session?.data?.mode === 'explore' ? 'explore' : (session?.data?.mode === 'execute' ? 'execute' : 'guided');
 }
 
 async function briefRows(db: Db, principal: Principal, sessionId: string) {
@@ -440,8 +465,131 @@ function planView(row: any) {
     rationale: d.rationale || '',
     status: d.status || 'proposed',
     steps: Array.isArray(d.steps) ? d.steps : [],
+    skill: d.skill || null,
+    deliverTo: normalizeDeliverTo(d.deliver_to),
     createdAt: row.created_at,
   };
+}
+
+// ---- proposed plan: skill + destination ------------------------------------
+// The plan object is the carrier for what the person can still change before
+// approving: which authoring skill writes the deliverable, and where it lands.
+// Both are optional; the defaults come from the installed workflow catalog.
+
+async function artifactWorkflowResultKind(db: Db, principal: Principal, skill: string): Promise<string | null> {
+  if (!skill) return null;
+  const row: any = await first(db,
+    `SELECT result_kind FROM obj_workflows WHERE workspace_id = ? AND skill = ? AND workflow = 'artifact' AND active = 1`,
+    principal.workspaceId, skill);
+  return row ? String(row.result_kind || 'other') : null;
+}
+
+const DEFAULT_DRAFT_DELIVER_TO: DeliverTo = { kind: 'artifact', mode: 'new' };
+
+/** Resolve the plan's skill and destination against the installed catalog.
+ *  An insecure/unknown skill is dropped (never stored as a plan choice), and the
+ *  destination defaults to an artifact for drafting skills, session otherwise. */
+async function planSelections(db: Db, principal: Principal, session: any, plan: any): Promise<{ skill: string | null; deliver_to: DeliverTo | null }> {
+  const requestedSkill = clean(plan?.skill || '', 120).trim();
+  let skill: string | null = null;
+  if (requestedSkill) {
+    const found = await resolveWorkflow(db, principal, requestedSkill, 'artifact');
+    if (found) skill = found.skill;
+  }
+  if (!skill && modeOf(session) === 'explore') {
+    // Editorial explore plans propose a drafting skill by default: the portable
+    // default when installed, else the first installed authoring skill.
+    const catalog = (await listWorkflows(db, principal, 'artifact')).workflows;
+    skill = catalog.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
+      ? DRAFT_DEFAULT_SKILL
+      : (catalog[0]?.skill || null);
+  }
+  const explicit = normalizeDeliverTo(plan?.deliver_to || plan?.deliverTo);
+  let deliver_to: DeliverTo | null = explicit;
+  if (!deliver_to) {
+    const resultKind = skill ? await artifactWorkflowResultKind(db, principal, skill) : null;
+    deliver_to = resultKind === 'revision' ? { ...DEFAULT_DRAFT_DELIVER_TO } : null;
+  }
+  if (deliver_to?.kind === 'artifact' && deliver_to.mode === 'existing') {
+    const target = deliver_to.artifact_id ? await resolveArtifact(db, principal, String(deliver_to.artifact_id)) : null;
+    if (!target) deliver_to = { kind: 'artifact', mode: 'new' };
+    else deliver_to = { kind: 'artifact', mode: 'existing', artifact_id: String(deliver_to.artifact_id) };
+  }
+  return { skill, deliver_to };
+}
+
+async function saveProposedPlan(db: Db, principal: Principal, session: any, row: any, plan: any, opts: { status?: string } = {}) {
+  const priorPlans = await planRows(db, principal, row.id);
+  const revision = priorPlans.length ? Number(parse(priorPlans[priorPlans.length - 1].data_json, {}).revision || priorPlans.length) + 1 : 1;
+  if (priorPlans.length) {
+    await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+      JSON.stringify({ ...parse(priorPlans[priorPlans.length - 1].data_json, {}), status: 'superseded' }),
+      nowIso(), priorPlans[priorPlans.length - 1].id);
+  }
+  const selections = await planSelections(db, principal, session, plan);
+  const pid = uuid();
+  const at = nowIso();
+  const steps = Array.isArray(plan.steps) ? plan.steps.slice(0, 20).map((s: any, i: number) => ({
+    id: String(s.id || `s${i + 1}`),
+    title: clean(s.title || s.step || '', 300),
+    detail: clean(s.detail || s.description || '', 2000),
+    status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
+  })) : [];
+  await batch(db, [
+    stmt(db,
+      `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
+       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+      pid, principal.workspaceId, WORK_KINDS.plan, pid,
+      clean(plan.goal || row.title, 160),
+      JSON.stringify({
+        session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000),
+        steps, status: opts.status || 'proposed',
+        skill: selections.skill, deliver_to: selections.deliver_to,
+      }),
+      at, at, principal.id),
+    stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+      VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
+  ]);
+  if (priorPlans.length) {
+    await run(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
+      VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, priorPlans[priorPlans.length - 1].id, at);
+  }
+  return pid;
+}
+
+export async function patchWorkPlan(db: Db, principal: Principal, id: string, input: any) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return { error: 'not_found' as const };
+  const session = hydrate(row) as any;
+  const plans = await planRows(db, principal, row.id);
+  const plan = plans[plans.length - 1];
+  if (!plan) return { error: 'no_plan' as const };
+  const d = parse(plan.data_json, {});
+  if (String(d.status || '') !== 'proposed') return { error: 'plan_not_proposed' as const, status: d.status || null };
+  const next: any = { ...d };
+  if (input && input.skill !== undefined) {
+    const skill = clean(input.skill || '', 120).trim();
+    if (skill) {
+      const found = await resolveWorkflow(db, principal, skill, 'artifact');
+      if (!found) return { error: 'invalid_workflow' as const };
+      next.skill = found.skill;
+    } else next.skill = null;
+  }
+  if (input && (input.deliver_to !== undefined || input.deliverTo !== undefined)) {
+    const wanted = normalizeDeliverTo(input.deliver_to !== undefined ? input.deliver_to : input.deliverTo);
+    if (wanted?.kind === 'artifact' && wanted.mode === 'existing') {
+      const target = wanted.artifact_id ? await resolveArtifact(db, principal, String(wanted.artifact_id)) : null;
+      if (!target) return { error: 'invalid_destination' as const };
+    }
+    next.deliver_to = wanted;
+  }
+  await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+    JSON.stringify(next), nowIso(), plan.id);
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.plan_selections', ?, ?, ?)`,
+    uuid(), principal.workspaceId, row.id, principal.id,
+    JSON.stringify({ plan_id: plan.external_id || plan.id, skill: next.skill || null, deliver_to: next.deliver_to || null }), nowIso());
+  return { ok: true, plan: planView({ ...plan, data_json: JSON.stringify(next) }) };
 }
 
 function interactionView(row: any) {
@@ -605,10 +753,15 @@ export async function createWork(db: Db, principal: Principal, input: any) {
   }
 
   const externalId = workId();
-  const title = clean(input?.title || genesis?.title || message.split('\n')[0] || 'Work session', 160).trim() || 'Work session';
+  const explicitTitle = clean(input?.title || genesis?.title || '', 160).trim();
+  const titleSource: 'explicit' | 'derived' = explicitTitle ? 'explicit' : 'derived';
+  // A short, meaningful title is derived from the original submission; the
+  // submission itself stays verbatim in the genesis message and origin hash.
+  const title = explicitTitle || clean(deriveWorkTitle(message || String(genesis?.summary || genesis?.title || '')), 80) || 'Work session';
   const at = nowIso();
   const snapshot = genesis ? clean(genesis.snapshot || genesis.content || '', 60000) : '';
-  const mode = input?.mode === 'explore' ? 'explore' : 'guided';
+  const mode: 'explore' | 'guided' | 'execute' = input?.mode === 'explore' ? 'explore' : (input?.mode === 'execute' ? 'execute' : 'guided');
+  const deliverToInput = normalizeDeliverTo(input?.deliver_to || input?.deliverTo);
   // A workflow is an installed skill name; it must exist in the synchronized
   // catalog for this workspace and match the mode's workflow type.
   const workflowInput = clean(input?.workflow || '', 120).trim();
@@ -629,13 +782,24 @@ export async function createWork(db: Db, principal: Principal, input: any) {
   const genesisArtifact = genesis && String(genesis.type || '') === 'artifact' && genesisRef
     ? await resolveArtifact(db, principal, genesisRef)
     : null;
+  // Conservative dictation inference. Only a hint (stored on the session so the
+  // prompt and the transcript view can use it); the text itself is untouched.
+  const dictation = detectDictation(message);
+  const authorization = input?.authorization && typeof input.authorization === 'object'
+    ? input.authorization
+    : { kind: 'human_start', at };
   const data = {
     goal: clean(input?.goal || genesis?.summary || message, 4000),
     mode,
     playbook,
     workflow: workflowRow ? workflowRow.skill : null,
     explore_workflow: mode === 'explore' && workflowRow ? workflowRow.skill : null,
-    state: mode === 'explore' ? 'exploring' : 'preparing',
+    deliver_to: deliverToInput || null,
+    title_source: titleSource,
+    origin_text_hash: message ? await sha256Hex(message) : null,
+    dictation: dictation.likely ? { likely: true, score: dictation.score, signals: dictation.signals } : { likely: false },
+    authorization,
+    state: mode === 'explore' ? 'exploring' : (mode === 'execute' ? 'working' : 'preparing'),
     genesis: genesis ? {
       type: String(genesis.type || 'note'),
       ref: String(genesis.ref || genesis.slug || ''),
@@ -677,6 +841,7 @@ export async function createWork(db: Db, principal: Principal, input: any) {
     });
   }
   if (mode === 'explore') await createAction(db, principal, session, 'explore', { reason: 'genesis', artifact_id: genesisArtifact?.id || undefined }, idem || uuid());
+  else if (mode === 'execute') await createAction(db, principal, session, 'execute', { reason: 'genesis', mode: 'execute', artifact_id: genesisArtifact?.id || undefined, deliver_to: deliverToInput || undefined }, idem || uuid(), workflowRow?.skill || undefined);
   else await createAction(db, principal, session, 'plan', { reason: 'genesis', artifact_id: genesisArtifact?.id || undefined }, idem || uuid());
   if (idem) await run(db, 'INSERT OR REPLACE INTO obj_meta (k, v) VALUES (?, ?)', `work_create:${principal.workspaceId}:${idem}`, externalId);
   const fresh = await sessionRow(db, principal, externalId);
@@ -958,7 +1123,7 @@ export async function postWorkMessage(db: Db, principal: Principal, id: string, 
 export async function acceptWorkPlan(db: Db, principal: Principal, id: string, input: any) {
   const row = await sessionRow(db, principal, id);
   if (!row) return { error: 'not_found' as const };
-  const session = hydrate(row);
+  const session = hydrate(row) as any;
   if (session.data.state === 'cancelled') return { error: 'cancelled' as const };
   const plans = await planRows(db, principal, row.id);
   const plan = plans[plans.length - 1];
@@ -968,6 +1133,28 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
   const d = parse(plan.data_json, {});
   if (d.status === 'accepted') return { ok: true, duplicate: true };
   if (session.data.state !== 'awaiting_direction') return { error: 'invalid_state' as const, state: session.data.state };
+
+  // Any late override from the approval request is applied to the plan first, and
+  // then carried to the execution action so the agent actually receives it.
+  const accepted: any = { ...d };
+  if (input && input.skill !== undefined) {
+    const skill = clean(input.skill || '', 120).trim();
+    if (skill) {
+      const found = await resolveWorkflow(db, principal, skill, 'artifact');
+      if (!found) return { error: 'invalid_workflow' as const };
+      accepted.skill = found.skill;
+    } else accepted.skill = null;
+  }
+  if (input && (input.deliver_to !== undefined || input.deliverTo !== undefined)) {
+    const wanted = normalizeDeliverTo(input.deliver_to !== undefined ? input.deliver_to : input.deliverTo);
+    if (wanted?.kind === 'artifact' && wanted.mode === 'existing') {
+      const target = wanted.artifact_id ? await resolveArtifact(db, principal, String(wanted.artifact_id)) : null;
+      if (!target) return { error: 'invalid_destination' as const };
+    }
+    accepted.deliver_to = wanted;
+  }
+  const acceptedSkill = clean(accepted.skill || '', 120).trim() || null;
+  const acceptedDeliverTo = normalizeDeliverTo(accepted.deliver_to);
 
   // Accepting a revision retires the acceptance it replaces. A cover revision is
   // proposed while the accepted plan is still running (13e), so the old acceptance
@@ -984,10 +1171,26 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
 
   await run(db,
     'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
-    JSON.stringify({ ...d, status: 'accepted', accepted_at: nowIso() }), nowIso(), plan.id);
-  const actionId = await createAction(db, principal, session, 'execute', {
+    JSON.stringify({ ...accepted, status: 'accepted', accepted_at: nowIso() }), nowIso(), plan.id);
+  // An Explore plan is a drafting plan: approval authorizes writing the document
+  // with the chosen skill, delivered to the chosen destination.
+  const isExplorePlan = modeOf(session) === 'explore';
+  const brief = isExplorePlan ? await currentBrief(db, principal, session) : null;
+  const actionInput: any = {
     reason: 'plan_accepted', planId: plan.external_id || plan.id,
-  }, String(input?.idempotencyKey || `accept:${plan.id}`));
+    skill: acceptedSkill, deliver_to: acceptedDeliverTo,
+  };
+  if (isExplorePlan) {
+    Object.assign(actionInput, {
+      draft: true,
+      ...(brief ? { brief_id: brief.id, brief_revision: brief.revision, brief: brief.content } : {}),
+      title: session.title,
+    });
+  }
+  const actionId = await createAction(db, principal, session, 'execute', actionInput,
+    String(input?.idempotencyKey || `accept:${plan.id}`),
+    acceptedSkill || undefined);
+  if (acceptedDeliverTo) await touch(db, session, { deliver_to: acceptedDeliverTo });
   await appendMessage(db, principal, session, {
     role: 'system', text: 'Plan accepted — work started.', kind: 'plan_accepted', planId: plan.external_id || plan.id,
   });
@@ -1052,6 +1255,23 @@ async function supersedeOpenInteractions(db: Db, principal: Principal, sessionId
       JSON.stringify({ ...d, state: 'superseded', response: { auto: true, note, at: nowIso() } }),
       nowIso(), r.id);
   }
+}
+
+// A human rename: the title is theirs from now on, and an agent refinement can
+// never overwrite it (title_source 'explicit'). The original message is untouched.
+export async function renameWorkTitle(db: Db, principal: Principal, id: string, input: any) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return { error: 'not_found' as const };
+  const title = clean(input?.title || '', 160).trim();
+  if (!title) return { error: 'title_required' as const };
+  const session = hydrate(row) as any;
+  await run(db, 'UPDATE obj_objects SET title = ?, updated_at = ? WHERE id = ?', title, nowIso(), row.id);
+  await touch(db, session, { title_source: 'explicit' });
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.title_updated', ?, ?, ?)`,
+    uuid(), principal.workspaceId, row.id, principal.id,
+    JSON.stringify({ title, source: 'explicit' }), nowIso());
+  return { ok: true, title };
 }
 
 export async function closeWork(db: Db, principal: Principal, id: string) {
@@ -1222,12 +1442,32 @@ export async function draftOptions(db: Db, principal: Principal, id: string) {
   const brief = await currentBrief(db, principal, session);
   const catalog = await listWorkflows(db, principal, 'artifact');
   const eligible = catalog.workflows;
-  const defaultSkill = eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
-    ? DRAFT_DEFAULT_SKILL
-    : (eligible[0]?.skill || null);
+  const plans = await planRows(db, principal, row.id);
+  const latestPlanRow = plans.length ? plans[plans.length - 1] : null;
+  const latestPlan = latestPlanRow ? planView(latestPlanRow) : null;
+  const proposedSkill = latestPlan?.status === 'proposed' && latestPlan.skill && eligible.some((w: any) => w.skill === latestPlan.skill)
+    ? latestPlan.skill : null;
+  const defaultSkill = proposedSkill
+    || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL) ? DRAFT_DEFAULT_SKILL : (eligible[0]?.skill || null));
+  const draft = session.data.draft && typeof session.data.draft === 'object' ? session.data.draft : null;
+  const proposals = latestPlan?.status === 'proposed' ? latestPlan : null;
+  const defaultDeliverTo = normalizeDeliverTo(draft?.deliver_to)
+    || normalizeDeliverTo(session.data.deliver_to)
+    || (proposals?.deliverTo || null)
+    || { kind: 'artifact' as const, mode: 'new' as const };
+  // Destination picker: the current session, a new Orbit artifact, or an existing
+  // artifact in this workspace. Built from real rows, not a hardcoded list.
+  const artifacts = (await listObjects(db, principal, { kind: 'orbit.artifact', limit: 50 })).objects || [];
+  const destinations: any[] = [
+    { kind: 'session', mode: 'session', label: 'This Work session' },
+    { kind: 'artifact', mode: 'new', label: 'Orbit Artifact (new)' },
+    ...artifacts.map((a: any) => ({
+      kind: 'artifact', mode: 'existing', artifact_id: a.externalId || a.id,
+      title: a.title, label: a.title || 'Untitled artifact',
+    })),
+  ];
   const actions = await actionsFor(db, principal, row.id);
   const busy = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
-  const draft = session.data.draft && typeof session.data.draft === 'object' ? session.data.draft : null;
   // One blocker at a time, in the order the person would hit it. The pane renders
   // the first true reason a draft cannot start, so a missing skill never hides
   // behind a missing brief.
@@ -1244,7 +1484,11 @@ export async function draftOptions(db: Db, principal: Principal, id: string) {
     blocker,
     state,
     eligible,
+    skills: eligible,
+    destinations,
     default: defaultSkill,
+    defaultDeliverTo,
+    plan: proposals,
     brief,
     briefRevision: brief?.revision || 0,
     draft,
@@ -1274,14 +1518,32 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
   const catalog = await listWorkflows(db, principal, 'artifact');
   const eligible = catalog.workflows;
   if (!eligible.length) return { error: 'no_authoring_skill' as const, eligible: [] };
+  const plans = await planRows(db, principal, row.id);
+  const latestPlan = plans.length ? planView(plans[plans.length - 1]) : null;
+  const proposedSkill = latestPlan?.status === 'proposed' ? latestPlan.skill : null;
   const requested = clean(input?.workflow || '', 120).trim();
-  const skill = requested || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
-    ? DRAFT_DEFAULT_SKILL
-    : String(eligible[0].skill));
+  const skill = requested || (proposedSkill && eligible.some((w: any) => w.skill === proposedSkill) ? proposedSkill : null)
+    || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL)
+      ? DRAFT_DEFAULT_SKILL
+      : String(eligible[0].skill));
   // Eligibility is the synchronized installed catalog, not a name the caller made
   // up. An uninstalled skill is a clean refusal that leaves the Work open.
   const found = await resolveWorkflow(db, principal, skill, 'artifact');
   if (!found) return { error: 'authoring_skill_unavailable' as const, skill, eligible: eligible.map((w: any) => w.skill) };
+
+  // Destination: the caller's choice, else the proposed plan's choice, else the
+  // session's, else a new Orbit artifact. An existing artifact must resolve in
+  // this workspace — a destination is honoured, never silently dropped.
+  const requestedDeliverTo = normalizeDeliverTo(input?.deliver_to || input?.deliverTo);
+  const deliverTo = requestedDeliverTo
+    || normalizeDeliverTo(session.data.draft?.deliver_to)
+    || normalizeDeliverTo(session.data.deliver_to)
+    || normalizeDeliverTo(latestPlan?.deliverTo)
+    || { kind: 'artifact' as const, mode: 'new' as const };
+  if (deliverTo.kind === 'artifact' && deliverTo.mode === 'existing') {
+    const target = deliverTo.artifact_id ? await resolveArtifact(db, principal, String(deliverTo.artifact_id)) : null;
+    if (!target) return { error: 'invalid_destination' as const };
+  }
 
   const actions = await actionsFor(db, principal, row.id);
   const active = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
@@ -1308,6 +1570,7 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
     // the person never copies context into a second conversation.
     brief: brief.content,
     title: session.title,
+    deliver_to: deliverTo,
   }, idem, skill);
   if (!actionId) return { error: 'work_closed' as const };
 
@@ -1318,8 +1581,10 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
       brief_id: brief.id,
       brief_revision: brief.revision,
       action_id: actionId,
+      deliver_to: deliverTo,
       authorized_at: nowIso(),
     },
+    deliver_to: deliverTo,
     draft_error: null,
     attention: false,
   });
@@ -1338,7 +1603,7 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
 export async function applyAgentResult(db: Db, principal: Principal, id: string, input: any) {
   const row = await sessionRow(db, principal, id);
   if (!row) return { error: 'not_found' as const };
-  const session = hydrate(row);
+  const session = hydrate(row) as any;
   const actionId = String(input?.actionId || '');
   if (!actionId) {
     // Fencing (status, claim token, action↔session binding) is keyed by the action
@@ -1366,32 +1631,62 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   const actionMode = actionInput.mode === 'explore' ? 'explore' : 'guided';
   const reply = clean(unwrapReply(input?.reply), 40000).trim();
 
+  // The agent's first turn may replace a derived title with a short one. A human
+  // rename (title_source 'explicit') is never overwritten; the original message
+  // row is never touched.
+  let titleAccepted: string | null = null;
+  if (typeof input?.title === 'string' && String(session.data.title_source || 'derived') !== 'explicit') {
+    const nextTitle = clean(input.title, 80).trim();
+    if (nextTitle && nextTitle !== session.title) {
+      titleAccepted = nextTitle;
+      await run(db, 'UPDATE obj_objects SET title = ?, updated_at = ? WHERE id = ?', nextTitle, nowIso(), row.id);
+      await touch(db, session, { title_source: 'agent' });
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.title_updated', ?, ?, ?)`,
+        uuid(), principal.workspaceId, row.id, principal.id,
+        JSON.stringify({ title: nextTitle, source: 'agent', action_id: actionId || null }), nowIso());
+      row.title = nextTitle;
+    }
+  }
+
   if (actionMode === 'explore') {
     const hadFeedback = Boolean(session.data.feedback_pending);
     if (reply) {
       await appendMessage(db, principal, session, {
-        role: 'agent', text: reply, kind: 'explore', actionId: actionId || null,
+        role: 'agent', text: reply, kind: input?.plan ? 'plan' : 'explore', actionId: actionId || null,
       });
     }
     if (input?.brief && typeof input.brief === 'object') await saveBrief(db, principal, session, input.brief);
-    await touch(db, session, {
-      state: 'exploring', active_action_id: null, attention: false, feedback_pending: false,
-    });
+    // An editorial Explore turn may propose a plan. It is stored like a Guided
+    // plan (one object per revision) and carries the drafting skill and delivery
+    // destination, so the controls live on the plan and vanish everywhere else.
+    const explorePlan = input?.plan && typeof input.plan === 'object' ? input.plan : null;
+    if (explorePlan) {
+      const planId = await saveProposedPlan(db, principal, session, row, explorePlan);
+      await touch(db, session, {
+        state: 'awaiting_direction', active_action_id: null, plan_id: planId,
+        attention: true, feedback_pending: false,
+      });
+    } else {
+      await touch(db, session, {
+        state: 'exploring', active_action_id: null, attention: false, feedback_pending: false,
+      });
+    }
     if (actionId) {
       const done: any = await completeAction(db, principal, actionId, {
         reply, token: input?.token ? String(input.token) : undefined,
       });
       if (!done.ok && done.reason !== 'not_found') console.warn('work explore complete:', done.reason);
     }
-    const switched = await resolvePendingMode(db, principal, row.id);
-    if (!switched && hadFeedback) {
+    const switched = explorePlan ? null : await resolvePendingMode(db, principal, row.id);
+    if (!switched && !explorePlan && hadFeedback) {
       const fresh = hydrate(await sessionRow(db, principal, row.id));
       if (modeOf(fresh) === 'explore') {
         await createAction(db, principal, fresh, 'explore', { reason: 'queued_feedback' }, uuid());
       }
     }
     const out = await getWork(db, principal, id);
-    return { ok: true, work: out?.work };
+    return { ok: true, work: out?.work, ...(titleAccepted ? { title: titleAccepted } : {}) };
   }
 
   const plan = input?.plan && typeof input.plan === 'object' ? input.plan : null;
@@ -1414,7 +1709,9 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   //
   // The one exception is an accepted plan already in flight (13e): the person has
   // approved, so the turn's plan is progress on that acceptance, not a new gate.
-  const proposesPlan = plan !== null && !acceptedInProgress;
+  // Execute-mode sessions are explicit authorization to run: a plan they report
+  // is progress, never an approval gate (D15).
+  const proposesPlan = plan !== null && !acceptedInProgress && session.data.mode !== 'execute';
   // The bridge may observe the agent's scheduler during a plan turn. A schedule it
   // changed before a human approved is a divergence the product must surface, not
   // silently accept (D3b).
@@ -1460,13 +1757,17 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
           detail: clean(s.detail || s.description || '', 2000),
           status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
         }));
+        const planSel = await planSelections(db, principal, session, plan);
         await batch(db, [
           stmt(db,
             `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
              VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
             pid, principal.workspaceId, WORK_KINDS.plan, pid,
             clean(plan.goal || row.title, 160),
-            JSON.stringify({ session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed' }),
+            JSON.stringify({
+              session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed',
+              skill: planSel.skill, deliver_to: planSel.deliver_to,
+            }),
             at, at, principal.id),
           stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
             VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
@@ -1476,37 +1777,9 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
         planId = pid;
       }
     } else {
-      const revisions = priorPlans.length ? priorPlans : await planRows(db, principal, row.id);
-      const revision = revisions.length ? Number(parse(revisions[revisions.length - 1].data_json, {}).revision || revisions.length) + 1 : 1;
-      if (revisions.length) {
-        await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
-          JSON.stringify({ ...parse(revisions[revisions.length - 1].data_json, {}), status: 'superseded' }),
-          nowIso(), revisions[revisions.length - 1].id);
-      }
-      const pid = uuid();
-      const at = nowIso();
-      const steps = Array.isArray(plan.steps) ? plan.steps.slice(0, 20).map((s: any, i: number) => ({
-        id: String(s.id || `s${i + 1}`),
-        title: clean(s.title || s.step || '', 300),
-        detail: clean(s.detail || s.description || '', 2000),
-        status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
-      })) : [];
-      await batch(db, [
-        stmt(db,
-          `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
-           VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
-          pid, principal.workspaceId, WORK_KINDS.plan, pid,
-          clean(plan.goal || row.title, 160),
-          JSON.stringify({ session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed' }),
-          at, at, principal.id),
-        stmt(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
-          VALUES (?, ?, ?, ?, 'belongs_to', '{}', ?)`, uuid(), principal.workspaceId, pid, row.id, at),
-      ]);
-      if (revisions.length) {
-        await run(db, `INSERT INTO obj_relationships (id, workspace_id, from_object_id, to_object_id, relation, metadata_json, created_at)
-          VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, revisions[revisions.length - 1].id, at);
-      }
-      planId = pid;
+      planId = await saveProposedPlan(db, principal, session, row, plan, {
+        status: session.data.mode === 'execute' ? 'applied' : 'proposed',
+      });
     }
   }
 
@@ -1640,43 +1913,33 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     // read as approved by the UI and are left untouched. (D3)
   }
 
-  // ---- editorial draft: deliver, link, close — or stay open ------------------
-  // A draft action's outcome is not prose, it is an artifact. Only a confirmed
-  // delivery closes the Work. A failed write leaves the Work open and retryable:
-  // closing it would hide the failure and strand the conversation.
-  if (actionInput.draft === true) {
-    const delivery = result?.delivery && typeof result.delivery === 'object' ? result.delivery : null;
-    const artifactRef = String(delivery?.artifactId || '').trim();
-    const artifact = delivery?.confirmed === true && artifactRef
-      ? await resolveArtifact(db, principal, artifactRef)
-      : null;
+  // ---- delivery: create/revise the chosen destination, link, close ----------
+  // A draft action (or any action that carries a Deliver-to selection) ends in a
+  // destination, not in prose. The selection is honoured: a session destination
+  // keeps the document in the conversation, an artifact destination requires the
+  // artifact the person named (existing revised, or new created), and a missing
+  // or wrong destination leaves the Work open and retryable instead of closing.
+  const actionDeliverTo = normalizeDeliverTo(actionInput.deliver_to);
+  const sessionDeliverTo = normalizeDeliverTo(session.data.deliver_to) || normalizeDeliverTo(input?.deliver_to);
+  const isDraftAction = actionInput.draft === true;
+  const deliverTo = actionDeliverTo || sessionDeliverTo || (isDraftAction ? { kind: 'artifact' as const, mode: 'new' as const } : null);
+  if (isDraftAction || deliverTo) {
     const now = nowIso();
-    if (artifact) {
-      // Work → artifact linkage, explicit and readable: the session produced this
-      // document. The artifact also carries the work_session_id set at creation.
-      await addRelation(db, principal, row.id, {
-        toObjectId: artifact.id,
-        relation: 'produced',
-        metadata: {
-          workflow: actionInput.workflow || null,
-          action_id: actionId || null,
-          brief_revision: actionInput.brief_revision || null,
-        },
-      });
+    const workflowLabel = session.data.draft?.label || String(actionInput.workflow || session.data.draft?.workflow || '');
+    if (deliverTo?.kind === 'session') {
+      // Delivered into this Work session: the document is the conversation. No
+      // artifact is created or revised, and the session closes with the record.
       patch.draft = {
         workflow: String(actionInput.workflow || session.data.draft?.workflow || ''),
-        label: session.data.draft?.label || null,
+        label: workflowLabel || null,
         brief_id: actionInput.brief_id || null,
         brief_revision: actionInput.brief_revision || null,
-        artifact_id: artifact.id,
-        artifact_title: artifact.title,
-        revision_id: delivery.revisionId || null,
-        revision_number: delivery.number ?? null,
+        deliver_to: deliverTo,
+        delivered_to: 'session',
         created_at: now,
       };
+      patch.deliver_to = deliverTo;
       patch.draft_error = null;
-      // The lifecycle ends here: a delivered draft closes the Work. The artifact
-      // remains in Artifacts for chat and revision.
       patch.state = 'completed';
       patch.attention = false;
       patch.feedback_pending = false;
@@ -1685,11 +1948,10 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       patch.closed_at = now;
       patch.result = {
         ...(patch.result || {}),
-        artifactId: artifact.id,
-        delivery: { confirmed: true, artifactId: artifact.id, revisionId: delivery.revisionId || null },
-        summary: (patch.result && patch.result.summary) || `Draft created: ${artifact.title}`,
+        delivery: { confirmed: true, destination: 'session' },
+        summary: (patch.result && patch.result.summary) || 'Delivered in this Work session.',
       };
-      await supersedeOpenInteractions(db, principal, row.id, 'draft delivered; work closed');
+      await supersedeOpenInteractions(db, principal, row.id, 'delivered in session; work closed');
       await run(db,
         `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
                 claim_token = NULL, next_attempt_at = NULL
@@ -1697,39 +1959,118 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
         now, principal.workspaceId, row.id);
       await appendMessage(db, principal, session, {
         role: 'system', kind: 'draft_created',
-        text: 'Draft created in Artifacts — Work closed. The artifact stays available for chat and revision.',
+        text: 'Delivered in this Work session — nothing was created in Artifacts. Work closed.',
       });
       await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
         VALUES (?, ?, ?, 'work.draft_created', ?, ?, ?)`,
         uuid(), principal.workspaceId, session.id, principal.id,
-        JSON.stringify({
-          action_id: actionId || null, workflow: patch.draft.workflow || null,
-          brief_revision: patch.draft.brief_revision || null,
-          artifact_id: artifact.id, revision_id: delivery.revisionId || null,
-        }), now);
+        JSON.stringify({ action_id: actionId || null, workflow: patch.draft.workflow || null, destination: 'session' }), now);
       await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
         VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`,
         uuid(), principal.workspaceId, session.id, principal.id, now);
     } else {
-      const reason = String(delivery?.reason || 'no_artifact').trim();
-      patch.state = 'awaiting_feedback';
-      patch.attention = true;
-      patch.feedback_pending = false;
-      patch.draft_error = {
-        code: reason,
-        workflow: String(actionInput.workflow || ''),
-        at: now,
-        message: 'The draft was not created, so nothing was published.',
-      };
-      patch.result = { ...(patch.result || {}), delivery: { confirmed: false, reason } };
-      await appendMessage(db, principal, session, {
-        role: 'system', kind: 'draft_failed',
-        text: `The draft was not created (${reason}), so this Work stays open and nothing was published. Try again when you are ready — the brief is still here.`,
-      });
-      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
-        VALUES (?, ?, ?, 'work.draft_failed', ?, ?, ?)`,
-        uuid(), principal.workspaceId, session.id, principal.id,
-        JSON.stringify({ action_id: actionId || null, workflow: actionInput.workflow || null, reason }), now);
+      const delivery = result?.delivery && typeof result.delivery === 'object' ? result.delivery : null;
+      const artifactRef = String(delivery?.artifactId || '').trim();
+      let artifact = delivery?.confirmed === true && artifactRef
+        ? await resolveArtifact(db, principal, artifactRef)
+        : null;
+      // An existing artifact destination is a contract: revising some other
+      // artifact does not satisfy it.
+      let destinationMismatch = false;
+      if (artifact && deliverTo?.mode === 'existing' && deliverTo.artifact_id) {
+        const wanted = await resolveArtifact(db, principal, String(deliverTo.artifact_id));
+        if (!wanted || (wanted.id !== artifact.id && wanted.externalId !== artifact.externalId)) {
+          destinationMismatch = true;
+          artifact = null;
+        }
+      }
+      if (artifact) {
+        // Work → artifact linkage, explicit and readable: the session produced this
+        // document. The artifact also carries the work_session_id set at creation.
+        await addRelation(db, principal, row.id, {
+          toObjectId: artifact.id,
+          relation: 'produced',
+          metadata: {
+            workflow: actionInput.workflow || null,
+            action_id: actionId || null,
+            brief_revision: actionInput.brief_revision || null,
+          },
+        });
+        patch.draft = {
+          workflow: String(actionInput.workflow || session.data.draft?.workflow || ''),
+          label: session.data.draft?.label || null,
+          brief_id: actionInput.brief_id || null,
+          brief_revision: actionInput.brief_revision || null,
+          deliver_to: deliverTo || { kind: 'artifact', mode: 'new' },
+          delivered_to: 'artifact',
+          artifact_id: artifact.id,
+          artifact_title: artifact.title,
+          revision_id: delivery.revisionId || null,
+          revision_number: delivery.number ?? null,
+          created_at: now,
+        };
+        patch.deliver_to = deliverTo || { kind: 'artifact', mode: 'new' };
+        patch.draft_error = null;
+        // The lifecycle ends here: a delivered draft closes the Work. The artifact
+        // remains in Artifacts for chat and revision.
+        patch.state = 'completed';
+        patch.attention = false;
+        patch.feedback_pending = false;
+        patch.pending_mode = null;
+        patch.pending_mode_at = null;
+        patch.closed_at = now;
+        patch.result = {
+          ...(patch.result || {}),
+          artifactId: artifact.id,
+          delivery: { confirmed: true, artifactId: artifact.id, revisionId: delivery.revisionId || null },
+          summary: (patch.result && patch.result.summary) || `Draft created: ${artifact.title}`,
+        };
+        await supersedeOpenInteractions(db, principal, row.id, 'draft delivered; work closed');
+        await run(db,
+          `UPDATE obj_agent_actions SET status = 'cancelled', completed_at = ?, lease_expires_at = NULL,
+                  claim_token = NULL, next_attempt_at = NULL
+            WHERE workspace_id = ? AND object_id = ? AND status = 'pending'`,
+          now, principal.workspaceId, row.id);
+        await appendMessage(db, principal, session, {
+          role: 'system', kind: 'draft_created',
+          text: 'Draft created in Artifacts — Work closed. The artifact stays available for chat and revision.',
+        });
+        await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+          VALUES (?, ?, ?, 'work.draft_created', ?, ?, ?)`,
+          uuid(), principal.workspaceId, session.id, principal.id,
+          JSON.stringify({
+            action_id: actionId || null, workflow: patch.draft.workflow || null,
+            brief_revision: patch.draft.brief_revision || null,
+            artifact_id: artifact.id, revision_id: delivery.revisionId || null,
+          }), now);
+        await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+          VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`,
+          uuid(), principal.workspaceId, session.id, principal.id, now);
+      } else {
+        const reason = destinationMismatch ? 'wrong_destination' : String(delivery?.reason || 'no_artifact').trim();
+        patch.state = 'awaiting_feedback';
+        patch.attention = true;
+        patch.feedback_pending = false;
+        patch.draft_error = {
+          code: reason,
+          workflow: String(actionInput.workflow || ''),
+          at: now,
+          message: destinationMismatch
+            ? 'The draft landed in a different artifact than the one chosen, so it was not accepted.'
+            : 'The draft was not created, so nothing was published.',
+        };
+        patch.result = { ...(patch.result || {}), delivery: { confirmed: false, reason } };
+        await appendMessage(db, principal, session, {
+          role: 'system', kind: 'draft_failed',
+          text: destinationMismatch
+            ? `The deliverable went to a different artifact than the destination chosen (${deliverTo?.artifact_id}). Nothing was linked and this Work stays open — approve again to retry into the chosen artifact.`
+            : `The draft was not created (${reason}), so this Work stays open and nothing was published. Try again when you are ready — the brief is still here.`,
+        });
+        await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+          VALUES (?, ?, ?, 'work.draft_failed', ?, ?, ?)`,
+          uuid(), principal.workspaceId, session.id, principal.id,
+          JSON.stringify({ action_id: actionId || null, workflow: actionInput.workflow || null, reason }), now);
+      }
     }
   }
   await touch(db, session, patch);
@@ -1871,11 +2212,40 @@ export async function handleWorkApi(
     }
   }
 
+  // Proposed-plan selections: the person edits skill / Deliver-to before approval.
+  // Human-only: an agent must never pick its own destination or skill on the plan.
+  const planPatch = route.match(/^\/work\/([^/]+)\/plan$/);
+  if (planPatch && request.method === 'POST') {
+    if (principal.kind !== 'user') return bad('forbidden', 403);
+    let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
+    const result = await patchWorkPlan(db, principal, decodeURIComponent(planPatch[1]), body);
+    if ('error' in result) {
+      const code = String((result as any).error);
+      const status = code === 'not_found' ? 404 : (code === 'invalid_workflow' || code === 'invalid_destination' ? 400 : 409);
+      return bad(code, status, result);
+    }
+    return ok(result);
+  }
+
+  const titleRoute = route.match(/^\/work\/([^/]+)\/title$/);
+  if (titleRoute && request.method === 'POST') {
+    if (principal.kind !== 'user') return bad('forbidden', 403);
+    let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
+    const result = await renameWorkTitle(db, principal, decodeURIComponent(titleRoute[1]), body);
+    if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 400);
+    return ok(result);
+  }
+
   const accept = route.match(/^\/work\/([^/]+)\/plan\/accept$/);
   if (accept && request.method === 'POST') {
+    if (principal.kind !== 'user') return bad('forbidden', 403);
     let body: any; try { body = await request.json(); } catch { body = {}; }
     const result = await acceptWorkPlan(db, principal, decodeURIComponent(accept[1]), body);
-    if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 409);
+    if ('error' in result) {
+      const code = String((result as any).error);
+      const status = code === 'not_found' ? 404 : (code === 'invalid_workflow' || code === 'invalid_destination' ? 400 : 409);
+      return bad(code, status, result);
+    }
     return ok(result);
   }
 

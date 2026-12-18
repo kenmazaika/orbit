@@ -244,6 +244,59 @@ if (workId) {
   } catch (e) { console.error('work plan seed failed', e.message); }
 }
 
+// An Explore session started from a long dictation and advanced to a proposed
+// plan, so the editorial plan state (dictation transcript, skill + Deliver-to
+// selectors, Approve & start) is reviewable without a live agent.
+// Artifact workflows used by the proposed-plan selectors (installed skills are
+// the source of truth for both labels and defaults).
+for (const [skill, workflow, label, result] of [
+  ['working-draft', 'artifact', 'Working Draft', 'revision'],
+  ['blog-author', 'artifact', 'Write a blog post', 'revision'],
+]) {
+  db.raw.prepare(`INSERT INTO obj_workflows
+      (workspace_id, skill, workflow, label, description, path, result_kind, active, synced_at, version, content_hash)
+      VALUES (?, ?, ?, ?, '', '', ?, 1, ?, '1.0.0', ?)`)
+    .run(WS, skill, workflow, label, result, new Date().toISOString(), `sha256:matrix-${skill}`);
+}
+const LONG_DICTATION = "Okay, I'm writing a blog post on long-horizon agent projects, or maybe just long-horizon projects in general. I think one of the key takeaways from this is just the fact that, I guess, I've been running a few of these now and it's really fun, actually. I mean, the point is that attention is the bottleneck, not token cost. Wait, no wait, let me rephrase that: attention is the bottleneck, not token cost. So can you help me shape this into something useful — something with the weekend sprint as the anchor?";
+let exploreWorkId = '';
+try {
+  const made = await api('/work', {
+    method: 'POST', authed: true,
+    body: { message: LONG_DICTATION, mode: 'explore' },
+  });
+  exploreWorkId = made?.work?.id || '';
+  if (exploreWorkId) {
+    const before = await getWork(db, principal, exploreWorkId);
+    const actionId = before?.activeAction?.id;
+    if (actionId) {
+      const claim = await claimAction(db, principal, actionId, 'matrix-bridge');
+      await applyAgentResult(db, principal, exploreWorkId, {
+        actionId, token: claim.token,
+        reply: 'We have a strong direction. The takeaway is that attention, not token cost, is the bottleneck — and the weekend sprint is the proof.',
+        brief: {
+          intended_outcome: 'A field guide to long-horizon agent projects, anchored in one weekend sprint.',
+          working_thesis: 'Attention, not token cost, is the bottleneck for long-horizon agents.',
+          audience: 'Engineers running multi-hour agent work.',
+          angle: 'One weekend sprint, reported honestly.',
+          evidence: ['the weekend sprint log'],
+        },
+        plan: {
+          goal: 'Write a field guide to long-horizon agent projects, anchored by one weekend sprint.',
+          rationale: 'The sprint shows the shape of the workflow without inventing results.',
+          steps: [
+            { title: 'Gather the source material', detail: 'Review the sprint report, the dictation, and the screenshots.' },
+            { title: 'Establish the narrative', detail: 'Lead with the bottleneck: attention, not token cost.' },
+            { title: 'Draft the article', detail: 'Preserve the first-hand voice and the weekend sprint as the anchor.' },
+            { title: 'Fact-check and refine', detail: 'Verify the numbers and distinguish model cost from wall-clock attention.' },
+          ],
+        },
+        state: 'awaiting_direction',
+      });
+    }
+  }
+} catch (e) { console.error('explore plan seed failed', e.message); }
+
 // ----------------------------------------------------------------- Workflows ---
 const nextMorning = new Date();
 nextMorning.setDate(nextMorning.getDate() + 1);
@@ -264,6 +317,9 @@ for (const [skill, workflow, label, result] of [
   ['curiosity-loop', 'explore', 'Curiosity Loop', 'other'],
   ['quick-wins', 'explore', 'Quick Wins', 'other'],
   ['papercut-finder', 'explore', 'Papercut Finder', 'other'],
+  // One genuinely long workflow name: the mobile header must truncate it, never
+  // widen the page or push the mode switcher off-screen.
+  ['deep-editorial-research-essay', 'explore', 'Deep Editorial Research Essay with Source Verification and Long-Form Drafting', 'other'],
 ]) {
   db.raw.prepare(`INSERT INTO obj_workflows
       (workspace_id, skill, workflow, label, description, path, result_kind, active, synced_at, version, content_hash)
@@ -400,7 +456,7 @@ function serveStatic(pathname, res) {
 
 const seeded = {
   artifactId: 'obsidian-value', artifactObjectId: art.id, second: second?.id || null,
-  workId, dispatches: dispatches.map((d) => d.slug),
+  workId, exploreWorkId, dispatches: dispatches.map((d) => d.slug),
   inbox: inboxItems.map((i) => i.object_id), runnerId, evaluation: seededEval,
 };
 

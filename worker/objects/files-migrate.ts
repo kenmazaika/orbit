@@ -10,6 +10,7 @@
 // Worker rollback sees the same world it left.
 
 import { first, all, run, batch, stmt, type Db } from './repo.ts';
+import { pinnedWorkInputVersions } from './work-inputs.ts';
 import { KINDS, nowIso, json } from './types.ts';
 import { assetBytes, type Principal } from './service.ts';
 import { ensureArtifactFolder } from './files-artifacts.ts';
@@ -291,17 +292,22 @@ export async function reconcileFiles(db: Db, principal: Principal) {
 export async function purgeFiles(db: Db, principal: Principal, env: any, opts: { dryRun?: boolean } = {}) {
   const ws = principal.workspaceId;
   const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const trashedFiles = await all(db,
+  const trashedFilesAll = await all(db,
     `SELECT id, data_json FROM obj_objects
       WHERE workspace_id = ? AND kind = ? AND deleted_at IS NOT NULL AND deleted_at < ?`, ws, FILE, cutoff);
   const trashedFolders = await all(db,
     `SELECT id FROM obj_objects
       WHERE workspace_id = ? AND kind = ? AND deleted_at IS NOT NULL AND deleted_at < ?`, ws, FOLDER, cutoff);
+  // A file whose version is pinned by a Work input manifest is a recorded input
+  // (§4.6.1): the purge path skips it, and its blob stays referenced.
+  const pinned = await pinnedWorkInputVersions(db, ws);
+  const trashedFiles = trashedFilesAll.filter((f: any) => !pinned.fileIds.has(String(f.id)));
 
   const plan = {
     files: trashedFiles.map((f: any) => f.id),
     folders: trashedFolders.map((f: any) => f.id),
     blobs: [] as string[],
+    pinned_kept: trashedFilesAll.filter((f: any) => pinned.fileIds.has(String(f.id))).map((f: any) => f.id),
   };
 
   const stillReferenced = new Set<string>();

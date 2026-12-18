@@ -23,6 +23,7 @@ import {
   artifactAttachments, resolveFeedbackFiles, markAttachmentsInRequest, attachmentIdsForRequest,
   detachFile as detachFileAttachment,
 } from './files-artifacts.ts';
+import { freezeWorkInputs } from './work-inputs.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -628,6 +629,17 @@ export async function claimAction(db: Db, principal: Principal, id: string, work
     if (exec) await updateInboxExecution(db, principal, exec.id, {
       status: 'running', attempt: Number(exec.attempt || 0) + 1, startedAt: at,
     });
+  }
+  // Execution start for a Work session with recorded inputs: the snapshot is
+  // frozen here (the first claimed work.* action) and never changes afterwards.
+  // A failure to freeze must not block the claim; the session still shows the
+  // manifest captured at creation.
+  if (String(action?.action || '').startsWith('work.') && action?.object_id) {
+    try {
+      await freezeWorkInputs(db, principal, String(action.object_id), id);
+    } catch (e: any) {
+      console.warn('work input freeze failed:', e?.message || e);
+    }
   }
   return {
     ok: true, id, token, claimedAt: at, leaseExpiresAt: lease,

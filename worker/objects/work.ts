@@ -8,7 +8,9 @@ import { completeAction, addRelation, updateObject, recordEvent, getInboxItem, r
 import type { Principal } from './service.ts';
 import { resolveWorkflow, listWorkflows } from './workflows.ts';
 import { buildContextPack, ensureHandoffForWork } from './context.ts';
-import { absoluteLink } from './origin.ts';
+import { absoluteLink, requestOrigin } from './origin.ts';
+import { resolveRef, isFilesError, getFile } from './files.ts';
+import { buildWorkInputs, describeWorkInputs, workInputsView, type WorkInputs } from './work-inputs.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -590,7 +592,7 @@ export async function workArtifactIdentityConflict(
   };
 }
 
-export async function createWork(db: Db, principal: Principal, input: any) {
+export async function createWork(db: Db, principal: Principal, input: any, ctx: { baseUrl?: string } = {}) {
   const genesis = input?.genesis && typeof input.genesis === 'object' ? input.genesis : null;
   const message = clean(input?.message || '', 20000).trim();
   if (!genesis && !message) return { error: 'genesis_or_message_required' as const };
@@ -604,10 +606,37 @@ export async function createWork(db: Db, principal: Principal, input: any) {
     }
   }
 
+  // A folder is an explicit input (ARCHITECTURE.md §4.6.1): resolve it against
+  // the live tree, walk it once and record the manifest. Starting Work never
+  // writes to the folder — the live folder stays exactly as the person left it.
+  const baseUrl = String(ctx.baseUrl || '').trim();
+  let folderInput: { folder_id: string; name: string; path: string } | null = null;
+  let folderInputs: WorkInputs | null = null;
+  if (genesis && String(genesis.type || '') === 'folder') {
+    const folderRef = String(genesis.ref || genesis.folder_id || input?.folder_id || '').trim();
+    if (!folderRef) return { error: 'folder_required' as const };
+    const resolved: any = await resolveRef(db, principal, { ref: folderRef, kind: 'folder' });
+    if (isFilesError(resolved)) {
+      if (resolved.error === 'not_found') return { error: 'folder_not_found' as const };
+      if (resolved.error === 'ambiguous') return { error: 'ambiguous_folder' as const, candidates: (resolved as any).candidates };
+      return { error: String(resolved.error) as any };
+    }
+    const built = await buildWorkInputs(db, principal, { folderIds: [resolved.id] });
+    if ('error' in built) return { error: built.error as any };
+    folderInputs = built.inputs;
+    folderInput = {
+      folder_id: folderInputs.folders[0].folder_id,
+      name: folderInputs.folders[0].name,
+      path: folderInputs.folders[0].path,
+    };
+  }
+
   const externalId = workId();
-  const title = clean(input?.title || genesis?.title || message.split('\n')[0] || 'Work session', 160).trim() || 'Work session';
+  const title = clean(input?.title || genesis?.title || (folderInput ? folderInput.name : '') || message.split('\n')[0] || 'Work session', 160).trim() || 'Work session';
   const at = nowIso();
-  const snapshot = genesis ? clean(genesis.snapshot || genesis.content || '', 60000) : '';
+  const snapshot = folderInputs
+    ? describeWorkInputs(folderInputs, { origin: baseUrl })
+    : (genesis ? clean(genesis.snapshot || genesis.content || '', 60000) : '');
   const mode = input?.mode === 'explore' ? 'explore' : 'guided';
   // A workflow is an installed skill name; it must exist in the synchronized
   // catalog for this workspace and match the mode's workflow type.
@@ -629,6 +658,9 @@ export async function createWork(db: Db, principal: Principal, input: any) {
   const genesisArtifact = genesis && String(genesis.type || '') === 'artifact' && genesisRef
     ? await resolveArtifact(db, principal, genesisRef)
     : null;
+  const genesisUrl = folderInput
+    ? absoluteLink(baseUrl, `/files/${folderInput.folder_id}`)
+    : String(genesis?.url || '');
   const data = {
     goal: clean(input?.goal || genesis?.summary || message, 4000),
     mode,
@@ -637,18 +669,28 @@ export async function createWork(db: Db, principal: Principal, input: any) {
     explore_workflow: mode === 'explore' && workflowRow ? workflowRow.skill : null,
     state: mode === 'explore' ? 'exploring' : 'preparing',
     genesis: genesis ? {
-      type: String(genesis.type || 'note'),
-      ref: String(genesis.ref || genesis.slug || ''),
-      title: String(genesis.title || title),
-      url: String(genesis.url || ''),
+      type: folderInput ? 'folder' : String(genesis.type || 'note'),
+      ref: folderInput ? folderInput.folder_id : String(genesis.ref || genesis.slug || ''),
+      title: folderInput ? folderInput.name : String(genesis.title || title),
+      url: genesisUrl,
       snapshot,
       snapshot_hash: await sha256Hex(snapshot),
       captured_at: at,
+      ...(folderInput ? {
+        folder_id: folderInput.folder_id,
+        folder_path: folderInput.path,
+        folder_files: folderInputs!.manifest.length,
+        manifest_hash: folderInputs!.manifest_hash,
+      } : {}),
       ...(genesisArtifact ? {
         artifact_id: genesisArtifact.id,
         base_revision_id: genesisArtifact.currentRevisionId || null,
       } : {}),
     } : { type: 'blank', ref: '', title, url: '', snapshot: message, snapshot_hash: await sha256Hex(message), captured_at: at },
+    // Explicit inputs: the manifest recorded at creation; frozen at execution
+    // start (first claimed work.* action) by freezeWorkInputs in claimAction.
+    inputs: folderInputs || null,
+    outputs: [],
     plan_id: null,
     active_action_id: null,
     feedback_pending: false,
@@ -886,6 +928,8 @@ export async function getWork(db: Db, principal: Principal, id: string) {
   const contextPack = handoffData?.artifact_id
     ? await buildContextPack(db, principal, String(handoffData.artifact_id))
     : null;
+  const inputs = await workInputsView(db, principal, session.data);
+  const outputs = Array.isArray(session.data.outputs) ? session.data.outputs : [];
   return {
     work: sessionView(row, awaitingReview),
     owner: { name: await ownerName(db, principal) },
@@ -899,7 +943,96 @@ export async function getWork(db: Db, principal: Principal, id: string) {
     lastAction: actionView(last),
     events: events.map((e) => ({ id: e.id, type: e.type, actor: e.actor, payload: parse(e.payload_json, {}), createdAt: e.created_at })),
     contextPack,
+    // §4.6: the recorded input snapshot (never the live folder) and the files
+    // execution produced.
+    inputs,
+    outputs,
   };
+}
+
+/**
+ * POST /work/:id/inputs — attach more folders/files to an existing session.
+ *
+ * Before execution starts the inputs are still open, so a later folder or file
+ * can be added. Once frozen at the first dispatch the manifest is the record of
+ * what the agent was given: attaching more is refused (`409 inputs_frozen`)
+ * unless a human explicitly re-freezes while no action is running
+ * (`409 action_active` otherwise). A re-freeze rebuilds the manifest from live
+ * state and leaves `frozen_at` null so the next dispatch pins the new versions.
+ */
+export async function postWorkInputs(db: Db, principal: Principal, id: string, input: any) {
+  const row = await sessionRow(db, principal, id);
+  if (!row) return { error: 'not_found' as const };
+  const session = hydrate(row)!;
+  if (['completed', 'cancelled'].includes(String(session.data.state))) return { error: 'work_closed' as const };
+  const existing: WorkInputs | null = session.data.inputs && typeof session.data.inputs === 'object'
+    ? (session.data.inputs as WorkInputs) : null;
+  const addFolders = Array.isArray(input?.folder_ids)
+    ? input.folder_ids.map((x: any) => String(x || '').trim()).filter(Boolean) : [];
+  const addFiles = Array.isArray(input?.file_ids)
+    ? input.file_ids.map((x: any) => String(x || '').trim()).filter(Boolean) : [];
+  const refreeze = input?.refreeze === true;
+  if (!addFolders.length && !addFiles.length && !refreeze) return { error: 'inputs_required' as const };
+  if (existing?.frozen_at && !refreeze) return { error: 'inputs_frozen' as const, frozen_at: existing.frozen_at };
+  if (existing?.frozen_at && refreeze) {
+    if (principal.kind !== 'user') return { error: 'forbidden' as const };
+    const actions = await actionsFor(db, principal, row.id);
+    const active = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a));
+    if (active) return { error: 'action_active' as const, action_id: active.id };
+  }
+
+  const folderIds: string[] = [];
+  for (const f of existing?.folders || []) if (f.folder_id) folderIds.push(String(f.folder_id));
+  for (const ref of addFolders) {
+    const resolved: any = await resolveRef(db, principal, { ref, kind: 'folder' });
+    if (isFilesError(resolved)) {
+      if (resolved.error === 'not_found') return { error: 'folder_not_found' as const };
+      if (resolved.error === 'ambiguous') return { error: 'ambiguous_folder' as const, candidates: (resolved as any).candidates };
+      return { error: String(resolved.error) as any };
+    }
+    folderIds.push(resolved.id);
+  }
+  const fileIds: string[] = [];
+  for (const f of existing?.file_ids || []) fileIds.push(String(f));
+  for (const ref of addFiles) {
+    const resolved: any = await resolveRef(db, principal, { ref, kind: 'file' });
+    if (isFilesError(resolved)) {
+      if (resolved.error === 'not_found') return { error: 'file_not_found' as const };
+      return { error: String(resolved.error) as any };
+    }
+    fileIds.push(resolved.id);
+  }
+
+  const built = await buildWorkInputs(db, principal, { folderIds, fileIds });
+  if ('error' in built) return { error: built.error };
+  const inputs: WorkInputs = { ...built.inputs, captured_at: nowIso(), frozen_at: null, frozen_by_action_id: null };
+  await touch(db, session, { inputs });
+  // The bridge builds its prompt from the session state, so a manifest change
+  // after creation is recorded as a system note (the prompt's conversation
+  // block) as well as in `inputs` — the agent reads pinned ids/versions, the
+  // person sees what was attached.
+  const lines = [
+    `Inputs updated for this session (${inputs.folders.length} folder${inputs.folders.length === 1 ? '' : 's'}, ${inputs.manifest.length} file${inputs.manifest.length === 1 ? '' : 's'}, manifest sha256 ${inputs.manifest_hash}).`,
+    ...inputs.folders.map((f) => `Folder: ${f.name} — ${f.path} (${f.folder_id})`),
+    ...inputs.file_ids.map((f) => `File: ${f}`),
+    'Pinned versions:',
+    ...inputs.manifest.map((e) => `- ${e.path} · ${e.file_id} · ${e.version_id || '(no version)'}`),
+    'These pinned versions are the input; the live folder may keep changing.',
+  ];
+  await appendMessage(db, principal, session, {
+    role: 'system', kind: 'inputs', text: lines.join('\n').slice(0, 6000),
+  });
+  await run(db,
+    `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+     VALUES (?, ?, ?, 'work.inputs', ?, ?, ?)`,
+    uuid(), principal.workspaceId, row.id, principal.id,
+    JSON.stringify({
+      added_folders: addFolders.length, added_files: addFiles.length,
+      folders: inputs.folders.map((f) => f.folder_id),
+      files: inputs.manifest.length, manifest_hash: inputs.manifest_hash,
+      refrozen: Boolean(existing?.frozen_at),
+    }), nowIso());
+  return { ok: true, inputs: await workInputsView(db, principal, { inputs }) };
 }
 
 export async function postWorkMessage(db: Db, principal: Principal, id: string, input: any) {
@@ -1640,6 +1773,49 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
     // read as approved by the UI and are left untouched. (D3)
   }
 
+  // Produced files: the agent names the Orbit files it wrote back (§4.6). They
+  // are recorded as outputs — separate from the input manifest — and linked to
+  // the session with a `produced` relationship. An unknown id is ignored rather
+  // than failing the whole result.
+  const outputRefs = Array.isArray(input?.outputs?.file_ids) ? input.outputs.file_ids : [];
+  if (outputRefs.length) {
+    const prior = Array.isArray((session as any)?.data?.outputs) ? (session as any).data.outputs : [];
+    const seen = new Set(prior.map((o: any) => `${o.file_id}|${o.version_id || ''}`));
+    const added: any[] = [];
+    const at = nowIso();
+    for (const ref of outputRefs.slice(0, 50)) {
+      const got: any = await getFile(db, principal, String(ref || '').trim());
+      if (!got || got.error || !got.file) continue;
+      const f = got.file;
+      const key = `${f.id}|${f.current_version_id || ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      added.push({
+        file_id: f.id, path: f.path, filename: f.filename,
+        version_id: f.current_version_id || null, content_hash: f.content_hash || null,
+        size: f.size ?? 0, mime: f.mime || 'application/octet-stream',
+        action_id: actionId || null, at,
+      });
+    }
+    if (added.length) {
+      patch.outputs = [...prior, ...added].slice(-100);
+      for (const o of added) {
+        await addRelation(db, principal, row.id, {
+          toObjectId: o.file_id, relation: 'produced',
+          metadata: {
+            action_id: actionId || null,
+            version_id: o.version_id,
+            manifest_hash: session.data.inputs?.manifest_hash || null,
+          },
+        });
+      }
+      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+        VALUES (?, ?, ?, 'work.outputs', ?, ?, ?)`,
+        uuid(), principal.workspaceId, row.id, principal.id,
+        JSON.stringify({ action_id: actionId || null, file_ids: added.map((o) => o.file_id) }), at);
+    }
+  }
+
   // ---- editorial draft: deliver, link, close — or stay open ------------------
   // A draft action's outcome is not prose, it is an artifact. Only a confirmed
   // delivery closes the Work. A failed write leaves the Work open and retryable:
@@ -1814,8 +1990,13 @@ export async function handleWorkApi(
   if (route === '/work' && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
     if (body.mode === 'explore' && env?.ORBIT_WORK_EXPLORE === 'false') return bad('explore_disabled', 403);
-    const result = await createWork(db, principal, body);
-    if ('error' in result) return bad(String((result as any).error));
+    const result = await createWork(db, principal, body, { baseUrl: requestOrigin(env, url) });
+    if ('error' in result) {
+      const code = String((result as any).error);
+      const status = code === 'folder_not_found' || code === 'file_not_found' ? 404
+        : (code === 'ambiguous_folder' ? 409 : 400);
+      return bad(code, status, result);
+    }
     return ok(result, 201);
   }
 
@@ -1831,6 +2012,21 @@ export async function handleWorkApi(
     const result = await postWorkMessage(db, principal, decodeURIComponent(messages[1]), body);
     if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 400);
     return ok(result, 201);
+  }
+
+  // Explicit inputs: attach folders/files to an existing session, or re-freeze a
+  // frozen snapshot while no action is running (§4.6).
+  const inputsRoute = route.match(/^\/work\/([^/]+)\/inputs$/);
+  if (inputsRoute && request.method === 'POST') {
+    let body: any; try { body = await request.json(); } catch { return bad('bad_json'); }
+    const result = await postWorkInputs(db, principal, decodeURIComponent(inputsRoute[1]), body);
+    if ('error' in result) {
+      const code = String((result as any).error);
+      const status = code === 'not_found' || code === 'folder_not_found' || code === 'file_not_found' ? 404
+        : (code === 'forbidden' ? 403 : (code === 'inputs_required' ? 400 : 409));
+      return bad(code, status, result);
+    }
+    return ok(result);
   }
 
   const modeRoute = route.match(/^\/work\/([^/]+)\/mode$/);

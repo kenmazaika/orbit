@@ -4,6 +4,7 @@ Status: **Artifacts and Inbox run on `obj_*` in production.** The Worker uses th
 The generic bridge consumes `obj_agent_actions` through `/api/v1/agent/actions`.
 
 Files (folders, files, versions, blobs, ZIP): [`files.md`](./files.md).
+Work input snapshots (start Work from a folder, frozen manifest): [`work-inputs.md`](./work-inputs.md).
 
 ## Baseline before migration
 

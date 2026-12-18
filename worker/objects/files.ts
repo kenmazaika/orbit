@@ -16,6 +16,7 @@ import {
   type FileKind,
 } from './file-types.ts';
 import { resolveBlobStore, blobStorageKey, blobStorageKind } from './blob-store.ts';
+import { pinnedWorkInputVersions } from './work-inputs.ts';
 
 const FOLDER = KINDS.folder;
 const FILE = KINDS.file;
@@ -660,6 +661,9 @@ async function pruneVersions(db: Db, workspaceId: string, fileId: string) {
   const keep = new Set<string>();
   rows.forEach((r: any, i: number) => { if (i < KEEP_EDIT_VERSIONS) keep.add(r.id); });
   for (const r of rows) if (r.source !== 'edit') keep.add(r.id);
+  // A version pinned by a Work input manifest is a recorded input: never pruned.
+  const pinned = await pinnedWorkInputVersions(db, workspaceId);
+  for (const r of rows) if (pinned.versionIds.has(String(r.id))) keep.add(r.id);
   const drop = rows.filter((r: any) => !keep.has(r.id)).map((r: any) => r.id);
   if (!drop.length) return;
   await batch(db, drop.map((vid) => stmt(db,
@@ -1127,7 +1131,10 @@ export async function readVersionBytes(db: Db, env: any, workspaceId: string, ve
 export async function getFileContent(db: Db, principal: Principal, env: any, id: string, opts: {
   versionId?: string | null;
 } = {}): Promise<{ file: Row; version: Row; bytes: Uint8Array; typeInfo: ReturnType<typeof typeInfoFor> } | FilesError> {
-  const row = await rowById(db, principal.workspaceId, id, FILE);
+  // An explicit version is an immutable recorded input (a Work manifest pins
+  // file_id + version_id), so it stays readable even after the live file is
+  // moved to the trash. Without a version only the live file is readable.
+  const row = await rowById(db, principal.workspaceId, id, FILE, Boolean(opts.versionId));
   if (!row) return fail('not_found', 404);
   const data = dataOf(row);
   const versionId = opts.versionId ? String(opts.versionId) : String(data.current_version_id || '');

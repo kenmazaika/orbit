@@ -19,7 +19,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeDb, seedLegacy, makeBlobStore } from '../tests/objects/d1-shim.mjs';
 import { handleObjectsApi } from '../worker/objects/api.ts';
-import { userPrincipal, ensureWorkspace, createObject, createRevision, addAsset } from '../worker/objects/service.ts';
+import { userPrincipal, ensureWorkspace, createObject, createRevision, addAsset, claimAction } from '../worker/objects/service.ts';
 import { createFolder, createTextFile, createBinaryFile } from '../worker/objects/files.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -243,6 +243,23 @@ const legacyAsset = await addAsset(db, principal, artDemo.id, {
   instruction: 'Uploaded before the Files migration',
 });
 
+/* ───────────────────────────────────────────────── workflow registry ────── */
+// Installed-workflow catalog rows (the synchronized skill catalog the Work
+// composer's selector reads). One artifact workflow + one explore workflow so
+// "start work with this folder" can pick from the existing registry.
+const wfAt = new Date().toISOString();
+const insertWorkflow = db.raw.prepare(
+  `INSERT OR REPLACE INTO obj_workflows
+     (workspace_id, skill, workflow, label, description, path, result_kind, active, synced_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+);
+insertWorkflow.run(WS, 'review-sprint', 'artifact', 'Review sprint',
+  'Reads the folder and proposes the next step', '/skills/review-sprint', 'other', wfAt);
+insertWorkflow.run(WS, 'working-draft', 'artifact', 'Working draft',
+  'Drafts a document from the inputs', '/skills/working-draft', 'revision', wfAt);
+insertWorkflow.run(WS, 'socratic-explore', 'explore', 'Socratic explore',
+  'Thinks an idea through before committing to it', '/skills/socratic-explore', 'other', wfAt);
+
 const seeded = {
   folders: {
     root: null, sprints: sprints.id, timely: timely.id, archive: archive.id,
@@ -288,6 +305,30 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/__files') {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, seeded }));
+      return;
+    }
+    // Test hook: claim the session's pending work.* action the way the bridge
+    // does, so a browser run can freeze the input snapshot at execution start
+    // without a live agent.
+    if (url.pathname === '/__claim' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const ref = String(body.workId || '');
+      const workRow = db.raw.prepare(
+        "SELECT id FROM obj_objects WHERE kind = 'orbit.work' AND deleted_at IS NULL AND (external_id = ? OR id = ?)",
+      ).get(ref, ref);
+      const action = workRow && db.raw.prepare(
+        "SELECT id FROM obj_agent_actions WHERE object_id = ? AND action LIKE 'work.%' AND status = 'pending' ORDER BY created_at ASC LIMIT 1",
+      ).get(workRow.id);
+      if (!action) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'no_pending_action' }));
+        return;
+      }
+      const claimed = await claimAction(db, principal, action.id, 'test-bridge');
+      res.writeHead(claimed.ok ? 200 : 409, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ...claimed, action_id: action.id }));
       return;
     }
     if (url.pathname.startsWith('/api/v1')) {

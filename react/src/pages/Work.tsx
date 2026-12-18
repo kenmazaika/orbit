@@ -1,7 +1,7 @@
 import React from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from '../api';
+import { api, filesApi } from '../api';
 import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readManual, readDecision } from '../lib';
 import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import NavMenu from '../components/NavMenu';
@@ -45,6 +45,25 @@ type WorkInteraction = {
   id: string; type: string; prompt: string; context?: string; state: string;
   options?: { id: string; label: string }[]; payload?: any; response?: any;
 };
+type WorkInputEntry = {
+  path: string; file_id: string; version_id?: string | null; content_hash?: string | null;
+  size?: number; mime?: string; folder_id?: string | null;
+};
+type WorkInputsView = {
+  folders: { folder_id: string; name: string; path: string; folders?: { id: string; path: string }[]; truncated?: boolean }[];
+  file_ids: string[];
+  manifest: WorkInputEntry[];
+  manifest_hash: string;
+  captured_at?: string | null;
+  frozen_at?: string | null;
+  frozen_by_action_id?: string | null;
+  frozen: boolean;
+  live?: { changed: boolean | null; manifest_hash?: string | null; files?: number | null; missing?: boolean };
+};
+type WorkOutput = {
+  file_id: string; path?: string; filename?: string; version_id?: string | null;
+  size?: number; mime?: string; action_id?: string | null; at?: string;
+};
 type WorkState = {
   work: WorkRow & {
     result?: any; results?: any[]; feedbackPending?: boolean; planId?: string;
@@ -60,6 +79,8 @@ type WorkState = {
   briefRevision?: number;
   activeAction?: { id: string; status: string; mode?: string; kind?: string | null; workflow?: string | null; createdAt?: string } | null;
   lastAction?: { id: string; status: string; reply?: string; error?: string; attempts?: number; maxAttempts?: number; nextAttemptAt?: string | null } | null;
+  inputs?: WorkInputsView | null;
+  outputs?: WorkOutput[];
 };
 
 type WorkDraft = {
@@ -93,6 +114,7 @@ function summaryOf(w: WorkRow): string {
 export function WorkList() {
   const nav = useNavigate();
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const [text, setText] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -100,21 +122,58 @@ export function WorkList() {
   const [mode, setMode] = React.useState<WorkMode>('guided');
   const [workflow, setWorkflow] = React.useState('');
   const exploreWfs = useWorkflowCatalog('explore');
+  const artifactWfs = useWorkflowCatalog('artifact');
   const { data, isLoading } = useWorkIndex();
 
+  // Work from a folder: the folder detail's "Start work with this folder" opens
+  // this same composer with the folder as an explicit input (`?folder=<id>`).
+  // The session is created when the person starts it — opening the composer
+  // never starts an agent run, and the folder stays live and editable.
+  const folderParam = params.get('folder') || '';
+  const folderQuery = useQuery({
+    queryKey: ['folder', folderParam],
+    queryFn: () => filesApi.folder(folderParam),
+    enabled: Boolean(folderParam),
+    retry: false,
+  });
+  const folder = folderQuery.data?.folder || null;
+  const folderMissing = folderQuery.isError;
+  const runWfs = mode === 'explore' ? exploreWfs : artifactWfs;
+
+  // Guided and Explore draw from different workflow types; a pick from the other
+  // registry is not valid for the mode being started.
+  React.useEffect(() => { setWorkflow(''); }, [mode]);
+
+  const clearFolder = () => {
+    const next = new URLSearchParams(params);
+    next.delete('folder');
+    setParams(next, { replace: true });
+  };
+
   const start = async () => {
-    if (!text.trim() || busy) return;
+    if (busy) return;
+    const instruction = text.trim();
+    if (!instruction && !folderParam) return;
     setBusy(true); setError('');
     try {
-      const res: any = await api('/work', {
-        method: 'POST',
-        body: JSON.stringify({ message: text.trim(), mode, idempotencyKey: crypto.randomUUID(),
-          ...(mode === 'explore' && workflow ? { workflow } : {}) }),
-      });
+      const res: any = folderParam
+        ? await filesApi.startWork({ id: folderParam, name: folder?.name || 'Folder' }, {
+            message: instruction, mode, workflow: workflow || undefined,
+          })
+        : await api('/work', {
+            method: 'POST',
+            body: JSON.stringify({ message: instruction, mode, idempotencyKey: crypto.randomUUID(),
+              ...(workflow ? { workflow } : {}) }),
+          });
       setText('');
       qc.invalidateQueries({ queryKey: ['work'] });
       nav(`/work/${res.work.id}`);
-    } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+    } catch (e: any) {
+      const code = e?.message || 'error';
+      setError(code === 'folder_not_found' ? 'That folder no longer exists.'
+        : code === 'invalid_workflow' ? 'That workflow is not installed on this connection.'
+          : `Could not start work (${code})`);
+    } finally { setBusy(false); }
   };
 
   const rows = data?.work || [];
@@ -127,29 +186,53 @@ export function WorkList() {
       <p className="intro-sub">Hand the agent an observation. It plans, works, and brings you in when your judgment matters.</p>
       <span className="wrule" aria-hidden="true" /></section>
 
-    <div className="work-new">
+    <div className={`work-new${folderParam ? ' work-new--folder' : ''}`}>
+      {folderParam && (
+        <div className="work-input" aria-label="Folder input">
+          <span className="work-input-kicker">Input</span>
+          {folder ? (
+            <Link className="work-input-chip" to={`/files/${encodeURIComponent(folder.id)}`}
+              title="Open the live folder — it stays editable while work runs">
+              <span className="work-input-kind">Folder</span>
+              <span className="work-input-name">{folder.name}</span>
+              <span className="work-input-meta">{folder.file_count} file{folder.file_count === 1 ? '' : 's'} · live</span>
+            </Link>
+          ) : folderMissing ? (
+            <span className="work-input-chip work-input-chip--missing">This folder is no longer available.</span>
+          ) : (
+            <span className="work-input-chip work-input-chip--loading">Loading folder…</span>
+          )}
+          <button type="button" className="work-input-clear" onClick={clearFolder} aria-label="Remove folder input">×</button>
+        </div>
+      )}
       <div className="work-controls">
         <div className="work-mode-pick" role="group" aria-label="Work mode">
           <button type="button" className={mode === 'guided' ? 'on' : ''} aria-pressed={mode === 'guided'} onClick={() => setMode('guided')}>Guided</button>
           <button type="button" className={mode === 'explore' ? 'on' : ''} aria-pressed={mode === 'explore'} onClick={() => setMode('explore')}>Explore</button>
         </div>
-        {mode === 'explore' && exploreWfs.length > 0 && <>
+        {runWfs.length > 0 && <>
           <span className="work-controls-sep" aria-hidden="true" />
           <label className="work-wf">
             <span className="work-wf-label">Workflow</span>
-            <select className="work-wf-pick" value={workflow} onChange={(e) => setWorkflow(e.target.value)} aria-label="Explore workflow">
+            <select className="work-wf-pick" value={workflow} onChange={(e) => setWorkflow(e.target.value)}
+              aria-label={mode === 'explore' ? 'Explore workflow' : 'Workflow'}>
               <option value="">Default</option>
-              {exploreWfs.map((w) => <option key={w.skill} value={w.skill}>{w.label}</option>)}
+              {runWfs.map((w) => <option key={w.skill} value={w.skill}>{w.label}</option>)}
             </select>
           </label>
         </>}
       </div>
-      <textarea rows={2} placeholder={mode === 'explore' ? "What’s on your mind? Dictate an idea, question, or rough thought…" : "Start from a rough idea, a note, or a problem…"} value={text}
+      <textarea rows={2}
+        placeholder={folderParam
+          ? "What should the agent do with this folder? Or leave it blank to let it read the folder and propose…"
+          : mode === 'explore' ? "What’s on your mind? Dictate an idea, question, or rough thought…" : "Start from a rough idea, a note, or a problem…"}
+        value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') start(); }} />
       <div className="work-new-row"><span className="work-hint">⌘↵ to start</span><span className="spacer" />
-        <button className="primary" type="button" onClick={start} disabled={busy || !text.trim()}>{busy ? 'Starting…' : (mode === 'explore' ? 'Start explore' : 'Start work')}</button></div>
-      {error && <p className="work-error">{error}</p>}
+        <button className="primary" type="button" onClick={start} disabled={busy || (!text.trim() && !folderParam)}>
+          {busy ? 'Starting…' : (mode === 'explore' ? 'Start explore' : 'Start work')}</button></div>
+      {error && <p className="work-error" role="alert">{error}</p>}
     </div>
     <div className="feed work-feed">
       {isLoading ? <p className="empty">Loading…</p> : visible.length === 0 ? <p className="empty">{closed.length ? 'No open sessions. Use “Show completed” to see closed ones.' : 'No sessions yet. Start one above, or press “Work on this” on a note.'}</p> :
@@ -537,6 +620,97 @@ function InteractionCard({ item, onRespond, onCustom, busy }: { item: WorkIntera
   </section>;
 }
 
+function bytesLabel(n?: number) {
+  const v = Number(n || 0);
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${v} B`;
+}
+
+// The recorded input snapshot (§4.6.1): folder + pinned file versions as they
+// were when execution started. It is deliberately separate from the live folder
+// (linked, never re-read) and from the files execution produced.
+function InputsPanel({ id, inputs, outputs, busy, onChanged, onNotice }: {
+  id: string;
+  inputs?: WorkInputsView | null;
+  outputs?: WorkOutput[];
+  busy: boolean;
+  onChanged: () => void;
+  onNotice: (text: string) => void;
+}) {
+  const [ref, setRef] = React.useState('');
+  const [adding, setAdding] = React.useState(false);
+  const hasInputs = Boolean(inputs && (inputs.folders.length || inputs.manifest.length));
+  const hasOutputs = Boolean(outputs && outputs.length);
+  if (!hasInputs && !hasOutputs) return null;
+  const frozen = Boolean(inputs?.frozen_at);
+  const live = inputs?.live;
+  const addInput = async () => {
+    const value = ref.trim();
+    if (!value || adding) return;
+    setAdding(true);
+    try {
+      const body = value.startsWith('file_') ? { file_ids: [value] } : { folder_ids: [value] };
+      await api(`/work/${encodeURIComponent(id)}/inputs`, { method: 'POST', body: JSON.stringify(body) });
+      setRef('');
+      onChanged();
+    } catch (e: any) {
+      onNotice(e?.message === 'inputs_frozen' ? 'The input snapshot is frozen — execution already started from it.'
+        : e?.message === 'folder_not_found' ? 'No folder with that ID in this workspace.'
+          : e?.message === 'file_not_found' ? 'No file with that ID in this workspace.'
+            : `Could not add input (${e?.message || 'error'})`);
+    } finally { setAdding(false); }
+  };
+  return <section className="winputs" aria-label="Input snapshot">
+    {hasInputs && inputs && <>
+      <div className="winputs-head">
+        <span className="winputs-kicker">Input snapshot</span>
+        {frozen
+          ? <span className="winputs-state frozen">Frozen · {fmtDateTime(inputs.frozen_at)}</span>
+          : <span className="winputs-state open">Recorded at start · freezes when the agent picks this up</span>}
+      </div>
+      {inputs.folders.map((f) => <div className="winputs-folder" key={f.folder_id}>
+        <Link className="winputs-folder-link" to={`/files/${encodeURIComponent(f.folder_id)}`}>{f.path || f.name}</Link>
+        <span className="winputs-live">live folder · stays editable</span>
+      </div>)}
+      {inputs.file_ids.map((fid) => <div className="winputs-folder" key={fid}>
+        <Link className="winputs-folder-link mono" to={`/files/${encodeURIComponent(fid)}/edit`}>{fid}</Link>
+        <span className="winputs-live">file</span>
+      </div>)}
+      <p className="winputs-meta">
+        <span>{inputs.manifest.length} file{inputs.manifest.length === 1 ? '' : 's'} pinned</span>
+        <span className="sep">·</span>
+        <span>manifest <span className="mono">{inputs.manifest_hash.slice(0, 12)}</span></span>
+        {live?.missing && <span className="winputs-changed"> · The live folder is gone; this snapshot stays as recorded.</span>}
+        {!live?.missing && live?.changed === true && <span className="winputs-changed"> · The live folder has changed since this snapshot; the snapshot stays as recorded.</span>}
+      </p>
+      <details className="winputs-list">
+        <summary>Manifest ({inputs.manifest.length} file{inputs.manifest.length === 1 ? '' : 's'})</summary>
+        <ul>
+          {inputs.manifest.map((e) => <li key={e.file_id}>
+            <Link className="winputs-path mono" to={`/files/${encodeURIComponent(e.file_id)}/edit`}>{e.path}</Link>
+            <span className="winputs-entry-meta">{bytesLabel(e.size)} · {e.mime}{e.version_id ? <> · <span className="mono">{e.version_id}</span></> : null}</span>
+          </li>)}
+        </ul>
+      </details>
+      {!frozen && <form className="winputs-add" onSubmit={(e) => { e.preventDefault(); addInput(); }}>
+        <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="Add a folder or file ID…"
+          aria-label="Folder or file ID" />
+        <button type="submit" disabled={busy || adding || !ref.trim()}>{adding ? 'Adding…' : 'Add input'}</button>
+      </form>}
+    </>}
+    {hasOutputs && outputs && <div className="winputs-outputs">
+      <span className="winputs-kicker">Produced by this session</span>
+      <ul>
+        {outputs.map((o) => <li key={`${o.file_id}:${o.version_id || ''}`}>
+          <Link className="winputs-path mono" to={`/files/${encodeURIComponent(o.file_id)}/edit`}>{o.path || o.filename || o.file_id}</Link>
+          <span className="winputs-entry-meta">{bytesLabel(o.size)} · {o.mime}</span>
+        </li>)}
+      </ul>
+    </div>}
+  </section>;
+}
+
 export default function WorkThread() {
   const { id = '' } = useParams();
   const qc = useQueryClient();
@@ -778,6 +952,7 @@ export default function WorkThread() {
             {(w.genesis as any).captured_at ? ` · captured ${fmtDate((w.genesis as any).captured_at)}` : ''}
           </>}
         </p>
+        <InputsPanel id={id} inputs={s.inputs} outputs={s.outputs} busy={busy} onChanged={refresh} onNotice={setNotice} />
         {s.brief?.content && <BriefCard brief={s.brief} />}
         {explore && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
         <ChatList>

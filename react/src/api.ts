@@ -195,12 +195,18 @@ export const filesApi = {
   },
   zipUrl: (folderId: string) => `${API}/folders/${encodeURIComponent(folderId)}/zip`,
 
-  /** §4.6 work-start contract: card 08 adds the server-side folder manifest. */
-  startWork: (folder: { id: string; name: string }) =>
+  /** §4.6 work-from-folder: the folder is the explicit genesis input. The
+   *  server records the input manifest (folder + pinned file versions) and
+   *  freezes it when execution starts; the live folder is never modified. */
+  startWork: (folder: { id: string; name: string }, opts: {
+    message?: string; mode?: 'guided' | 'explore'; workflow?: string;
+  } = {}) =>
     api('/work', {
       method: 'POST',
       body: JSON.stringify({
-        message: `Working from the Orbit folder ${folder.name} (${folder.id}).`,
+        message: opts.message || '',
+        mode: opts.mode || 'guided',
+        ...(opts.workflow ? { workflow: opts.workflow } : {}),
         title: folder.name,
         genesis: { type: 'folder', ref: folder.id, title: folder.name },
         idempotencyKey: `folder-work:${folder.id}:${Date.now()}`,

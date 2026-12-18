@@ -449,3 +449,69 @@ select.work-wf-select { height: 32px; box-sizing: border-box; padding: 0 26px 0 
   .anew input, .anew button { min-height: 44px; }
   .atabs button { min-height: 44px; }
 }
+
+/* ───────────────────────────────────────────── work from a folder (card 08) ── */
+
+/* Folder input chip in the Work composer: the folder is an explicit input, and
+   the chip links to the live folder — it never replaces or freezes it here. */
+.work-input { display:flex; align-items:center; gap:8px; min-width:0; margin:0 0 9px; flex-wrap:wrap; }
+.work-input-kicker { font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:#8b8b93; flex:0 0 auto; }
+.work-input-chip {
+  display:inline-flex; align-items:center; gap:7px; min-width:0; max-width:100%;
+  border:1px solid rgba(109,53,197,.28); background:rgba(109,53,197,.06); color:#3d1f73;
+  border-radius:9px; padding:5px 9px; font:inherit; font-size:.74rem; text-decoration:none;
+}
+a.work-input-chip:hover { border-color:rgba(109,53,197,.5); background:rgba(109,53,197,.1); }
+.work-input-kind { font-size:9px; letter-spacing:.1em; text-transform:uppercase; color:var(--purple,#6D35C5); flex:0 0 auto; }
+.work-input-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.work-input-meta { font-size:.66rem; color:#6b5b86; white-space:nowrap; flex:0 0 auto; }
+.work-input-chip--missing { border-color:rgba(180,35,35,.3); background:rgba(180,35,35,.06); color:#8c1d1d; }
+.work-input-chip--loading { border-color:rgba(0,0,0,.12); background:#faf9f8; color:#6b7280; }
+.work-input-clear {
+  appearance:none; border:0; background:transparent; color:#6b7280; font:inherit; font-size:1rem;
+  line-height:1; width:28px; height:28px; border-radius:50%; cursor:pointer; flex:0 0 auto;
+}
+.work-input-clear:hover { background:rgba(0,0,0,.06); color:#111; }
+.work-input-clear:focus-visible { outline:2px solid var(--violet); outline-offset:1px; }
+
+/* Input snapshot panel in the Work thread: recorded inputs (frozen), the live
+   folder as a link, and the files the session produced — three distinct things. */
+.winputs {
+  border:1px solid rgba(21,20,24,.1); border-radius:12px; background:#fdfcfa;
+  padding:11px 12px; margin:0 0 14px; font-size:.78rem; color:#26242a;
+}
+.winputs-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+.winputs-kicker { font-size:9px; letter-spacing:.12em; text-transform:uppercase; color:#8b8b93; }
+.winputs-state { font-size:.7rem; color:#6b7280; }
+.winputs-state.frozen { color:#2f6b48; font-weight:600; }
+.winputs-state.open { color:#8a6a12; }
+.winputs-folder { display:flex; align-items:center; gap:8px; min-width:0; margin:2px 0; flex-wrap:wrap; }
+.winputs-folder-link { color:#3d1f73; font-weight:600; text-decoration:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.winputs-folder-link:hover { text-decoration:underline; }
+.winputs-live { font-size:.66rem; color:#8b8b93; white-space:nowrap; }
+.winputs-meta { margin:6px 0 0; color:#5b5960; font-size:.72rem; }
+.winputs-meta .sep { margin:0 6px; color:#b6b2b8; }
+.winputs-changed { color:#8a5a12; }
+.winputs-list { margin:7px 0 0; }
+.winputs-list summary { cursor:pointer; font-size:.72rem; color:#3d1f73; font-weight:600; }
+.winputs-list ul, .winputs-outputs ul { list-style:none; margin:6px 0 0; padding:0; }
+.winputs-list li, .winputs-outputs li { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; padding:3px 0; border-top:1px solid rgba(21,20,24,.06); }
+.winputs-path { font-size:.7rem; color:#26242a; text-decoration:none; word-break:break-all; }
+a.winputs-path:hover { text-decoration:underline; }
+.winputs-entry-meta { font-size:.64rem; color:#8b8b93; }
+.winputs-add { display:flex; gap:6px; margin-top:9px; }
+.winputs-add input {
+  flex:1 1 auto; min-width:0; height:32px; box-sizing:border-box; padding:0 9px;
+  border:1px solid rgba(21,20,24,.16); border-radius:8px; font:inherit; font-size:.74rem; background:#fff;
+}
+.winputs-add button {
+  appearance:none; height:32px; padding:0 11px; border:1px solid rgba(21,20,24,.16); border-radius:8px;
+  background:#fff; color:#151418; font:inherit; font-size:.72rem; font-weight:600; cursor:pointer; flex:0 0 auto;
+}
+.winputs-add button:disabled { opacity:.5; cursor:default; }
+.winputs-add input:focus-visible, .winputs-add button:focus-visible { outline:2px solid var(--violet); outline-offset:1px; }
+.winputs-outputs { margin-top:10px; padding-top:8px; border-top:1px solid rgba(21,20,24,.08); }
+@media (max-width: 1023px) {
+  .winputs-add input, .winputs-add button { min-height:44px; font-size:16px; }
+  .work-input-clear { width:44px; height:44px; }
+}

@@ -494,20 +494,35 @@ test('full-screen image preview opens from an image row, navigates between image
 
 /* ─────────────────────────────────────────────────────── start work flow ── */
 
-test('Start work with this folder creates a Work session from the folder and navigates to it', { skip }, async () => {
+test('Start work with this folder opens the Work composer with the folder as input and creates the session on Start', { skip }, async () => {
   const page = await newPage(390);
   await open(page, `/files/${seeded.folders.timely}`, '.files-sec');
   await page.evaluate(() => document.querySelector('.files-startwork').click());
+  // The existing Work experience, with the folder as an explicit input — the
+  // session is not created merely by opening the composer.
+  await page.waitForFunction(() => location.pathname === '/work' && Boolean(new URLSearchParams(location.search).get('folder')), { timeout: 15000 });
+  await page.waitForSelector('.work-input-chip .work-input-name', { timeout: 8000 });
+  assert.equal(await text(page, '.work-input-chip .work-input-name'), 'Timely Rain');
+  const before = await api('/work');
+  assert.ok(!(before.work || []).some((w) => w.genesis && w.genesis.type === 'folder' && w.genesis.ref === seeded.folders.timely),
+    'opening the composer must not create a Work session');
+  await page.type('.work-new textarea', 'Review the sprint folder and propose the next step.');
+  await page.evaluate(() => Array.from(document.querySelectorAll('.work-new-row button')).find((b) => /Start work/.test(b.textContent || '')).click());
   await page.waitForFunction(() => /^\/work\/.+/.test(location.pathname), { timeout: 15000 });
   const workPath = await page.evaluate(() => location.pathname);
   await settle(page);
   const body = await page.evaluate(() => document.body.innerText);
-  assert.ok(!/Couldn’t start work|Could not start/i.test(body), `work start failed: ${body.slice(0, 200)}`);
-  // The session records the folder as its genesis — the §4.6 contract, manifest added by card 08.
+  assert.ok(!/Could not start work|Couldn’t start work/i.test(body), `work start failed: ${body.slice(0, 200)}`);
+  // The session records the folder as its genesis and its input manifest (§4.6).
   const list = await api('/work');
   const session = (list.work || []).find((w) => w.genesis && w.genesis.type === 'folder' && w.genesis.ref === seeded.folders.timely);
   assert.ok(session, 'no work session with genesis.type=folder and the folder id as ref');
   assert.equal(workPath, `/work/${session.id}`);
+  const detail = await api(`/work/${session.id}`);
+  assert.equal(detail.inputs.folders[0].folder_id, seeded.folders.timely);
+  const listed = await api(`/files?folder_id=${seeded.folders.timely}&limit=100`);
+  assert.ok(detail.inputs.manifest.length >= 6, 'the manifest lists the folder files');
+  assert.ok(detail.inputs.manifest.some((e) => e.file_id === listed.files[0].id), 'manifest entries are the folder files');
   await page.close();
 });
 

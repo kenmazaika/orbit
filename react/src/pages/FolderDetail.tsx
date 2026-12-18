@@ -17,10 +17,11 @@ import {
  * Everything else — rename, move, ZIP, delete — sits behind the overflow so the
  * page still invites accumulating context rather than managing it.
  *
- * Start work with this folder posts the documented §4.6 genesis contract
- * (`POST /work` with `genesis:{type:'folder', ref}`); card 08 adds the server
- * side manifest freeze — until then the session is created with the folder id
- * as its genesis ref and no frozen manifest. */
+ * "Start work with this folder" opens the existing Work experience
+ * (`/work?folder=<id>`): instruction entry + workflow selection, with the folder
+ * as an explicit input. The session is created when the person starts it; the
+ * server records the input manifest and freezes it at execution start. Opening
+ * this page or editing the folder never starts an agent run. */
 
 const VIEW_KEY = 'orbit:files:view';
 
@@ -39,8 +40,6 @@ export default function FolderDetail() {
   const [dlgBusy, setDlgBusy] = React.useState(false);
   const [dlgError, setDlgError] = React.useState('');
   const [preview, setPreview] = React.useState<number | null>(null);
-  const [workBusy, setWorkBusy] = React.useState(false);
-  const [workErr, setWorkErr] = React.useState('');
   const fileInput = React.useRef<HTMLInputElement | null>(null);
 
   const { data, isLoading, error } = useQuery({
@@ -103,19 +102,11 @@ export default function FolderDetail() {
     finally { setDlgBusy(false); }
   };
 
-  const startWork = async () => {
-    if (!folder || workBusy) return;
-    setWorkBusy(true); setWorkErr('');
-    try {
-      const res = await filesApi.startWork({ id: folder.id, name: folder.name });
-      const workId = res?.work?.id || (res?.work as any)?.external_id || '';
-      if (!workId) throw new Error('work_not_created');
-      qc.invalidateQueries({ queryKey: ['work'] });
-      nav(`/work/${encodeURIComponent(workId)}`);
-    } catch (e: any) {
-      setWorkErr(e?.message === 'folder_not_found' ? 'This folder no longer exists.'
-        : `Couldn’t start work (${e?.message || 'error'})`);
-    } finally { setWorkBusy(false); }
+  // Leads into the existing Work experience with this folder as an explicit
+  // input; the session (and its input snapshot) is created there, on Start.
+  const startWork = () => {
+    if (!folder) return;
+    nav(`/work?folder=${encodeURIComponent(folder.id)}`);
   };
 
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -299,12 +290,11 @@ export default function FolderDetail() {
       </section>
 
       <div className="files-startwork-wrap">
-        <button type="button" className="files-startwork" onClick={startWork} disabled={workBusy}>
+        <button type="button" className="files-startwork" onClick={startWork}>
           <Icons.play className="files-startwork-play" />
-          <span>{workBusy ? 'Starting work…' : 'Start work with this folder'}</span>
+          <span>Start work with this folder</span>
           <Icons.arrowRight className="files-startwork-arrow" />
         </button>
-        {workErr && <p className="files-err" role="alert">{workErr}</p>}
       </div>
 
       {newMdOpen && (

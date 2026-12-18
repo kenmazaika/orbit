@@ -14,8 +14,12 @@ import WorkflowSetup from './pages/WorkflowSetup';
 import WorkflowManage from './pages/WorkflowManage';
 import WorkflowGuide from './pages/WorkflowGuide';
 import Dock from './components/Dock';
-import { MastheadNav } from './components/PrimaryNav';
+import { MastheadNav, FilesNavButton } from './components/PrimaryNav';
 import NavMenu from './components/NavMenu';
+import Files from './pages/Files';
+import FolderDetail from './pages/FolderDetail';
+import FileEditor from './pages/FileEditor';
+import './files.css';
 
 function Layout({ children }: { children: React.ReactNode }) {
   const { pathname } = useLocation();
@@ -32,6 +36,7 @@ function Layout({ children }: { children: React.ReactNode }) {
           <span className="brand-word">Orbit</span>
         </Link>
         <MastheadNav />
+        <FilesNavButton />
         <NavMenu />
         <span className="private-pill">Private</span>
       </div></header>
@@ -60,6 +65,9 @@ export default function App() {
         <Route path="/report/:slug" element={<ReportPage />} />
         <Route path="/notes/:slug" element={<NotePage />} />
         <Route path="/artifacts" element={<Artifacts />} />
+        <Route path="/files" element={<Files />} />
+        <Route path="/files/:id" element={<FolderDetail />} />
+        <Route path="/files/:id/edit" element={<FileEditor />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/work" element={<WorkList />} />
         <Route path="/settings" element={<Settings />} />

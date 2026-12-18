@@ -69,3 +69,18 @@ export function MastheadNav({ className = '' }: { className?: string }) {
     ))}
   </nav>;
 }
+
+/** Files is a fifth destination that is deliberately NOT a fifth dock tab: the
+ *  four bottom tabs stay Feed / Inbox / Artifacts / Work, and Files lives in the
+ *  global masthead as a folder icon on every major surface. The active state is
+ *  the purple accent (aria-current="page" from NavLink + the .filesnav-btn CSS). */
+export function FilesNavButton({ className = '' }: { className?: string }) {
+  return (
+    <NavLink to="/files" className={`filesnav-btn ${className}`.trim()} aria-label="Files" title="Files">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+        <path d="M3.5 7.2A1.7 1.7 0 0 1 5.2 5.5h4.1l2 2.2h7.5a1.7 1.7 0 0 1 1.7 1.7v8.4a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7z" />
+      </svg>
+      <span className="visually-hidden">Files</span>
+    </NavLink>
+  );
+}

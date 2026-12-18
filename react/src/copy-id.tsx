@@ -48,6 +48,12 @@ async function writeClipboard(value: string) {
   legacyCopy(value);
 }
 
+/** Same clipboard policy as the Copy ID control, for callers that already have a
+ *  confirmation of their own (the Files overflow menus). */
+export function copyText(value: string): Promise<void> {
+  return writeClipboard(String(value));
+}
+
 export function CopyId({ id, kind = 'object', className = '', label }: {
   /** The canonical object id. Falsy renders nothing (an unloaded row has no id to copy). */
   id?: string | null;

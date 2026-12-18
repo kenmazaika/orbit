@@ -80,3 +80,157 @@ export type ContentNote = {
   body: string; minutes: number;
 };
 export type ContentReport = ContentNote & { summary?: string };
+
+/* ════════════════════════════════════════════════════════════════════════════
+   FILES — card 05 (react/src/pages/Files.tsx, FolderDetail.tsx, FileEditor.tsx)
+   Shapes mirror ARCHITECTURE.md §4.2–§4.4 and worker/objects/files.ts views.
+   Later cards (06/07/09/10) append their own helpers BELOW this banner.
+   ════════════════════════════════════════════════════════════════════════════ */
+
+export type FileKind = 'markdown' | 'text' | 'image' | 'pdf' | 'data' | 'document' | 'binary';
+
+export type FolderRec = {
+  id: string; kind: 'folder'; name: string; parent_id: string | null; position: number;
+  artifact_id: string | null; path: string; file_count: number; folder_count: number;
+  updated_at: string; created_at: string;
+};
+
+export type FileRec = {
+  id: string; kind: 'file'; filename: string; folder_id: string | null; path: string;
+  mime: string; file_kind: FileKind; text: boolean; size: number;
+  content_hash: string; etag: string; current_version_id: string | null;
+  current_version: number | null; artifact_id: string | null; position: number;
+  created_at: string; updated_at: string;
+};
+
+export type FileVersion = {
+  id: string; version: number; content_hash: string; size: number; mime: string;
+  text: boolean; source: string; actor: string | null; base_version_id: string | null;
+  created_at: string;
+};
+
+export type Crumb = { id: string; name: string };
+
+export type FilesListing = {
+  folder: FolderRec | null; path: Crumb[]; folders: FolderRec[]; files: FileRec[];
+  limit: number; offset: number; total: number; next_offset: number | null;
+};
+
+export type FolderDetailData = {
+  folder: FolderRec; path: Crumb[]; folders: FolderRec[]; files: FileRec[];
+  artifact: { id: string; title: string } | null;
+};
+
+export type FileSearchHit = {
+  kind: 'folder' | 'file'; id: string; name: string; path: string;
+  mime?: string; size?: number; updated_at?: string;
+};
+
+/** GET /files/:id/content is bytes, never JSON — its own reader. */
+export async function apiText(path: string): Promise<string> {
+  const res = await fetch(API + path, { credentials: 'same-origin' });
+  if (res.status === 401) throw Object.assign(new Error('unauthorized'), { status: 401 });
+  if (!res.ok) {
+    let body: any = null;
+    try { body = await res.json(); } catch { /* a plain-text error body */ }
+    throw Object.assign(new Error(body?.error || `HTTP ${res.status}`), { status: res.status, body });
+  }
+  return res.text();
+}
+
+const FILE_URL = (id: string) => `${API}/files/${encodeURIComponent(id)}/content`;
+
+export const filesApi = {
+  /** GET /files?folder_id= — null/undefined lists the root. */
+  contents: (folderId?: string | null, opts: { limit?: number; offset?: number; sort?: 'manual' | 'name' | 'updated' } = {}) => {
+    const q = new URLSearchParams();
+    q.set('folder_id', folderId || 'root');
+    if (opts.limit) q.set('limit', String(opts.limit));
+    if (opts.offset) q.set('offset', String(opts.offset));
+    if (opts.sort) q.set('sort', opts.sort);
+    return api(`/files?${q.toString()}`) as Promise<FilesListing>;
+  },
+  recent: (limit = 20) => api(`/files/recent?limit=${limit}`) as Promise<{ files: FileRec[] }>,
+  search: (q: string, limit = 20) =>
+    api(`/files/search?q=${encodeURIComponent(q)}&limit=${limit}`) as Promise<{ results: FileSearchHit[]; total: number; next_offset: number | null }>,
+  folder: (id: string) => api(`/folders/${encodeURIComponent(id)}`) as Promise<FolderDetailData>,
+
+  createFolder: (name: string, parentId: string | null) =>
+    api('/folders', { method: 'POST', body: JSON.stringify({ name, parent_id: parentId }) }) as Promise<{ folder: FolderRec }>,
+  renameFolder: (id: string, name: string) =>
+    api(`/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ name }) }) as Promise<{ folder: FolderRec }>,
+  moveFolder: (id: string, parentId: string | null) =>
+    api(`/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ parent_id: parentId }) }) as Promise<{ folder: FolderRec }>,
+  deleteFolder: (id: string) =>
+    api(`/folders/${encodeURIComponent(id)}?recursive=1`, { method: 'DELETE' }) as Promise<{ ok: boolean; deleted_files: number; deleted_folders: number }>,
+  restoreFolder: (id: string) =>
+    api(`/folders/${encodeURIComponent(id)}/restore`, { method: 'POST' }) as Promise<{ folder: FolderRec; restored_files: number }>,
+
+  /** POST /files — text kind (JSON body). */
+  createMarkdown: (folderId: string | null, filename: string, content: string) =>
+    api('/files', { method: 'POST', body: JSON.stringify({ folder_id: folderId || 'root', filename, content, mime: 'text/markdown' }) }) as Promise<{ file: FileRec; version: FileVersion }>,
+  file: (id: string) => api(`/files/${encodeURIComponent(id)}`) as Promise<{ file: FileRec }>,
+  fileText: (id: string) => apiText(`/files/${encodeURIComponent(id)}/content`),
+  renameFile: (id: string, filename: string) =>
+    api(`/files/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ filename }) }) as Promise<{ file: FileRec }>,
+  moveFile: (id: string, folderId: string | null) =>
+    api(`/files/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ folder_id: folderId }) }) as Promise<{ file: FileRec }>,
+  deleteFile: (id: string) =>
+    api(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' }) as Promise<{ ok: boolean; id: string }>,
+  restoreFile: (id: string) =>
+    api(`/files/${encodeURIComponent(id)}/restore`, { method: 'POST' }) as Promise<{ file: FileRec }>,
+
+  contentUrl: (id: string, opts: { download?: boolean; version?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.download) q.set('download', '1');
+    if (opts.version) q.set('version', opts.version);
+    const s = q.toString();
+    return FILE_URL(id) + (s ? `?${s}` : '');
+  },
+  zipUrl: (folderId: string) => `${API}/folders/${encodeURIComponent(folderId)}/zip`,
+
+  /** §4.6 work-start contract: card 08 adds the server-side folder manifest. */
+  startWork: (folder: { id: string; name: string }) =>
+    api('/work', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: `Working from the Orbit folder ${folder.name} (${folder.id}).`,
+        title: folder.name,
+        genesis: { type: 'folder', ref: folder.id, title: folder.name },
+        idempotencyKey: `folder-work:${folder.id}:${Date.now()}`,
+      }),
+    }) as Promise<{ work: { id: string; external_id?: string } }>,
+};
+
+/**
+ * POST /files as multipart/form-data, with real upload progress.
+ * `api()` cannot be used: it forces a JSON content-type and the boundary must be
+ * generated by the browser. XHR is the only transport that reports upload bytes.
+ */
+export function uploadFile(
+  file: File,
+  folderId: string | null,
+  opts: { onProgress?: (fraction: number) => void; idempotencyKey?: string } = {},
+): Promise<{ file: FileRec; version: FileVersion }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', API + '/files');
+    xhr.withCredentials = true;
+    if (opts.idempotencyKey) xhr.setRequestHeader('idempotency-key', opts.idempotencyKey);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) opts.onProgress?.(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let body: any = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* non-JSON failure */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+      else reject(Object.assign(new Error(body?.error || `HTTP ${xhr.status}`), { status: xhr.status, body }));
+    };
+    xhr.onerror = () => reject(Object.assign(new Error('network_error'), { status: 0 }));
+    xhr.onabort = () => reject(Object.assign(new Error('upload_cancelled'), { status: 0 }));
+    const form = new FormData();
+    form.append('folder_id', folderId || 'root');
+    form.append('file', file, file.name);
+    xhr.send(form);
+  });
+}

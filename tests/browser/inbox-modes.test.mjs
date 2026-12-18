@@ -228,7 +228,6 @@ test('an actionable item keeps one clear primary and a compact caret whose menu 
   // Overflow stays secondary: Mark as read and Details live in the quiet ••• menu.
   assert.ok(card.buttons.some((b) => b.cls.includes('ib-menu-btn')), 'the overflow trigger is still present');
   assert.ok(card.buttons.some((b) => /^Mark as read$/.test(b.text) && b.cls.includes('ib-menu-item')), 'Mark as read stays reachable, secondary');
-  await shot(page, 'desktop-inbox-split.png');
   assert.ok(menu.items.every((i) => i.h >= 44), `every row is a 44px target: ${JSON.stringify(menu.items.map((i) => i.h))}`);
   // Execute task is named as the one that starts now; the modes are explained in a word.
   assert.equal(menu.items.find((i) => i.option === 'execute').hint, 'start now');

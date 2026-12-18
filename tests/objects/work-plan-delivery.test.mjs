@@ -17,6 +17,7 @@ import {
   startDraft, draftOptions, closeWork, DRAFT_DEFAULT_SKILL,
 } from '../../worker/objects/work.ts';
 import { syncWorkflows } from '../../worker/objects/workflows.ts';
+import { queueForBridge } from '../../worker/objects/migrate.ts';
 
 const user = userPrincipal();
 
@@ -231,6 +232,23 @@ test('startDraft honours a Deliver-to override and draftOptions exposes skills a
   const state = await getWork(db, user, id);
   assert.equal(state.work.state, 'completed');
   assert.equal(state.work.draft.artifact_id, target.id);
+});
+
+test('the dispatch request carries the skill and deliver-to the person chose', async () => {
+  const { db, id } = await seeded();
+  await toProposedPlan(db, id);
+  const target = await artifact(db, 'dispatch-target', 'Existing essay');
+  await patchWorkPlan(db, user, id, {
+    skill: 'blog-author',
+    deliver_to: { kind: 'artifact', mode: 'existing', artifact_id: 'dispatch-target' },
+  });
+  await acceptWorkPlan(db, user, id, {});
+  const requests = await queueForBridge(db, user, 10);
+  const req = requests.find((r) => r.kind === 'work' && r.work_id === id);
+  assert.ok(req, 'the execute action is dispatched to the bridge');
+  assert.equal(req.workflow, 'blog-author', 'the selected skill travels with the dispatch');
+  assert.equal(req.input.skill, 'blog-author');
+  assert.deepEqual(req.input.deliver_to, { kind: 'artifact', mode: 'existing', artifact_id: target.external_id || target.id });
 });
 
 test('execute mode starts in working with no plan gate, and a reported plan is progress', async () => {

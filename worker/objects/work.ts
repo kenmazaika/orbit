@@ -1929,12 +1929,21 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   const deliverTo = actionDeliverTo || sessionDeliverTo || (isDraftAction ? { kind: 'artifact' as const, mode: 'new' as const } : null);
   if (isDraftAction || deliverTo) {
     const now = nowIso();
-    const workflowLabel = session.data.draft?.label || String(actionInput.workflow || session.data.draft?.workflow || '');
+    // The skill actually used: an approved Explore plan stores it on the action
+    // as `skill`, startDraft stores it as the action workflow and on session.draft.
+    // Resolve its display label from the installed catalog so close-out names the
+    // skill rather than showing a bare id (or nothing).
+    const actionSkill = String(actionInput.skill || actionInput.workflow || session.data.draft?.workflow || '').trim();
+    const skillRow = actionSkill && !session.data.draft?.label
+      ? await resolveWorkflow(db, principal, actionSkill, 'artifact')
+      : null;
+    const workflowName = actionSkill;
+    const workflowLabel = session.data.draft?.label || String(skillRow?.label || actionSkill || '');
     if (deliverTo?.kind === 'session') {
       // Delivered into this Work session: the document is the conversation. No
       // artifact is created or revised, and the session closes with the record.
       patch.draft = {
-        workflow: String(actionInput.workflow || session.data.draft?.workflow || ''),
+        workflow: workflowName,
         label: workflowLabel || null,
         brief_id: actionInput.brief_id || null,
         brief_revision: actionInput.brief_revision || null,
@@ -1995,14 +2004,14 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
           toObjectId: artifact.id,
           relation: 'produced',
           metadata: {
-            workflow: actionInput.workflow || null,
+            workflow: workflowName || null,
             action_id: actionId || null,
             brief_revision: actionInput.brief_revision || null,
           },
         });
         patch.draft = {
-          workflow: String(actionInput.workflow || session.data.draft?.workflow || ''),
-          label: session.data.draft?.label || null,
+          workflow: workflowName,
+          label: workflowLabel || null,
           brief_id: actionInput.brief_id || null,
           brief_revision: actionInput.brief_revision || null,
           deliver_to: deliverTo || { kind: 'artifact', mode: 'new' },
@@ -2057,7 +2066,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
         patch.feedback_pending = false;
         patch.draft_error = {
           code: reason,
-          workflow: String(actionInput.workflow || ''),
+          workflow: workflowName,
           at: now,
           message: destinationMismatch
             ? 'The draft landed in a different artifact than the one chosen, so it was not accepted.'
@@ -2073,7 +2082,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
         await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
           VALUES (?, ?, ?, 'work.draft_failed', ?, ?, ?)`,
           uuid(), principal.workspaceId, session.id, principal.id,
-          JSON.stringify({ action_id: actionId || null, workflow: actionInput.workflow || null, reason }), now);
+          JSON.stringify({ action_id: actionId || null, workflow: workflowName || null, reason }), now);
       }
     }
   }

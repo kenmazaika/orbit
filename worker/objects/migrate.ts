@@ -432,6 +432,11 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
         id: a.id, action: a.action, kind: 'work', object_id: a.object_id,
         work_id: object.external_id || object.slug,
         mode: a.action === 'work.plan' ? 'plan' : (a.action === 'work.explore' ? 'explore' : 'execute'),
+        // The skill chosen for this step (an approved plan's drafting skill or an
+        // explicit workflow). The bridge turns it into the skill block the agent
+        // actually follows, so it has to travel with the dispatch, not only live
+        // on the action row.
+        workflow: a.workflow || input.workflow || input.skill || null,
         reason: input.reason || null, status: a.status, attempts: a.attempts || 0,
         input: { ...input, title: object.title },
       });

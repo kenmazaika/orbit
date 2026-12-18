@@ -194,9 +194,9 @@
 @media (max-width: 620px) {
   .work-page .work-wf-select { max-width: min(26vw, 112px); font-size: 16px; padding: 2px 4px; }
   .work-page .work-actions { gap: 6px; }
-  .plan-pick { grid-template-columns: 54px minmax(0, 1fr); }
+  .plan-pick { grid-template-columns: 66px minmax(0, 1fr); }
   .plan-select { font-size: 16px; }
-  .plan-pick > span { font-size: .54rem; }
+  .plan-pick > span { font-size: .54rem; white-space: nowrap; }
 }
 /* A narrow phone cannot fit back + mode + workflow + status + Close + Stop +
    menu on one line (at 320px the old row squeezed the buttons to slivers and

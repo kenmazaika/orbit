@@ -36,6 +36,32 @@ test('a long dictation becomes a short meaningful title without rewriting the or
   assert.ok(!long.endsWith(' '), 'no trailing space after the word-boundary clamp');
 });
 
+test('a dictated message titles from the ask it reaches later, not its opening clause', () => {
+  // D5 — the staging dictation opened with "I've been going back and forth on
+  // this for like two weeks" (context), and the ask came mid-text.
+  const STAGING_DICTATION = [
+    "ok so I've been going back and forth on this for like two weeks now and I keep landing in the same place, so",
+    'here is the thing I want to think through with you — I want to write a piece about why long-horizon agent projects',
+    'are so hard to finish, sort of, the thing where you can build the demo in a weekend and then it sits there, you know,',
+    'sits there for months, and I keep coming back to that point, that point about finishing, because',
+    'and I do not want another checklist or a framework or whatever, I want to actually understand the shape of the problem,',
+    'and honestly I think it might be about how the prompting changes mid-project, the prompt you wrote at the start is not',
+    'the prompt you need at week six, and I have a list of examples, well two examples really, the firehose thing and my own',
+    'stuff, and also, wait, actually I think the third thing is about what a project even means when the agent can hold the',
+    'whole context, so yeah, I mostly need help figuring out the actual argument, not a draft yet, and sorry this is a ramble',
+    'I was walking the dog and dictating this, so just, where do I start with this, what is the honest version of this',
+    'argument, and by the way what I mean by long-horizon is anything that takes more than a month of real work.',
+  ].join(' ');
+  assert.equal(detectDictation(STAGING_DICTATION).likely, true);
+  assert.equal(deriveWorkTitle(STAGING_DICTATION),
+    'Why long-horizon agent projects are so hard to finish');
+  assert.ok(deriveWorkTitle(STAGING_DICTATION).length <= 60);
+
+  // A typed request keeps the first-sentence rule: concise and clamped.
+  const typed = 'Summarize the three files in this folder and tell me which one is the most out of date. Do not create anything.';
+  assert.equal(deriveWorkTitle(typed), 'Summarize the three files in this folder and tell me which');
+})
+
 test('dictation is inferred conservatively: length plus signals, never long alone', () => {
   assert.equal(detectDictation('short note').likely, false);
   const plainLong = 'The migration replaces the legacy retry path with an idempotent outbox. '

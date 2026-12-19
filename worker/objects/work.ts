@@ -1737,6 +1737,76 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
   return { ok: true, actionId, workflow: skill, label: found.label || skill, briefRevision: brief.revision };
 }
 
+/** Resolve a Work session by id / external id / slug inside this workspace. */
+export async function findWorkSession(db: Db, principal: Principal, ref: string) {
+  const key = String(ref || '').trim();
+  if (!key) return null;
+  const row = await sessionRow(db, principal, key);
+  return row ? hydrate(row) : null;
+}
+
+export type WorkOutput = {
+  file_id: string; path: string; filename: string;
+  version_id: string | null; content_hash: string | null;
+  size: number; mime: string; action_id: string | null; at: string;
+};
+
+/**
+ * Record Orbit files as outputs of a Work session (ARCHITECTURE §4.6): they go
+ * into `data.outputs` (never the input manifest), are linked to the session by
+ * a `produced` relationship, and the file itself carries
+ * `data_json.produced_by_work` so a file knows which session produced it.
+ * Two callers share this: the agent-result path (`outputs.file_ids`) and a file
+ * upload that names the session (`work_session_id` on the files API — how the
+ * CLI links what it pushed during a Work turn). Returns the entries added, or
+ * null when the session is not in this workspace.
+ */
+export async function recordWorkOutputs(
+  db: Db, principal: Principal, sessionRef: string, files: any[],
+  opts: { actionId?: string | null } = {},
+): Promise<WorkOutput[] | null> {
+  const row = await sessionRow(db, principal, String(sessionRef || '').trim());
+  if (!row) return null;
+  const session = hydrate(row) as any;
+  const prior: any[] = Array.isArray(session.data?.outputs) ? session.data.outputs : [];
+  const seen = new Set(prior.map((o: any) => `${o.file_id}|${o.version_id || ''}`));
+  const actionId = opts.actionId || null;
+  const at = nowIso();
+  const added: WorkOutput[] = [];
+  for (const f of (Array.isArray(files) ? files : []).slice(0, 50)) {
+    if (!f || !f.id) continue;
+    const key = `${f.id}|${f.current_version_id || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    added.push({
+      file_id: f.id, path: f.path, filename: f.filename,
+      version_id: f.current_version_id || null, content_hash: f.content_hash || null,
+      size: Number(f.size ?? 0), mime: f.mime || 'application/octet-stream',
+      action_id: actionId, at,
+    });
+    // json_set keeps the rest of the file's data intact: only this key is ours.
+    await run(db,
+      `UPDATE obj_objects
+          SET data_json = json_set(data_json, '$.produced_by_work', ?), updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND kind = ?`,
+      session.externalId || session.id, at, f.id, principal.workspaceId, 'orbit.file');
+    await addRelation(db, principal, session.id, {
+      toObjectId: f.id, relation: 'produced',
+      metadata: {
+        action_id: actionId, version_id: f.current_version_id || null,
+        manifest_hash: session.data?.inputs?.manifest_hash || null,
+      },
+    });
+  }
+  if (!added.length) return added;
+  await touch(db, session, { outputs: [...prior, ...added].slice(-100) });
+  await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, ?, 'work.outputs', ?, ?, ?)`,
+    uuid(), principal.workspaceId, session.id, principal.id,
+    JSON.stringify({ action_id: actionId, file_ids: added.map((o) => o.file_id) }), at);
+  return added;
+}
+
 // The bridge is the only caller. It has already parsed/validated the model output.
 export async function applyAgentResult(db: Db, principal: Principal, id: string, input: any) {
   const row = await sessionRow(db, principal, id);
@@ -2057,40 +2127,21 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   // than failing the whole result.
   const outputRefs = Array.isArray(input?.outputs?.file_ids) ? input.outputs.file_ids : [];
   if (outputRefs.length) {
-    const prior = Array.isArray((session as any)?.data?.outputs) ? (session as any).data.outputs : [];
-    const seen = new Set(prior.map((o: any) => `${o.file_id}|${o.version_id || ''}`));
-    const added: any[] = [];
-    const at = nowIso();
+    const produced: any[] = [];
     for (const ref of outputRefs.slice(0, 50)) {
       const got: any = await getFile(db, principal, String(ref || '').trim());
-      if (!got || got.error || !got.file) continue;
-      const f = got.file;
-      const key = `${f.id}|${f.current_version_id || ''}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      added.push({
-        file_id: f.id, path: f.path, filename: f.filename,
-        version_id: f.current_version_id || null, content_hash: f.content_hash || null,
-        size: f.size ?? 0, mime: f.mime || 'application/octet-stream',
-        action_id: actionId || null, at,
-      });
+      if (!got || isFilesError(got) || !got.file) continue;
+      produced.push(got.file);
     }
-    if (added.length) {
-      patch.outputs = [...prior, ...added].slice(-100);
-      for (const o of added) {
-        await addRelation(db, principal, row.id, {
-          toObjectId: o.file_id, relation: 'produced',
-          metadata: {
-            action_id: actionId || null,
-            version_id: o.version_id,
-            manifest_hash: session.data.inputs?.manifest_hash || null,
-          },
-        });
+    if (produced.length) {
+      const added = await recordWorkOutputs(db, principal, row.id, produced, { actionId: actionId || null });
+      if (added && added.length) {
+        // Keep the pending patch in step with the row `recordWorkOutputs` just
+        // wrote: `touch(db, session, patch)` below spreads this `session` copy,
+        // so an absent `outputs` here would erase the link.
+        const priorOut: any[] = Array.isArray((session as any).data?.outputs) ? (session as any).data.outputs : [];
+        patch.outputs = [...priorOut, ...added].slice(-100);
       }
-      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
-        VALUES (?, ?, ?, 'work.outputs', ?, ?, ?)`,
-        uuid(), principal.workspaceId, row.id, principal.id,
-        JSON.stringify({ action_id: actionId || null, file_ids: added.map((o) => o.file_id) }), at);
     }
   }
 

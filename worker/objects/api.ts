@@ -41,6 +41,8 @@ import { provenanceUnknowns } from './provenance.ts';
 import {
   artifactConversation, recordArtifactGenesis, recordArtifactGenesisFromWork,
 } from './conversation.ts';
+import { verifyAdminKey } from './admin-keys.ts';
+import { isAdminRoute, handleAdminApi, auditAdminAuthFailure } from './admin-api.ts';
 
 const API = '/api/v1';
 
@@ -137,14 +139,37 @@ function legacyUrl(url: URL, path: string) {
 export async function handleObjectsApi(request: Request, env: any, url: URL, ctx: { authed: boolean; principal?: any }) {
   if (!url.pathname.startsWith(API)) return null;
 
+  const db = env.ORBIT_OBJECTS_DB;
+  const route = url.pathname.slice(API.length).replace(/\/+$/, '') || '/';
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+  const looksAdmin = bearer.startsWith('orb_admin_');
+
   const agent = await agentPrincipal(request, env);
+
+  // Admin surface (ARCHITECTURE D2, §1.3): /api/v1/admin/* accepts only a valid
+  // admin key. Ordinary workspace credentials and human sessions are rejected; an
+  // admin key used on any other route is rejected here and in the hosted overlay.
+  if (isAdminRoute(route)) {
+    if (!db) return err('db_not_configured', 503);
+    const admin = looksAdmin ? await verifyAdminKey(db, bearer) : null;
+    if (admin) return handleAdminApi(request, env, url, route, admin, db);
+    const workspaceCred = Boolean(agent) || Boolean(ctx.authed);
+    const status = workspaceCred ? 403 : 401;
+    await auditAdminAuthFailure(db, url, request.method, route, status);
+    return status === 403 ? err('admin_required', 403) : err('unauthorized', 401);
+  }
+  if (looksAdmin && db) {
+    const admin = await verifyAdminKey(db, bearer);
+    if (admin) return err('admin_route_only', 403);
+    return err('unauthorized', 401);
+  }
+
   const authed = ctx.authed || Boolean(agent);
   if (!authed) return err('unauthorized', 401);
 
   // Hosted installs supply the authenticated workspace principal; self-hosted falls back.
   const principal = agent || ctx.principal || userPrincipal('ws_ken');
-  const db = env.ORBIT_OBJECTS_DB;
-  const route = url.pathname.slice(API.length).replace(/\/+$/, '') || '/';
 
   // An agent that just authenticated is live evidence. Record it for the welcome
   // surface on editions where the credential has no obj_api_tokens row to stamp

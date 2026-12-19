@@ -8,6 +8,7 @@ export const MIGRATIONS = [
   '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
   '0021_runner_activity.sql', '0022_workflow_provenance.sql',
   '0023_artifact_conversation.sql', '0024_inbox_outcomes.sql', '0025_files.sql',
+  '0026_ops_storage.sql',
 ];
 
 /**

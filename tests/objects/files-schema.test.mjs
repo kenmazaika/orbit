@@ -9,7 +9,8 @@ const SQL = readFileSync(new URL('../../migrations/objects/0025_files.sql', impo
 test('0025 creates the three files tables and advances the schema pointer', () => {
   const db = makeDb();
   const raw = db.raw;
-  assert.equal(raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0025');
+  // The shim applies through the newest migration (0026); 0025's pointer is historical.
+  assert.equal(raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0026');
   const tables = raw.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('obj_file_blobs','obj_file_versions','obj_artifact_files') ORDER BY name",
   ).all().map((r) => r.name);

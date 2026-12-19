@@ -162,7 +162,9 @@ test('deleted and expired files keep the notification graceful', async () => {
   assert.equal(late.status, 201);
   assert.equal(late.json.item.refs[0].state, 'deleted');
 
-  // Expired: an attested temp file with its TTL in the past -> `expired` and 410 on content.
+  // Expired: an attested temp file whose blob was evicted (C04) is retrieved on
+  // demand — the link stays openable (`ok` + retrieval:'on_demand`) and content
+  // answers 202 rehydrating. The legacy 410 path is covered by the unattested file below.
   const pdf2 = await mkPdf(s.call, folder.id, 'temp-report.pdf');
   await attestRow(s.call, s.db, pdf2.id);
   const made2 = await s.call('/inbox', {
@@ -170,20 +172,24 @@ test('deleted and expired files keep the notification graceful', async () => {
     body: { type: 'message', title: 'Temp ready', body: 'x', refs: [{ kind: 'file', id: pdf2.id }] },
   });
   const item2 = made2.json.item;
-  s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ?")
+  s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ?, data_json = json_set(data_json, '$.retention_state', 'expired') WHERE id = ?")
     .run('2020-01-01T00:00:00.000Z', pdf2.id);
-  const expiredRef = (await s.call(`/inbox/${item2.id}`)).json.item.refs[0];
-  assert.equal(expiredRef.state, 'expired');
-  assert.equal(expiredRef.available, false);
-  assert.equal(expiredRef.content_available, false);
-  assert.equal(expiredRef.retention_class, 'temp');
-  assert.equal(expiredRef.route, null);
-  const expiredContent = await s.call(`/files/${pdf2.id}/content`);
-  assert.equal(expiredContent.status, 410);
-  assert.equal(expiredContent.json.error, 'file_expired');
-  assert.equal(expiredContent.json.state, 'expired');
+  s.db.raw.prepare('UPDATE obj_file_versions SET blob_missing_at = ? WHERE file_id = ?')
+    .run(new Date().toISOString(), pdf2.id);
+  const evictedRef = (await s.call(`/inbox/${item2.id}`)).json.item.refs[0];
+  assert.equal(evictedRef.state, 'ok');
+  assert.equal(evictedRef.available, true);
+  assert.equal(evictedRef.retrieval, 'on_demand');
+  assert.equal(evictedRef.content_available, false);
+  assert.equal(evictedRef.retention_class, 'temp');
+  assert.ok(evictedRef.route);
+  const evictedContent = await s.call(`/files/${pdf2.id}/content`);
+  assert.equal(evictedContent.status, 202);
+  assert.equal(evictedContent.json.error, 'rehydrating');
+  assert.equal(evictedContent.json.state, 'rehydrating');
 
-  // blob_missing_at is equally terminal.
+  // blob_missing_at without any durable attestation is the legacy terminal state:
+  // the ref is `expired` and content is 410 file_expired with no queued job.
   const pdf3 = await mkPdf(s.call, folder.id, 'gone-report.pdf');
   const item3 = (await s.call('/inbox', {
     method: 'POST',
@@ -192,7 +198,13 @@ test('deleted and expired files keep the notification graceful', async () => {
   s.db.raw.prepare('UPDATE obj_file_versions SET blob_missing_at = ? WHERE file_id = ?')
     .run(new Date().toISOString(), pdf3.id);
   assert.equal((await s.call(`/inbox/${item3.id}`)).json.item.refs[0].state, 'expired');
-  assert.equal((await s.call(`/files/${pdf3.id}/content`)).status, 410);
+  const legacyContent = await s.call(`/files/${pdf3.id}/content`);
+  assert.equal(legacyContent.status, 410);
+  assert.equal(legacyContent.json.error, 'file_expired');
+  assert.equal(
+    Number(s.db.raw.prepare("SELECT COUNT(*) AS c FROM obj_file_jobs WHERE file_id = ? AND kind = 'rehydrate'").get(pdf3.id).c), 0,
+    'unattested expired file never queued',
+  );
 });
 
 test('file preview serves inline read-only content and download=1 forces attachment', async () => {

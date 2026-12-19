@@ -27,6 +27,7 @@ import {
   backfillDispatches, reconcileDispatches, exportDispatches,
 } from './migrate.ts';
 import { handleFilesApi } from './files-api.ts';
+import { handleBridgeFilesApi } from './files-bridge-api.ts';
 import { addArtifactImageFile } from './files-artifacts.ts';
 import { KINDS, IMAGE_MIMES, MAX_IMAGE_BYTES, LEASE_MS, clampText, PROTECTED_OBJECT_KINDS, FILES_ONLY_KINDS } from './types.ts';
 import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './context.ts';
@@ -197,6 +198,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   // Work has its own additive domain; all other routes fall through unchanged.
   const work = await handleWorkApi(request, { db, principal, agent, url, route, env });
   if (work) return work;
+
+  // Bridge-facing durable job protocol (ARCHITECTURE §5.2, §7.2; C04). Mounted
+  // before the user-facing `/files` surface; agent-only, own rate bucket.
+  const bridgeFiles = await handleBridgeFilesApi(request, env, url, route, principal, agent);
+  if (bridgeFiles) return bridgeFiles;
 
   // Files: /files and /folders. Mounted before the artifacts section; every
   // write goes through the files service (scopes, workspace isolation).

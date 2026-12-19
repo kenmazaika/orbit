@@ -13,6 +13,7 @@ import {
   isFilesError, type FilesError,
 } from './files.ts';
 import { typeInfoFor } from './file-types.ts';
+import { getFileContentStatus } from './files-rehydration.ts';
 import { zipStream } from './zip.ts';
 import { first, run } from './repo.ts';
 import { nowIso, json } from './types.ts';
@@ -32,7 +33,7 @@ const err = (code: string, status = 400, extra: Record<string, any> = {}, header
   jsonResponse({ error: code, ...extra }, status, headers);
 
 function failResponse(e: FilesError) {
-  return err(e.error, e.status, e.extra || {});
+  return err(e.error, e.status, e.extra || {}, e.headers || {});
 }
 
 const has = (scopes: string[], scope: string) => Array.isArray(scopes) && scopes.includes(scope);
@@ -269,12 +270,20 @@ export async function handleFilesApi(
       decodeURIComponent(fileDurable[1]), decodeURIComponent(fileDurable[2]), parsed.body);
     return isFilesError(result) ? failResponse(result) : jsonResponse(result);
   }
+  // Content status the UI polls while a durable-evicted file is rehydrating
+  // (ARCHITECTURE §9.3, C04). Metadata-only: never enqueues a job.
+  const fileContentStatus = route.match(/^\/files\/([^/]+)\/content-status$/);
+  if (fileContentStatus && method === 'GET') {
+    const result = await getFileContentStatus(db, principal, env, decodeURIComponent(fileContentStatus[1]));
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+  }
   const fileContent = route.match(/^\/files\/([^/]+)\/content$/);
   if (fileContent) {
     const id = decodeURIComponent(fileContent[1]);
     if (method === 'GET' || method === 'HEAD') {
       const result = await getFileContent(db, principal, env, id, {
         versionId: params.get('version'),
+        reason: params.get('download') === '1' ? 'download' : 'content',
       });
       if (isFilesError(result)) return failResponse(result);
       const { file, version, bytes, typeInfo } = result;

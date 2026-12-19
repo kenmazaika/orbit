@@ -85,26 +85,26 @@ test('expiry keeps metadata + stable id: GET /files/:id, listings, revisions and
   assert.ok(!folderHidden.json.files.some((f) => f.id === pdf.file.id));
   assert.ok(folderHidden.json.files.some((f) => f.id === md.file.id));
 
-  // Opening the file: content answers 410 with the file info + re-upload hint.
+  // Opening the file: an attested (durable) evicted file is retrieved on demand —
+  // 202 rehydrating with the job id — instead of the legacy 410 + re-upload hint.
   const content = await s.call(`/files/${pdf.file.id}/content`);
-  assert.equal(content.status, 410);
-  assert.equal(content.json.error, 'file_expired');
-  assert.equal(content.json.state, 'expired');
+  assert.equal(content.status, 202);
+  assert.equal(content.json.error, 'rehydrating');
+  assert.equal(content.json.state, 'rehydrating');
   assert.equal(content.json.file_id, pdf.file.id);
-  assert.equal(content.json.can_reupload, true);
-  assert.equal(content.json.file.id, pdf.file.id);
-  assert.equal(content.json.file.filename, 'sprint-report.pdf');
-  assert.equal(content.json.file.size, 120);
-  assert.ok(content.json.file.expires_at);
+  assert.ok(content.json.job_id);
+  assert.equal(content.headers.get('retry-after'), '2');
 
-  // The Inbox reference resolves to `expired` (not missing, not deleted).
+  // The Inbox reference stays openable: `ok` with retrieval:'on_demand' so the
+  // viewer opens and triggers retrieval; content_available is false until restored.
   const ref = (await s.call(`/inbox/${item.id}`)).json.item.refs[0];
   assert.equal(ref.kind, 'file');
   assert.equal(ref.id, pdf.file.id);
-  assert.equal(ref.state, 'expired');
-  assert.equal(ref.available, false);
+  assert.equal(ref.state, 'ok');
+  assert.equal(ref.available, true);
+  assert.equal(ref.retrieval, 'on_demand');
   assert.equal(ref.content_available, false);
-  assert.equal(ref.route, null);
+  assert.equal(ref.route.startsWith(`/files/${pdf.file.id}/view?from=inbox:`), true);
   assert.equal(ref.filename, 'sprint-report.pdf');
 });
 
@@ -119,7 +119,10 @@ test('POST /files/:id/rehydrate restores the same file id (new version, fresh ex
   })).json.item;
 
   await expireViaGc(s, pdf.file.id);
-  assert.equal((await s.call(`/files/${pdf.file.id}/content`)).status, 410);
+  // C04: the evicted attested file answers 202 rehydrating (and queues a job).
+  const evicted = await s.call(`/files/${pdf.file.id}/content`);
+  assert.equal(evicted.status, 202);
+  assert.equal(evicted.json.error, 'rehydrating');
   assert.equal(count(s.db, 'obj_file_blobs'), 0);
 
   // Rehydrate with a fresh binary through the explicit endpoint (multipart `file`).

@@ -20,15 +20,18 @@ import {
   typeInfoFor, isTextFileKind, sanitizeFilename, sanitizeFolderName, parseRefPath,
   type FileKind,
 } from './file-types.ts';
-import { resolveBlobStore, blobStorageKey, blobStorageKind, putBlobOnce } from './blob-store.ts';
-import {
-  reserveUpload, commitUploadReservation, releaseUploadReservation, storageUsage,
-} from './storage-quota.ts';
+import { resolveBlobStore } from './blob-store.ts';
+import { storageUsage } from './storage-quota.ts';
 import { pinnedWorkInputVersions } from './work-inputs.ts';
 import {
   retentionStateOf, recomputeFileRetention, touchFileActivity, tempTtlFrom,
 } from './files-retention.ts';
 import { collectUnreferencedBlobs } from './files-gc.ts';
+import {
+  putBlob, fileStateOf, isDurableVersion, ensureRehydrationJob, activeRehydrateJobsByVersion,
+  activeRehydrateJob, rehydratingError, rehydrationUnavailableError,
+  ensurePersistJob, cancelActiveJobsForFile, enqueuePurgeForDeletedFile,
+} from './files-rehydration.ts';
 
 const FOLDER = KINDS.folder;
 const FILE = KINDS.file;
@@ -78,10 +81,10 @@ export function limitsFrom(env: any) {
 
 // --------------------------------------------------------------- errors ---
 
-export type FilesError = { error: string; status: number; extra?: Record<string, any> };
+export type FilesError = { error: string; status: number; extra?: Record<string, any>; headers?: Record<string, string> };
 
-export const fail = (error: string, status: number, extra: Record<string, any> = {}): FilesError =>
-  ({ error, status, extra });
+export const fail = (error: string, status: number, extra: Record<string, any> = {}, headers: Record<string, string> = {}): FilesError =>
+  ({ error, status, extra, headers });
 
 export const isFilesError = (v: any): v is FilesError =>
   Boolean(v && typeof v === 'object' && typeof v.error === 'string' && typeof v.status === 'number');
@@ -194,7 +197,9 @@ export function folderView(row: Row, tree: Tree): Record<string, any> {
   };
 }
 
-export function fileView(row: Row, tree: Tree, currentVersion?: number | null, opts: { blobMissing?: boolean } = {}): Record<string, any> {
+export function fileView(row: Row, tree: Tree, currentVersion?: number | null, opts: {
+  blobMissing?: boolean; version?: Row | null; activeJob?: Row | null;
+} = {}): Record<string, any> {
   const data = dataOf(row);
   const hash = String(data.content_hash || '');
   // Local-first (ARCHITECTURE §6): content is available only while the retention
@@ -204,6 +209,12 @@ export function fileView(row: Row, tree: Tree, currentVersion?: number | null, o
   const state = retentionStateOf(row);
   const missing = opts.blobMissing === true;
   const effectiveState = state === 'active' && missing ? 'expired' : state;
+  // On-demand retrieval (ARCHITECTURE §8.2, C04): `state` is the derived field
+  // (active|evicted|rehydrating|expired|deleted); `retention_state` stays
+  // active|expired|deleted for compatibility.
+  const derived = fileStateOf(row, opts.version ?? null, {
+    blobMissing: missing, activeJob: opts.activeJob ?? null,
+  });
   return {
     id: row.id,
     kind: 'file',
@@ -226,7 +237,9 @@ export function fileView(row: Row, tree: Tree, currentVersion?: number | null, o
     durable_at: row.durable_at || null,
     durable: Boolean(row.durable_at),
     retention_state: effectiveState,
-    content_available: effectiveState === 'active',
+    state: derived,
+    content_available: derived === 'active',
+    retrieval: derived === 'evicted' || derived === 'rehydrating' ? 'on_demand' : null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -243,6 +256,8 @@ export function versionView(row: Row): Record<string, any> {
     source: row.source,
     actor: row.actor || null,
     base_version_id: row.base_version_id || null,
+    durable: Boolean(row.durable_at),
+    durable_at: row.durable_at || null,
     created_at: row.created_at,
   };
 }
@@ -265,6 +280,7 @@ export function fileExpired(row: Row, version: Row | null, now = Date.now()): bo
  */
 export async function fileRefTarget(db: Db, principal: Principal, id: string): Promise<{
   row: Row; version: Row | null; state: 'ok' | 'deleted' | 'expired'; contentAvailable: boolean;
+  retrieval: 'on_demand' | null; durable: boolean;
 } | null> {
   const row = await rowById(db, principal.workspaceId, id, FILE, true);
   if (!row) return null;
@@ -272,31 +288,50 @@ export async function fileRefTarget(db: Db, principal: Principal, id: string): P
   const version = data.current_version_id
     ? await getVersionRow(db, principal.workspaceId, id, String(data.current_version_id))
     : null;
-  if (row.deleted_at) return { row, version, state: 'deleted', contentAvailable: false };
+  const durable = await isDurableVersion(db, principal.workspaceId, row, version);
+  if (row.deleted_at) {
+    return { row, version, state: 'deleted', contentAvailable: false, retrieval: null, durable };
+  }
   let contentAvailable = false;
+  let blobPresent = false;
   if (version) {
-    if (version.text) contentAvailable = true;
+    if (version.text) { contentAvailable = true; blobPresent = true; }
     else if (version.blob_id) {
       const blob = await first(db,
         'SELECT id FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', version.blob_id, principal.workspaceId);
       contentAvailable = Boolean(blob);
+      blobPresent = Boolean(blob) && !version.blob_missing_at;
     } else if (version.legacy_asset_id) {
       contentAvailable = true;
+      blobPresent = true;
     }
   }
-  if (fileExpired(row, version) || !contentAvailable) {
-    return { row, version, state: 'expired', contentAvailable: false };
+  const derived = fileStateOf(row, version, {
+    blobPresent, blobMissing: Boolean(version?.blob_missing_at), activeJob: null,
+  });
+  if (derived === 'active' && contentAvailable) {
+    return { row, version, state: 'ok', contentAvailable: true, retrieval: null, durable };
   }
-  return { row, version, state: 'ok', contentAvailable };
+  // On-demand retrieval (ARCHITECTURE §8.2, §9.4): a durable-attested file is
+  // always openable — the viewer triggers retrieval — while an unattested
+  // expired file keeps the legacy dead-link state.
+  if (durable) {
+    return { row, version, state: 'ok', contentAvailable: false, retrieval: 'on_demand', durable };
+  }
+  if (derived !== 'active' || !contentAvailable) {
+    return { row, version, state: 'expired', contentAvailable: false, retrieval: null, durable };
+  }
+  return { row, version, state: 'ok', contentAvailable, retrieval: null, durable };
 }
 
 async function fileViewFor(db: Db, principal: Principal, row: Row): Promise<Record<string, any>> {
   const tree = await liveTree(db, principal);
   const version = await first(db,
-    'SELECT version, blob_missing_at FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
+    'SELECT * FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
     dataOf(row).current_version_id || '', principal.workspaceId);
+  const activeJob = version ? await activeRehydrateJob(db, principal.workspaceId, String(version.id)) : null;
   return fileView(row, tree, version ? Number(version.version) : null,
-    { blobMissing: Boolean(version?.blob_missing_at) });
+    { blobMissing: Boolean(version?.blob_missing_at), version: version || null, activeJob });
 }
 
 async function folderViewFor(db: Db, principal: Principal, row: Row): Promise<Record<string, any>> {
@@ -416,24 +451,26 @@ export async function listFolderContents(db: Db, principal: Principal, opts: {
     }
   }
   const versionRows = await all(db,
-    `SELECT v.id, v.version, v.blob_missing_at FROM obj_file_versions v
+    `SELECT v.* FROM obj_file_versions v
       JOIN obj_objects o ON o.id = v.file_id
      WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
     principal.workspaceId, FILE);
-  const versionMap = new Map<string, { version: number; blobMissing: boolean }>(
-    versionRows.map((v: any) => [String(v.id),
-      { version: Number(v.version), blobMissing: Boolean(v.blob_missing_at) }]),
-  );
+  const versionMap = new Map<string, Row>(versionRows.map((v: any) => [String(v.id), v]));
+  const activeJobs = await activeRehydrateJobsByVersion(db, principal.workspaceId);
+  const viewOf = (row: Row) => {
+    const v = versionMap.get(String(dataOf(row).current_version_id || '')) || null;
+    return fileView(row, tree, v ? Number(v.version) : null, {
+      blobMissing: Boolean(v?.blob_missing_at), version: v,
+      activeJob: v ? activeJobs.get(String(v.id)) || null : null,
+    });
+  };
 
   const folders = tree.folders.filter((f) => parentOfFolder(f) === folderId);
   // Local-first (ARCHITECTURE §6): expired files stay in the listing (metadata + stable id
   // survive expiry, so the person can see it and re-upload) unless ?hide_expired=1.
   let files = tree.files.filter((f: Row) => folderOfFile(f) === folderId);
   if (opts.hideExpired) {
-    files = files.filter((f: Row) => {
-      const vi = versionMap.get(dataOf(f).current_version_id);
-      return fileView(f, tree, vi?.version ?? null, { blobMissing: vi?.blobMissing === true }).content_available === true;
-    });
+    files = files.filter((f: Row) => viewOf(f).content_available === true);
   }
   const sort = String(opts.sort || 'manual');
   const sortRows = (rows: Row[]) => {
@@ -453,11 +490,7 @@ export async function listFolderContents(db: Db, principal: Principal, opts: {
   const total = combined.length;
   const page = combined.slice(offset, offset + limit);
   const outFolders = page.filter((p) => p.kind === 'folder').map((p) => folderView(p.row, tree));
-  const outFiles = page.filter((p) => p.kind === 'file')
-    .map((p) => {
-      const vi = versionMap.get(dataOf(p.row).current_version_id);
-      return fileView(p.row, tree, vi?.version ?? null, { blobMissing: vi?.blobMissing === true });
-    });
+  const outFiles = page.filter((p) => p.kind === 'file').map((p) => viewOf(p.row));
   return {
     folder: folderRow ? folderView(folderRow, tree) : null,
     path,
@@ -493,19 +526,20 @@ export async function getFolder(db: Db, principal: Principal, id: string, opts: 
     cur = parentOfFolder(r);
   }
   const versionRows = await all(db,
-    `SELECT v.id, v.version, v.blob_missing_at FROM obj_file_versions v
+    `SELECT v.* FROM obj_file_versions v
       JOIN obj_objects o ON o.id = v.file_id
      WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
     principal.workspaceId, FILE);
-  const versionMap = new Map<string, { version: number; blobMissing: boolean }>(
-    versionRows.map((v: any) => [String(v.id),
-      { version: Number(v.version), blobMissing: Boolean(v.blob_missing_at) }]),
-  );
+  const versionMap = new Map<string, Row>(versionRows.map((v: any) => [String(v.id), v]));
+  const activeJobs = await activeRehydrateJobsByVersion(db, principal.workspaceId);
   const folders = tree.folders.filter((f) => parentOfFolder(f) === row.id).map((f) => folderView(f, tree));
   let files = tree.files.filter((f: Row) => folderOfFile(f) === row.id)
     .map((f: Row) => {
-      const vi = versionMap.get(dataOf(f).current_version_id);
-      return fileView(f, tree, vi?.version ?? null, { blobMissing: vi?.blobMissing === true });
+      const v = versionMap.get(String(dataOf(f).current_version_id || '')) || null;
+      return fileView(f, tree, v ? Number(v.version) : null, {
+        blobMissing: Boolean(v?.blob_missing_at), version: v,
+        activeJob: v ? activeJobs.get(String(v.id)) || null : null,
+      });
     });
   if (opts.hideExpired) files = files.filter((f: Record<string, any>) => f.content_available === true);
   let artifact: { id: string; title: string } | null = null;
@@ -615,6 +649,13 @@ export async function deleteFolder(db: Db, principal: Principal, id: string, opt
     objectId: id, type: 'folder.deleted',
     payload: { id, deleted_folders: kids.folders.length + 1, deleted_files: kids.files.length },
   });
+  // Deletion wins over retrieval (ARCHITECTURE §12): cancel pending work for every
+  // deleted file and tell the bridge to purge their durable copies.
+  if (kids.files.length) {
+    for (const f of kids.files) {
+      await enqueuePurgeForDeletedFile(db, principal, String(f.id), at).catch(() => {});
+    }
+  }
   // Deletion is immediate (no 30-day window, ARCHITECTURE §5.1): free any blob that
   // just became unreferenced; the hourly GC completes anything left behind.
   if (opts.env) {
@@ -768,84 +809,6 @@ export async function createTextFile(db: Db, principal: Principal, input: {
   return { file: fileView(row, tree, 1), version: versionView(ver!) };
 }
 
-async function putBlob(db: Db, principal: Principal, env: any, bytes: Uint8Array, mime: string):
-  Promise<{ blobId: string; storageKey: string } | FilesError> {
-  const hash = await sha256Hex(bytes);
-  // Content-addressed dedupe short-circuit: identical bytes already stored in
-  // this workspace cost no new blob, so no reservation and no quota charge.
-  const existing = await first(db,
-    'SELECT * FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?', principal.workspaceId, hash);
-  if (existing) return { blobId: existing.id, storageKey: existing.storage_key };
-  const limits = limitsFrom(env);
-  const store = resolveBlobStore(env);
-  if (!store) return fail('storage_unavailable', 503);
-  const key = blobStorageKey(principal.workspaceId, hash);
-
-  // Reserve quota + a concurrency slot atomically (ARCHITECTURE §4.4) before
-  // touching R2, so parallel uploads cannot overshoot the workspace or
-  // installation quota together.
-  const reserved = await reserveUpload(db, {
-    workspaceId: principal.workspaceId,
-    principalId: principal.id,
-    bytes: bytes.length,
-    sha256: hash,
-    storageKey: key,
-    limits,
-    now: nowIso(),
-  });
-  if (!reserved.ok) return fail(reserved.error.error, reserved.error.status, reserved.error.extra);
-  const resv = reserved.reservation;
-
-  let blobInserted = false;
-  try {
-    // A concurrent first-time upload of the same bytes writes the same key; R2
-    // rejects the overlapping put with 10058 (D1-R). putBlobOnce treats that as
-    // success only once the object exists with these exact bytes.
-    const stored = await putBlobOnce(store, key, bytes, mime, hash);
-    if (stored === 'failed') {
-      await releaseUploadReservation(db, resv.id, nowIso());
-      return fail('storage_unavailable', 503, { retryable: true });
-    }
-    const blobId = newFileId('blob');
-    const at = nowIso();
-    // Insert-or-share: two first-time uploads of the same bytes can both miss the
-    // SELECT above and reach here. obj_file_blobs is UNIQUE(workspace_id, sha256),
-    // so the loser of that race shares the winner's row instead of throwing
-    // (D1) — and releases its own reservation instead of charging the bytes twice.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const inserted = await run(db,
-        `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(workspace_id, sha256) DO NOTHING`,
-        blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
-      if (Number(inserted?.meta?.changes ?? 1) > 0) {
-        blobInserted = true;
-        // Commit moves the reserved bytes into bytes_used (idempotent).
-        await commitUploadReservation(db, resv, nowIso());
-        return { blobId, storageKey: key };
-      }
-      const winner = await first(db,
-        'SELECT id, storage_key FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?',
-        principal.workspaceId, hash);
-      if (winner) {
-        // The winner's bytes are already charged; this upload shares them.
-        await releaseUploadReservation(db, resv.id, nowIso());
-        return { blobId: winner.id, storageKey: winner.storage_key };
-      }
-    }
-    // The row neither stayed ours nor became readable: report rather than hand
-    // back a blob id that no version can resolve.
-    await releaseUploadReservation(db, resv.id, nowIso());
-    return fail('blob_conflict', 500, { retryable: true });
-  } catch (error) {
-    // Any exception after the reservation is taken must not leak accounting:
-    // commit if our blob row landed, otherwise release the reservation.
-    if (blobInserted) await commitUploadReservation(db, resv, nowIso()).catch(() => {});
-    else await releaseUploadReservation(db, resv.id, nowIso()).catch(() => {});
-    throw error;
-  }
-}
-
 export async function workspaceUsage(db: Db, principal: Principal): Promise<number> {
   // Counters in obj_storage_usage are the source of truth (seeded in 0026 from
   // obj_file_blobs). Fall back to the blob table only when the counter row has
@@ -951,6 +914,11 @@ export async function createBinaryFile(db: Db, principal: Principal, env: any, i
   await recomputeFileRetention(db, principal.workspaceId, fileId, {
     now: at, tempTtlSeconds: limits.tempTtlSeconds, activity: true, newFile: true,
   });
+  // Automatic persistence (ARCHITECTURE §5.1, C04): every binary version gets a
+  // persist job so the bridge downloads, hash-verifies and durably stores it.
+  await ensurePersistJob(db, principal, {
+    fileId, versionId, sha256: hash, bytes: bytes.length, mime: textInfo.mime, now: at,
+  });
   const tree = await liveTree(db, principal);
   const row = tree.files.find((f) => f.id === fileId)!;
   const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
@@ -1048,6 +1016,9 @@ export async function deleteFile(db: Db, principal: Principal, id: string, env: 
       WHERE id = ? AND workspace_id = ?`,
     at, JSON.stringify(data), at, id, principal.workspaceId);
   await recordEvent(db, principal, { objectId: id, type: 'file.deleted', payload: { id } });
+  // Deletion wins over retrieval (ARCHITECTURE §12): cancel pending jobs for the
+  // file and enqueue purge jobs for its durably-attested versions.
+  await enqueuePurgeForDeletedFile(db, principal, id, at).catch(() => {});
   // No restore window (ARCHITECTURE §5.1, D12): the logical delete is immediate and any
   // blob that is now unreferenced is freed right away (protected Work inputs stay).
   if (env) {
@@ -1181,7 +1152,14 @@ export async function replaceBinaryFile(db: Db, principal: Principal, env: any, 
     // the superseded version's attestation can never make the new bytes evictable.
     'UPDATE obj_objects SET data_json = ?, durable_at = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?',
     JSON.stringify(data), at, id, principal.workspaceId);
+  // A superseded version's pending rehydration/persist work is stale: cancel it
+  // (the new version gets its own persist job below). Pending purge jobs are kept
+  // so the bridge can still drop the durable copy of a pruned version.
+  await cancelActiveJobsForFile(db, principal.workspaceId, id, 'superseded', at, ['persist', 'rehydrate']);
   await pruneVersions(db, principal.workspaceId, id);
+  await ensurePersistJob(db, principal, {
+    fileId: id, versionId, sha256: hash, bytes: bytes.length, mime: info.mime, now: at,
+  });
   await recordEvent(db, principal, {
     objectId: id, type: 'file.version',
     payload: { id, version_id: versionId, version: nextVersion, content_hash: hash, base_version_id: currentVersionId },
@@ -1433,7 +1411,7 @@ export async function readVersionBytes(db: Db, env: any, workspaceId: string, ve
 }
 
 export async function getFileContent(db: Db, principal: Principal, env: any, id: string, opts: {
-  versionId?: string | null;
+  versionId?: string | null; reason?: string;
 } = {}): Promise<{ file: Row; version: Row; bytes: Uint8Array; typeInfo: ReturnType<typeof typeInfoFor> } | FilesError> {
   // An explicit version is an immutable recorded input (a Work manifest pins
   // file_id + version_id), so it stays readable even after the live file is
@@ -1450,22 +1428,77 @@ export async function getFileContent(db: Db, principal: Principal, env: any, id:
   const versionId = opts.versionId ? String(opts.versionId) : String(data.current_version_id || '');
   const version = await getVersionRow(db, principal.workspaceId, id, versionId);
   if (!version) return fail('not_found', 404);
-  // A live file whose content expired is retained metadata with no binary: 410
-  // (not 404) so the viewer can explain that the agent can re-upload it.
-  if (!opts.versionId && fileExpired(row, version)) {
-    return fail('file_expired', 410, {
-      state: 'expired', file_id: id, expires_at: row.expires_at || null,
-      can_reupload: true,
-      file: {
-        id: row.id, filename: row.title, size: Number(data.size ?? 0),
-        mime: data.mime || 'application/octet-stream',
-        retention_class: row.retention_class || 'legacy',
-        expires_at: row.expires_at || null,
-      },
-    });
+  const reason = opts.reason || 'content';
+  const durable = await isDurableVersion(db, principal.workspaceId, row, version);
+  // Is the version's cloud copy actually still present? (ARCHITECTURE §8.2: a blob
+  // row that is present and unflagged reads active even before the GC sweep lands
+  // an expired marker — the bytes are servable right now.)
+  const blobPresent = version.text ? true : await (async () => {
+    if (version.legacy_asset_id) return true;
+    if (!version.blob_id || version.blob_missing_at) return false;
+    const blob = await first(db,
+      'SELECT id FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', version.blob_id, principal.workspaceId);
+    return Boolean(blob);
+  })();
+  const stateNow = fileStateOf(row, version, {
+    blobPresent, blobMissing: Boolean(version.blob_missing_at), activeJob: null,
+  });
+
+  // On-demand retrieval (ARCHITECTURE §9.1, §9.3): a version whose cloud bytes are
+  // gone but which has a durable attestation enqueues (or reuses) a rehydration
+  // job and answers 202. Every byte-serving consumer goes through this function.
+  const rehydrateResponse = async (): Promise<FilesError | null> => {
+    const res = await ensureRehydrationJob(db, principal, env, row, version, { reason });
+    if (res.skipped === 'deleted') {
+      return fail('not_found', 404, { state: 'deleted', detail: 'file_deleted', file_id: id });
+    }
+    if (res.skipped === 'missing' || res.skipped === 'no_version'
+      || res.skipped === 'not_binary' || res.skipped === 'unattested') return null;
+    if (res.skipped === 'failed_cooldown') {
+      return rehydrationUnavailableError(row, version, res.unavailable_reason || 'durable_copy_unavailable') as FilesError;
+    }
+    if (res.skipped === 'queue_cap') {
+      return fail('rehydrating', 202, {
+        state: 'rehydrating', file_id: id, version_id: version.id, job_id: null, retry_after_ms: 3000,
+      }, { 'retry-after': '3' });
+    }
+    return rehydratingError(row, version, res.job) as FilesError;
+  };
+
+  if (!opts.versionId) {
+    // A live file whose content is gone is retained metadata with no binary: 410
+    // (not 404) so the viewer can explain that the agent can re-upload it — but
+    // only for an unattested file. A durable-attested file is retrieved instead.
+    if (stateNow !== 'active') {
+      if (!version.text && durable) {
+        const resp = await rehydrateResponse();
+        if (resp) return resp;
+      }
+      return fail('file_expired', 410, {
+        state: 'expired', file_id: id, expires_at: row.expires_at || null,
+        can_reupload: true,
+        file: {
+          id: row.id, filename: row.title, size: Number(data.size ?? 0),
+          mime: data.mime || 'application/octet-stream',
+          retention_class: row.retention_class || 'legacy',
+          expires_at: row.expires_at || null,
+        },
+      });
+    }
+  } else if (!version.text && durable && stateNow !== 'active') {
+    // Explicit revision read: that version's own durable attestation restores it.
+    const resp = await rehydrateResponse();
+    if (resp) return resp;
   }
+
   const bytes = await readVersionBytes(db, env, principal.workspaceId, version);
-  if (bytes === null) return fail('not_found', 404, { detail: 'content_unavailable' });
+  if (bytes === null) {
+    if (!version.text && durable) {
+      const resp = await rehydrateResponse();
+      if (resp) return resp;
+    }
+    return fail('not_found', 404, { detail: 'content_unavailable' });
+  }
   // Reading the current version is activity: extend a temp file's expiry (throttled
   // to one write/hour, ARCHITECTURE §5.3). Never touches expired/pinned versions.
   if (!opts.versionId) {
@@ -1550,6 +1583,15 @@ export async function searchFiles(db: Db, principal: Principal, opts: {
     principal.workspaceId, FILE);
   const contentByFile = new Map<string, string>();
   for (const r of textRows) contentByFile.set(r.file_id, String(r.content || '').toLowerCase());
+  const searchVersions = await all(db,
+    `SELECT v.id, v.file_id, v.version, v.blob_missing_at, v.durable_at, v.text
+       FROM obj_file_versions v
+       JOIN obj_objects o ON o.id = v.file_id AND o.workspace_id = v.workspace_id
+      WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL
+        AND v.id = json_extract(o.data_json,'$.current_version_id')`,
+    principal.workspaceId, FILE);
+  const searchVersionByFile = new Map<string, Row>((searchVersions as Row[]).map((v) => [String(v.file_id), v]));
+  const searchActiveJobs = await activeRehydrateJobsByVersion(db, principal.workspaceId);
 
   const scored: { score: number[]; at: string; item: Record<string, any> }[] = [];
   if (kindFilter !== 'file') {
@@ -1583,6 +1625,13 @@ export async function searchFiles(db: Db, principal: Principal, opts: {
           kind: 'file', id: file.id, name: file.title, path: filePath(tree, file),
           mime: data.mime || 'application/octet-stream', size: Number(data.size ?? 0),
           file_kind: data.kind || 'binary', updated_at: file.updated_at,
+          state: fileStateOf(file, searchVersionByFile.get(String(file.id)) || null, {
+            blobMissing: Boolean(searchVersionByFile.get(String(file.id))?.blob_missing_at),
+            activeJob: (() => {
+              const v = searchVersionByFile.get(String(file.id));
+              return v ? searchActiveJobs.get(String(v.id)) || null : null;
+            })(),
+          }),
         },
       });
     }
@@ -1609,12 +1658,14 @@ async function resolvedFolder(db: Db, principal: Principal, row: Row) {
 async function resolvedFile(db: Db, principal: Principal, row: Row) {
   const tree = await liveTree(db, principal);
   const version = await first(db,
-    'SELECT version, blob_missing_at FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
+    'SELECT * FROM obj_file_versions WHERE id = ? AND workspace_id = ?',
     dataOf(row).current_version_id || '', principal.workspaceId);
+  const activeJob = version ? await activeRehydrateJob(db, principal.workspaceId, String(version.id)) : null;
   return {
     kind: 'file' as const, id: row.id,
     file: fileView(row, tree, version ? Number(version.version) : null,
-      { blobMissing: Boolean(version?.blob_missing_at) }), path: filePath(tree, row),
+      { blobMissing: Boolean(version?.blob_missing_at), version: version || null, activeJob }),
+    path: filePath(tree, row),
   };
 }
 
@@ -1718,20 +1769,21 @@ export async function recentFiles(db: Db, principal: Principal, opts: { limit?: 
   const limit = Math.min(Math.max(Number(opts.limit ?? 20) || 20, 1), 100);
   const tree = await liveTree(db, principal);
   const versionRows = await all(db,
-    `SELECT v.id, v.version, v.blob_missing_at FROM obj_file_versions v
+    `SELECT v.* FROM obj_file_versions v
       JOIN obj_objects o ON o.id = v.file_id
      WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL`,
     principal.workspaceId, FILE);
-  const versionMap = new Map<string, { version: number; blobMissing: boolean }>(
-    versionRows.map((v: any) => [String(v.id),
-      { version: Number(v.version), blobMissing: Boolean(v.blob_missing_at) }]),
-  );
+  const versionMap = new Map<string, Row>(versionRows.map((v: any) => [String(v.id), v]));
+  const activeJobs = await activeRehydrateJobsByVersion(db, principal.workspaceId);
   const files = [...tree.files]
     .sort((a: Row, b: Row) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0))
     .slice(0, limit)
     .map((f) => {
-      const vi = versionMap.get(dataOf(f).current_version_id);
-      return fileView(f, tree, vi?.version ?? null, { blobMissing: vi?.blobMissing === true });
+      const v = versionMap.get(String(dataOf(f).current_version_id || '')) || null;
+      return fileView(f, tree, v ? Number(v.version) : null, {
+        blobMissing: Boolean(v?.blob_missing_at), version: v,
+        activeJob: v ? activeJobs.get(String(v.id)) || null : null,
+      });
     });
   return { files };
 }
@@ -1772,6 +1824,35 @@ export async function zipEntries(db: Db, principal: Principal, env: any, folderI
   const entries: ZipEntry[] = [];
   for (const f of allFolders.slice(1)) {
     entries.push({ name: `${f.rel}/`, directory: true });
+  }
+  // On-demand retrieval (ARCHITECTURE §9.4): if any entry's bytes are gone but its
+  // version is durably attested, enqueue rehydration for every such entry and
+  // answer 202 with the list; once all are active the normal streaming zip runs.
+  const needing: { file_id: string; state: string }[] = [];
+  for (const { row } of allFiles) {
+    const data = dataOf(row);
+    const version = await getVersionRow(db, principal.workspaceId, row.id, String(data.current_version_id || ''));
+    if (!version || Number(version.text) === 1 || version.text === true) continue;
+    const markerExpired = data.retention_state === 'expired' || row.status === 'expired';
+    let blobPresent = false;
+    if (version.blob_id && !version.blob_missing_at) {
+      const blob = await first(db,
+        'SELECT id FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', version.blob_id, principal.workspaceId);
+      blobPresent = Boolean(blob);
+    }
+    const gone = !blobPresent || markerExpired;
+    if (!gone) continue;
+    if (!(await isDurableVersion(db, principal.workspaceId, row, version))) continue;
+    const res = await ensureRehydrationJob(db, principal, env, row, version, { reason: 'zip' });
+    needing.push({
+      file_id: row.id,
+      state: res.skipped === 'failed_cooldown' ? 'evicted' : 'rehydrating',
+    });
+  }
+  if (needing.length) {
+    return fail('rehydrating', 202, {
+      state: 'rehydrating', files: needing, retry_after_ms: 1500,
+    }, { 'retry-after': '2' });
   }
   for (const { row, rel } of allFiles) {
     const data = dataOf(row);

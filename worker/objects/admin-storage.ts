@@ -15,6 +15,7 @@ const WORKSPACE_ROWS_CAP = 200;
 
 export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}) {
   const now = opts.now ?? new Date().toISOString();
+  const since24 = new Date(Date.parse(now) - 24 * 3600 * 1000).toISOString();
   const limits = limitsFrom(env);
   const install = await storageUsage(db, 'install', 'install');
 
@@ -22,19 +23,68 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
     `SELECT COUNT(*) AS blob_count, COALESCE(SUM(size), 0) AS blob_bytes FROM obj_file_blobs`);
   const fileTotals = await first(db,
     `SELECT COUNT(*) AS file_count FROM obj_objects WHERE kind = 'orbit.file' AND deleted_at IS NULL`);
+  // On-demand retrieval counters (ARCHITECTURE §10.1, C04): durable attestations,
+  // evicted-but-retrievable files, and the rehydration queue.
+  const durableTotals = await first(db,
+    `SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS bytes FROM obj_file_durable`);
+  const evictedTotals = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_objects o
+      WHERE o.kind = 'orbit.file' AND o.deleted_at IS NULL
+        AND o.retention_class = 'temp' AND o.durable_at IS NOT NULL
+        AND (COALESCE(json_extract(o.data_json,'$.retention_state'),'') = 'expired'
+             OR EXISTS (SELECT 1 FROM obj_file_versions v
+                         WHERE v.file_id = o.id AND v.workspace_id = o.workspace_id
+                           AND v.blob_missing_at IS NOT NULL))`);
+  const rehydrateQueue = await first(db,
+    `SELECT
+       SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) AS pending,
+       SUM(CASE WHEN state = 'claimed' THEN 1 ELSE 0 END) AS claimed
+     FROM obj_file_jobs WHERE kind = 'rehydrate'`);
+  const rehydrateFailed24 = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_file_jobs
+      WHERE kind = 'rehydrate' AND state = 'failed' AND updated_at >= ?`, since24);
+  const rehydrateDone24 = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_file_jobs
+      WHERE kind = 'rehydrate' AND state = 'done' AND completed_at >= ?`, since24);
 
   const workspaceRows = await all(db,
     `SELECT u.scope_id AS workspace_id, u.bytes_used, u.bytes_reserved, u.inflight_uploads,
-            COALESCE(b.blob_count, 0) AS blob_count, COALESCE(f.file_count, 0) AS file_count
+            COALESCE(b.blob_count, 0) AS blob_count, COALESCE(f.file_count, 0) AS file_count,
+            COALESCE(d.durable_count, 0) AS durable_attested_versions,
+            COALESCE(d.durable_bytes, 0) AS durable_bytes_attested,
+            COALESCE(e.evicted_count, 0) AS evicted_files,
+            COALESCE(q.pending, 0) AS rehydration_pending,
+            COALESCE(q.claimed, 0) AS rehydration_claimed,
+            COALESCE(q.done_24h, 0) AS rehydration_completed_24h,
+            COALESCE(q.failed_24h, 0) AS rehydration_failures_24h
        FROM obj_storage_usage u
        LEFT JOIN (SELECT workspace_id, COUNT(*) AS blob_count FROM obj_file_blobs GROUP BY workspace_id) b
               ON b.workspace_id = u.scope_id
        LEFT JOIN (SELECT workspace_id, COUNT(*) AS file_count FROM obj_objects
                    WHERE kind = 'orbit.file' AND deleted_at IS NULL GROUP BY workspace_id) f
               ON f.workspace_id = u.scope_id
+       LEFT JOIN (SELECT workspace_id, COUNT(*) AS durable_count, COALESCE(SUM(bytes), 0) AS durable_bytes
+                    FROM obj_file_durable GROUP BY workspace_id) d
+              ON d.workspace_id = u.scope_id
+       LEFT JOIN (SELECT o.workspace_id, COUNT(*) AS evicted_count FROM obj_objects o
+                   WHERE o.kind = 'orbit.file' AND o.deleted_at IS NULL
+                     AND o.retention_class = 'temp' AND o.durable_at IS NOT NULL
+                     AND (COALESCE(json_extract(o.data_json,'$.retention_state'),'') = 'expired'
+                          OR EXISTS (SELECT 1 FROM obj_file_versions v
+                                      WHERE v.file_id = o.id AND v.workspace_id = o.workspace_id
+                                        AND v.blob_missing_at IS NOT NULL))
+                   GROUP BY o.workspace_id) e
+              ON e.workspace_id = u.scope_id
+       LEFT JOIN (SELECT workspace_id,
+                    SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN state = 'claimed' THEN 1 ELSE 0 END) AS claimed,
+                    SUM(CASE WHEN state = 'done' AND completed_at >= ? THEN 1 ELSE 0 END) AS done_24h,
+                    SUM(CASE WHEN state = 'failed' AND updated_at >= ? THEN 1 ELSE 0 END) AS failed_24h
+                    FROM obj_file_jobs WHERE kind = 'rehydrate' GROUP BY workspace_id) q
+              ON q.workspace_id = u.scope_id
       WHERE u.scope_type = 'workspace'
       ORDER BY u.bytes_used DESC, u.scope_id ASC
-      LIMIT ?`, WORKSPACE_ROWS_CAP);
+      LIMIT ?`, since24, since24, WORKSPACE_ROWS_CAP);
 
   let gc = { last_run_at: null as string | null, last_summary: null as Record<string, any> | null };
   try {
@@ -67,6 +117,17 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
       },
       uploads_24h: await rateLimitWindowSum(db, 'upload', now, 24),
       requests_24h: await rateLimitWindowSum(db, 'request', now, 24),
+      // On-demand retrieval counters (ARCHITECTURE §10.1, C04).
+      durable_attested_versions: Number(durableTotals?.n || 0),
+      durable_bytes_attested: Number(durableTotals?.bytes || 0),
+      evicted_files: Number(evictedTotals?.n || 0),
+      rehydration_queue: {
+        pending: Number(rehydrateQueue?.pending || 0),
+        claimed: Number(rehydrateQueue?.claimed || 0),
+        failed_24h: Number(rehydrateFailed24?.n || 0),
+      },
+      rehydration_completed_24h: Number(rehydrateDone24?.n || 0),
+      rehydration_failures_24h: Number(rehydrateFailed24?.n || 0),
       gc,
     },
     workspaces: workspaceRows.map((row: any) => ({
@@ -76,6 +137,15 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
       inflight_uploads: Number(row.inflight_uploads || 0),
       blob_count: Number(row.blob_count || 0),
       file_count: Number(row.file_count || 0),
+      durable_attested_versions: Number(row.durable_attested_versions || 0),
+      durable_bytes_attested: Number(row.durable_bytes_attested || 0),
+      evicted_files: Number(row.evicted_files || 0),
+      rehydration_queue: {
+        pending: Number(row.rehydration_pending || 0),
+        claimed: Number(row.rehydration_claimed || 0),
+      },
+      rehydration_completed_24h: Number(row.rehydration_completed_24h || 0),
+      rehydration_failures_24h: Number(row.rehydration_failures_24h || 0),
       quota_bytes: limits.quota,
     })),
   };

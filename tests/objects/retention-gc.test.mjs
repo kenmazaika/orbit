@@ -183,7 +183,7 @@ test('restore is gone: 410 restore_removed on files and folders; UI-facing 30-da
 
 // ------------------------------------------------------------------- expiry ---
 
-test('GC expires a due temp file: blob_missing_at, retention_state=expired, file.expired event, 410 content, metadata kept', async () => {
+test('GC expires a due temp file: blob_missing_at, retention_state=expired, file.expired event, 202 rehydrate on content, metadata kept', async () => {
   const { db, blobs, call, env } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const folder = await mkFolder(call, 'Temp');
   const f = await mkBinary(call, folder.id, 'report.pdf', bytes(100, 7), 'application/pdf');
@@ -214,15 +214,20 @@ test('GC expires a due temp file: blob_missing_at, retention_state=expired, file
   assert.equal(count(db, 'obj_events', "WHERE type = 'file.expired' AND object_id = ?", f.file.id), 1);
   assert.equal(count(db, 'obj_objects', "WHERE id = ?", f.file.id), 1, 'metadata row kept');
 
-  // Metadata stays readable; content is 410 file_expired; revisions still list.
+  // Metadata stays readable; content is 202 rehydrating (C04: durable-evicted files
+  // are retrieved on demand instead of 410); revisions still list.
   const meta = await call(`/files/${f.file.id}`);
   assert.equal(meta.status, 200);
   assert.equal(meta.json.file.retention_state, 'expired');
+  assert.equal(meta.json.file.state, 'evicted');
+  assert.equal(meta.json.file.retrieval, 'on_demand');
   assert.equal(meta.json.file.content_available, false);
   assert.ok(meta.json.file.expires_at);
   const content = await call(`/files/${f.file.id}/content`);
-  assert.equal(content.status, 410);
-  assert.equal(content.json.error, 'file_expired');
+  assert.equal(content.status, 202);
+  assert.equal(content.json.error, 'rehydrating');
+  assert.equal(content.json.state, 'rehydrating');
+  assert.equal(count(db, 'obj_file_jobs', "WHERE file_id = ? AND kind = 'rehydrate'", f.file.id), 1);
   assert.equal((await call(`/files/${f.file.id}/revisions`)).status, 200);
 
   // Re-running GC is a no-op (no double expiry, no double event).
@@ -432,7 +437,7 @@ test('reading content extends a temp file expiry (throttled) and rename/move ref
   assert.ok(originalExpiry);
 });
 
-test('reading an expired file is 410 and does not resurrect or extend it', async () => {
+test('reading an evicted file is 202 rehydrating and does not resurrect or extend it', async () => {
   const { db, call, env } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const f = await mkBinary(call, null, 'gone.bin', bytes(15, 61), 'application/octet-stream');
   await attestRow(call, db, f.file.id);
@@ -440,11 +445,20 @@ test('reading an expired file is 410 and does not resurrect or extend it', async
   await runFilesGc(db, env, { now: later });
   const before = fileRow(db, f.file.id);
   const res = await call(`/files/${f.file.id}/content`);
-  assert.equal(res.status, 410);
-  assert.equal(res.json.error, 'file_expired');
+  assert.equal(res.status, 202);
+  assert.equal(res.json.error, 'rehydrating');
   const after = fileRow(db, f.file.id);
   assert.equal(after.expires_at, before.expires_at);
   assert.equal(after.last_accessed_at, before.last_accessed_at);
+  // An unattested expired file keeps the legacy 410 behaviour and no job.
+  const legacy = await mkBinary(call, null, 'legacy.bin', bytes(9, 62), 'application/octet-stream');
+  db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ?, data_json = json_set(data_json, '$.retention_state', 'expired') WHERE id = ?")
+    .run('2020-01-01T00:00:00.000Z', legacy.file.id);
+  db.raw.prepare('UPDATE obj_file_versions SET blob_missing_at = ? WHERE file_id = ?').run(later, legacy.file.id);
+  const legacyRes = await call(`/files/${legacy.file.id}/content`);
+  assert.equal(legacyRes.status, 410);
+  assert.equal(legacyRes.json.error, 'file_expired');
+  assert.equal(count(db, 'obj_file_jobs', "WHERE file_id = ? AND kind = 'rehydrate'", legacy.file.id), 0);
 });
 
 // ---------------------------------------------------------------- tombstones ---

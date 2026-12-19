@@ -197,10 +197,11 @@ test('optional job_id must be a matching persist job and is completed by the att
   const folder = await mkFolder(call, 'Docs');
   const f = await mkBinary(call, folder.id, 'report.pdf', bytes(24, 6), 'application/pdf');
   const now = new Date().toISOString();
-  db.raw.prepare(
-    `INSERT INTO obj_file_jobs (id, workspace_id, kind, file_id, version_id, sha256, bytes, mime, state, requested_by, created_at, updated_at)
-     VALUES ('fjob_ok', 'ws_files', 'persist', ?, ?, ?, 24, 'application/pdf', 'pending', 'system', ?, ?)`,
-  ).run(f.file.id, f.version.id, f.version.content_hash, now, now);
+  // C04: the upload itself now creates the persist job for the new binary version.
+  const persistJob = db.raw.prepare(
+    "SELECT id FROM obj_file_jobs WHERE kind = 'persist' AND version_id = ? AND state IN ('pending','claimed')",
+  ).get(f.version.id);
+  assert.ok(persistJob?.id, 'upload created a persist job');
   db.raw.prepare(
     `INSERT INTO obj_file_jobs (id, workspace_id, kind, file_id, version_id, sha256, bytes, mime, state, requested_by, created_at, updated_at)
      VALUES ('fjob_wrong', 'ws_files', 'rehydrate', ?, ?, ?, 24, 'application/pdf', 'pending', 'system', ?, ?)`,
@@ -214,9 +215,9 @@ test('optional job_id must be a matching persist job and is completed by the att
   assert.equal(mismatch.json.error, 'job_mismatch');
   assert.equal(count(db, 'obj_file_durable'), 0);
 
-  const ok = await attestRow(call, db, f.file.id, { extra: { job_id: 'fjob_ok' } });
+  const ok = await attestRow(call, db, f.file.id, { extra: { job_id: persistJob.id } });
   assert.equal(ok.duplicate, false);
-  const job = rowOf(db, 'obj_file_jobs', 'fjob_ok');
+  const job = rowOf(db, 'obj_file_jobs', persistJob.id);
   assert.equal(job.state, 'done');
   assert.ok(job.completed_at);
 });
@@ -279,7 +280,13 @@ test('attested temp file expires per TTL: GC marks it expired and collects its b
   const payload = JSON.parse(ev.payload_json);
   assert.ok(payload.durable_at);
   assert.equal(payload.sha256, f.version.content_hash);
-  assert.equal((await call(`/files/${f.file.id}/content`)).status, 410);
+  // C04: an attested (durable) evicted file is retrieved on demand — 202 rehydrating
+  // and a queued rehydrate job — instead of the legacy 410 file_expired.
+  const content = await call(`/files/${f.file.id}/content`);
+  assert.equal(content.status, 202);
+  assert.equal(content.json.error, 'rehydrating');
+  assert.equal(content.json.state, 'rehydrating');
+  assert.equal(count(db, 'obj_file_jobs', "WHERE file_id = ? AND kind = 'rehydrate'", f.file.id), 1);
 });
 
 test('activity touch refreshes expiry only for an attested temp file', async () => {
@@ -351,7 +358,8 @@ test('a deleted file is never a retrieval candidate: no rehydrate, no bytes kept
     method: 'POST', body: bytes(10, 14), headers: { 'content-type': 'application/pdf' },
   });
   assert.equal(rehyd.status, 404);
-  assert.equal(count(db, 'obj_file_jobs'), 0, 'deleted file never enqueued');
+  assert.equal(count(db, 'obj_file_jobs', "WHERE file_id = ? AND kind = 'rehydrate'", f.file.id), 0, 'deleted file never queued for rehydration');
+  assert.equal(count(db, 'obj_file_jobs', "WHERE file_id = ? AND kind = 'purge'", f.file.id), 1, 'deletion enqueues a purge job for the durable copy');
 
   // GC keeps the tombstone until the window, then removes attestation + jobs with it.
   const early = await runFilesGc(db, env, { now: new Date(Date.now() + 1000).toISOString() });

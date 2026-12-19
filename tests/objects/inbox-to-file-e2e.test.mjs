@@ -250,22 +250,44 @@ test('PROMPT §3 workflow stays graceful when the linked file is deleted or expi
   assert.equal(deadContent.status, 404);
   assert.equal(deadContent.json.state, 'deleted');
 
-  // Expired after the notification was sent (attested temp file, TTL in the past):
-  // the ref shows expired; the content read is 410 file_expired.
+  // Expired after the notification was sent: an attested temp file whose cloud blob
+  // was evicted (C04) stays openable (`ok`, retrieval:'on_demand') and its content
+  // read answers 202 rehydrating instead of a dead link.
   const expiredFile = await upload('expired-report.pdf');
   await attestRow(s.call, s.db, expiredFile.id);
   const expiredItem = await notify(expiredFile.id, 'Report expired');
-  s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ?")
+  s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ?, data_json = json_set(data_json, '$.retention_state', 'expired') WHERE id = ?")
     .run('2020-01-01T00:00:00.000Z', expiredFile.id);
+  s.db.raw.prepare('UPDATE obj_file_versions SET blob_missing_at = ? WHERE file_id = ?')
+    .run(new Date().toISOString(), expiredFile.id);
   const afterExpiry = (await s.call(`/inbox/${expiredItem.id}`)).json.item.refs[0];
-  assert.equal(afterExpiry.state, 'expired');
-  assert.equal(afterExpiry.available, false);
-  assert.equal(afterExpiry.route, null);
+  assert.equal(afterExpiry.state, 'ok');
+  assert.equal(afterExpiry.available, true);
+  assert.equal(afterExpiry.retrieval, 'on_demand');
+  assert.ok(afterExpiry.route);
   assert.equal(afterExpiry.content_available, false);
   const expiredContent = await s.call(`/files/${expiredFile.id}/content`);
-  assert.equal(expiredContent.status, 410);
-  assert.equal(expiredContent.json.error, 'file_expired');
-  assert.equal(expiredContent.json.state, 'expired');
+  assert.equal(expiredContent.status, 202);
+  assert.equal(expiredContent.json.error, 'rehydrating');
+  assert.equal(expiredContent.json.state, 'rehydrating');
+
+  // Legacy unattested expiry (no durable copy): the ref shows expired and the
+  // content read is the old 410 file_expired (manual re-upload path).
+  const legacyFile = await upload('legacy-report.pdf');
+  const legacyItem = await notify(legacyFile.id, 'Report expired (legacy)');
+  s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ?, data_json = json_set(data_json, '$.retention_state', 'expired') WHERE id = ?")
+    .run('2020-01-01T00:00:00.000Z', legacyFile.id);
+  s.db.raw.prepare('UPDATE obj_file_versions SET blob_missing_at = ? WHERE file_id = ?')
+    .run(new Date().toISOString(), legacyFile.id);
+  const legacyRef = (await s.call(`/inbox/${legacyItem.id}`)).json.item.refs[0];
+  assert.equal(legacyRef.state, 'expired');
+  assert.equal(legacyRef.available, false);
+  assert.equal(legacyRef.route, null);
+  assert.equal(legacyRef.content_available, false);
+  const legacyContent = await s.call(`/files/${legacyFile.id}/content`);
+  assert.equal(legacyContent.status, 410);
+  assert.equal(legacyContent.json.error, 'file_expired');
+  assert.equal(legacyContent.json.state, 'expired');
 
   // A still-live sibling file in the same notification workflow keeps working.
   const liveFile = await upload('live-report.pdf');

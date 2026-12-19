@@ -91,12 +91,18 @@ export function validateRefsInput(raw: unknown):
   return { ok: true, refs: out };
 }
 
-type TargetRow = { row: any; state: 'ok' | 'deleted' | 'expired' | 'missing'; version?: any; contentAvailable?: boolean };
+type TargetRow = {
+  row: any; state: 'ok' | 'deleted' | 'expired' | 'missing'; version?: any;
+  contentAvailable?: boolean; retrieval?: 'on_demand' | null;
+};
 
 async function refTarget(db: Db, principal: Principal, kind: RefKind, id: string): Promise<TargetRow | null> {
   if (kind === 'file') {
     const hit = await fileRefTarget(db, principal, id);
-    return hit ? { row: hit.row, state: hit.state, version: hit.version, contentAvailable: hit.contentAvailable } : null;
+    return hit ? {
+      row: hit.row, state: hit.state, version: hit.version,
+      contentAvailable: hit.contentAvailable, retrieval: hit.retrieval,
+    } : null;
   }
   if (kind === 'folder') {
     const row = await first(db,
@@ -165,13 +171,18 @@ export async function resolveInboxRefs(db: Db, principal: Principal, itemId: str
       continue;
     }
     const state = target.state;
-    const available = state === 'ok' && (kind !== 'file' || target.contentAvailable !== false);
+    const retrieval = kind === 'file' ? (target.retrieval || null) : null;
+    const available = state === 'ok' && (kind !== 'file' || target.contentAvailable !== false || retrieval === 'on_demand');
     if (kind === 'file') {
       const data = (() => { try { return JSON.parse(target.row.data_json || '{}') || {}; } catch { return {}; } })();
       out.push({
         ...base,
         state,
-        available: state === 'ok' && target.contentAvailable === true,
+        available,
+        // On-demand retrieval (ARCHITECTURE §8.2, §9.4): a durable-attested file
+        // keeps the link openable (`ok` + `retrieval:'on_demand'`) and the viewer
+        // triggers retrieval; an unattested expired file stays `expired`.
+        retrieval,
         title: String(target.row.title || ''),
         filename: String(target.row.title || ''),
         mime: data.mime || 'application/octet-stream',

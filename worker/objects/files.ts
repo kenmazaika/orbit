@@ -15,7 +15,7 @@ import {
   typeInfoFor, isTextFileKind, sanitizeFilename, sanitizeFolderName, parseRefPath,
   type FileKind,
 } from './file-types.ts';
-import { resolveBlobStore, blobStorageKey, blobStorageKind } from './blob-store.ts';
+import { resolveBlobStore, blobStorageKey, blobStorageKind, putBlobOnce } from './blob-store.ts';
 import { pinnedWorkInputVersions } from './work-inputs.ts';
 
 const FOLDER = KINDS.folder;
@@ -734,7 +734,11 @@ async function putBlob(db: Db, principal: Principal, env: any, bytes: Uint8Array
   const store = resolveBlobStore(env);
   if (!store) return fail('storage_unavailable', 503);
   const key = blobStorageKey(principal.workspaceId, hash);
-  await store.put(key, bytes, mime);
+  // A concurrent first-time upload of the same bytes writes the same key; R2
+  // rejects the overlapping put with 10058 (D1-R). putBlobOnce treats that as
+  // success only once the object exists with these exact bytes.
+  const stored = await putBlobOnce(store, key, bytes, mime, hash);
+  if (stored === 'failed') return fail('storage_unavailable', 503, { retryable: true });
   const blobId = newFileId('blob');
   const at = nowIso();
   // Insert-or-share: two first-time uploads of the same bytes can both miss the

@@ -15,6 +15,51 @@ export function blobStorageKey(workspaceId: string, sha256: string): string {
   return `ws/${workspaceId}/blobs/${sha256.slice(0, 2)}/${sha256}`;
 }
 
+/** True for R2's "put: Reduce your concurrent request rate for the same object. (10058)". */
+export function isConcurrentPutError(error: any): boolean {
+  const message = String(error?.message ?? error ?? '');
+  return /10058/.test(message) || /concurrent request rate for the same object/i.test(message);
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes.slice().buffer);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * Store content-addressed blob bytes, tolerating concurrent writers for one key.
+ *
+ * R2 rejects overlapping puts to the same key with 10058. Because the key is
+ * content-addressed, a concurrent writer is storing identical bytes, so after a
+ * rejected put we wait for the object to appear and accept it only when its
+ * bytes hash to `sha256` — a version must never point at missing or corrupt
+ * bytes. Returns 'written' or 'present' only when `key` holds exactly those bytes.
+ */
+export async function putBlobOnce(store: BlobStore, key: string, bytes: Uint8Array, mime: string, sha256: string):
+  Promise<'written' | 'present' | 'failed'> {
+  const holds = async () => {
+    const existing = await store.get(key).catch(() => null);
+    if (!existing || existing.length !== bytes.length) return false;
+    return (await sha256Hex(existing)) === sha256;
+  };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await store.put(key, bytes, mime);
+      return 'written';
+    } catch (error) {
+      if (!isConcurrentPutError(error)) return 'failed';
+      // Another racer is winning the write; give it time to land, then verify.
+      for (const delay of [10, 30, 80, 160]) {
+        await sleep(delay);
+        if (await holds()) return 'present';
+      }
+    }
+  }
+  return 'failed';
+}
+
 export function blobStorageKind(env: any): string {
   if (env?.ORBIT_FILES_BLOB_STORE) return 'memory';
   if (env?.ORBIT_FILES_BUCKET) return 'r2';

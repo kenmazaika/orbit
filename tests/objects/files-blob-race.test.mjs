@@ -96,3 +96,51 @@ test('a loser of the blob INSERT race shares the winner row instead of failing',
     'SELECT blob_id FROM obj_file_versions WHERE id = ?').get(res.json.version.id);
   assert.equal(ver.blob_id, 'blob_winner00000000', 'the version points at the winner blob row');
 });
+
+test('concurrent first-time uploads survive an R2 10058 concurrent-put rejection', async () => {
+  // R2 refuses overlapping writes to the same key with
+  // "put: Reduce your concurrent request rate for the same object. (10058)".
+  // Simulate a store where the first put for a key holds it open briefly and
+  // every overlapping writer gets that rejection, while the first put still
+  // writes the (identical, content-addressed) bytes.
+  const base = makeBlobStore();
+  const inFlight = new Set();
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let rejections = 0;
+  const store = {
+    ...base,
+    async put(key, bytes, mime) {
+      if (inFlight.has(key)) {
+        rejections += 1;
+        throw new Error('put: Reduce your concurrent request rate for the same object. (10058)');
+      }
+      inFlight.add(key);
+      try {
+        await sleep(20);
+        await base.put(key, bytes, mime);
+      } finally {
+        inFlight.delete(key);
+      }
+    },
+  };
+  const { db, call } = await stack({ ORBIT_FILES_BLOB_STORE: store });
+  const folder = await mkFolder(call, 'R2 10058 race');
+  const bytes = freshBytes(99);
+  const results = await Promise.all(Array.from({ length: N }, (_, i) =>
+    call('/files', { method: 'POST', body: uploadForm({ folderId: folder.id, filename: `r2-race-${i}.png`, bytes, mime: 'image/png' }) })));
+
+  assert.ok(rejections > 0, 'the store really did reject overlapping writers with 10058');
+  assert.deepEqual(results.map((r) => r.status), Array.from({ length: N }, () => 201),
+    `statuses: ${JSON.stringify(results.map((r) => [r.status, r.json?.error || null]))}`);
+
+  const hashes = new Set(results.map((r) => r.json.file.content_hash));
+  assert.equal(hashes.size, 1, 'every copy is the same bytes');
+  const [hash] = [...hashes];
+  const blobRows = db.raw.prepare(
+    'SELECT id FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?').all('ws_files', hash);
+  assert.equal(blobRows.length, 1, `one blob row shared by ${N} files`);
+
+  const got = await call(`/files/${results[0].json.file.id}/content`);
+  assert.equal(got.status, 200);
+  assert.deepEqual(new Uint8Array(got.buffer), bytes, 'the shared object holds the exact uploaded bytes');
+});

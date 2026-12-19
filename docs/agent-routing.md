@@ -24,5 +24,22 @@ habits are preferences, not policy.
 - Do not create a dispatch for every answer: most ad hoc questions and research requests get
   their answer directly in the conversation.
 - An Inbox item is short — say what it is and why it matters, and link to the underlying file
-  or artifact instead of duplicating a long report inside it.
+  or artifact instead of duplicating a long report inside it. When a file is ready, upload it to
+  Files and send one Inbox notification that links it with `--ref`:
+  `orbit inbox send --title "Sprint complete" --text "The report is ready." --ref file:file_…="View sprint report"`.
+  `--ref <kind>:<id>[=<label>]` is repeatable (max 10; kind `file`, `folder`, `artifact`, `work`);
+  the person opens it read-only in Orbit and can download it — never paste a raw frontend URL.
 - Use Files for the supporting material, not a new artifact or dispatch per attachment.
+
+## Inbox references (API)
+
+An Inbox item may carry structured internal references instead of URLs. Both
+`POST /api/v1/inbox` and `PATCH /api/v1/inbox/:id` accept `refs: [{kind, id, label?}]`
+(`kind` ∈ `file|folder|artifact|work`, max 10, duplicates collapse, stored as
+kind/id/label only). Ids are validated in the caller's workspace; an unknown id and
+another workspace's id both answer `422 {error:'invalid_ref', index}` (never 404).
+Reads resolve each ref into a `RefView` with live `state` (`ok|deleted|expired|missing`),
+`available`, metadata and an internal `route` — no public or signed links exist.
+`GET /api/v1/files/:id/content` is the read-only preview (`inline` for safe types,
+`?download=1` for attachment); a deleted file answers `404 {state:'deleted'}`, an
+expired file `410 {error:'file_expired'}`. Details: `docs/objects/inbox-refs.md`.

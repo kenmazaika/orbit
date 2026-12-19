@@ -207,6 +207,52 @@ export function versionView(row: Row): Record<string, any> {
   };
 }
 
+/**
+ * Live-state classification shared by Inbox references and content serving
+ * (ARCHITECTURE.md §3.1, D11/D14). Expired means the live row is retained but
+ * the current version's binary is gone or the temp TTL has passed.
+ */
+export function fileExpired(row: Row, version: Row | null, now = Date.now()): boolean {
+  const data = dataOf(row);
+  if (version && version.blob_missing_at) return true;
+  if (data.retention_state === 'expired' || row.status === 'expired') return true;
+  const exp = row.expires_at ? Date.parse(row.expires_at) : NaN;
+  if (row.retention_class === 'temp' && Number.isFinite(exp) && exp <= now) return true;
+  return false;
+}
+
+/**
+ * Resolve a file id for an Inbox reference: workspace-scoped, tombstones
+ * included (a reference may outlive its target), and the current version's
+ * readability is checked so the view can say `deleted` / `expired` honestly.
+ */
+export async function fileRefTarget(db: Db, principal: Principal, id: string): Promise<{
+  row: Row; version: Row | null; state: 'ok' | 'deleted' | 'expired'; contentAvailable: boolean;
+} | null> {
+  const row = await rowById(db, principal.workspaceId, id, FILE, true);
+  if (!row) return null;
+  const data = dataOf(row);
+  const version = data.current_version_id
+    ? await getVersionRow(db, principal.workspaceId, id, String(data.current_version_id))
+    : null;
+  if (row.deleted_at) return { row, version, state: 'deleted', contentAvailable: false };
+  let contentAvailable = false;
+  if (version) {
+    if (version.text) contentAvailable = true;
+    else if (version.blob_id) {
+      const blob = await first(db,
+        'SELECT id FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', version.blob_id, principal.workspaceId);
+      contentAvailable = Boolean(blob);
+    } else if (version.legacy_asset_id) {
+      contentAvailable = true;
+    }
+  }
+  if (fileExpired(row, version) || !contentAvailable) {
+    return { row, version, state: 'expired', contentAvailable: false };
+  }
+  return { row, version, state: 'ok', contentAvailable };
+}
+
 async function fileViewFor(db: Db, principal: Principal, row: Row): Promise<Record<string, any>> {
   const tree = await liveTree(db, principal);
   const version = await first(db,
@@ -1152,11 +1198,22 @@ export async function getFileContent(db: Db, principal: Principal, env: any, id:
   // file_id + version_id), so it stays readable even after the live file is
   // moved to the trash. Without a version only the live file is readable.
   const row = await rowById(db, principal.workspaceId, id, FILE, Boolean(opts.versionId));
-  if (!row) return fail('not_found', 404);
+  if (!row) {
+    // A tombstoned file (deleted) keeps its metadata row; answer with a clean,
+    // friendly 404 instead of pretending it never existed.
+    const tomb = await rowById(db, principal.workspaceId, id, FILE, true);
+    if (tomb && tomb.deleted_at) return fail('not_found', 404, { state: 'deleted', detail: 'file_deleted', file_id: id });
+    return fail('not_found', 404);
+  }
   const data = dataOf(row);
   const versionId = opts.versionId ? String(opts.versionId) : String(data.current_version_id || '');
   const version = await getVersionRow(db, principal.workspaceId, id, versionId);
   if (!version) return fail('not_found', 404);
+  // A live file whose content expired is retained metadata with no binary: 410
+  // (not 404) so the viewer can explain that the agent can re-upload it.
+  if (!opts.versionId && fileExpired(row, version)) {
+    return fail('file_expired', 410, { state: 'expired', file_id: id, expires_at: row.expires_at || null });
+  }
   const bytes = await readVersionBytes(db, env, principal.workspaceId, version);
   if (bytes === null) return fail('not_found', 404, { detail: 'content_unavailable' });
   // Effective type comes from the stored kind (presentation hint fixed at creation)

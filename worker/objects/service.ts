@@ -24,6 +24,7 @@ import {
   detachFile as detachFileAttachment,
 } from './files-artifacts.ts';
 import { freezeWorkInputs } from './work-inputs.ts';
+import { prepareInboxRefs, resolveInboxRefs } from './inbox-refs.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -983,11 +984,16 @@ export async function inboxSourceHash(title: string, data: any = {}) {
     // evaluating, so changing them changes the item's identity.
     outcome: data.outcome ?? null,
     execution: data.execution ? JSON.stringify(data.execution) : null,
+    // Internal references are visible content too. Empty refs are omitted so a
+    // no-ref item keeps the hash it had before this feature existed.
+    ...(Array.isArray(data.refs) && data.refs.length
+      ? { refs: data.refs.map((r: any) => ({ kind: r.kind, id: r.id, label: r.label })) }
+      : {}),
   });
   return sha256(payload);
 }
 
-export function inboxView(object: any, execution: any = null) {
+export function inboxView(object: any, execution: any = null, refs: any[] = []) {
   const d = object.data || {};
   const outbox = Boolean(d.outbox) || ['completed', 'closed', 'dismissed', 'outboxed'].includes(object.status);
   const choices = choiceRows(d.actions || d.choices);
@@ -1032,6 +1038,9 @@ export function inboxView(object: any, execution: any = null) {
     content_hash: d.source_hash || null,
     details: d.details && typeof d.details === 'object' ? d.details : null,
     label: d.label || '',
+    // Resolved server-side for the caller's workspace (ARCHITECTURE.md §3.2).
+    // Stored data carries kind/id/label only; routes and live state come from here.
+    refs: Array.isArray(refs) ? refs : [],
     work_id: d.work_id || null,
     outbox,
     // The three outcomes, resolved server-side. The UI renders this list; it never
@@ -1159,6 +1168,12 @@ async function findInboxByExternal(db: Db, principal: Principal, externalId: str
   return row ? hydrate(row) : null;
 }
 
+async function inboxViewResolved(db: Db, principal: Principal, object: any, execution: any = null) {
+  const stored = object && object.data && Array.isArray(object.data.refs) ? object.data.refs : [];
+  const refs = await resolveInboxRefs(db, principal, object.id, stored);
+  return inboxView(object, execution, refs);
+}
+
 export async function createInboxItem(db: Db, principal: Principal, input: {
   type: 'message' | 'decision'; title: string; body?: string; summary?: string; choices?: any[];
   instruction?: string | null; externalId?: string | null; source?: string;
@@ -1167,15 +1182,25 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
   outcome?: string | null;
   /** The bounded action a direct execution would perform, when one is proposed. */
   execution?: any;
+  /** Structured internal references (ARCHITECTURE.md §3): [{kind,id,label?}]. Validated in-workspace. */
+  refs?: unknown;
 }) {
   const choices = choiceRows(input.choices);
   if (input.type === 'decision' && !choices.length && !String(input.instruction || '').trim()) {
     return { error: 'decision_requires_choices_or_instruction' as const };
   }
+  // References are validated before anything is written: unknown and foreign
+  // ids both answer invalid_ref, never a leak about the other workspace.
+  let refs: any[] = [];
+  if (input.refs !== undefined) {
+    const prepared = await prepareInboxRefs(db, principal, input.refs);
+    if (!prepared.ok) return prepared;
+    refs = prepared.refs;
+  }
   // F2: retry-safe creation. A repeated externalId returns the existing card.
   if (input.externalId) {
     const existing = await findInboxByExternal(db, principal, input.externalId);
-    if (existing) return { item: inboxView(existing, await getInboxExecution(db, principal, existing.id, 'execute')), already_exists: true };
+    if (existing) return { item: await inboxViewResolved(db, principal, existing, await getInboxExecution(db, principal, existing.id, 'execute')), already_exists: true };
   }
   let object: any;
   const title = clampText(input.title, 500) || '(untitled)';
@@ -1185,6 +1210,7 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
     selections: [], selected_instruction: '', source: input.source || 'api', outbox: false,
     details: input.details && typeof input.details === 'object' ? input.details : null,
     label: clampText(input.label || '', 80),
+    refs,
     // Stored verbatim, even when this release does not know it: the item must stay
     // readable. `inboxView` degrades an unknown declaration to read-only.
     outcome: input.outcome == null ? null : clampText(input.outcome, 40).toLowerCase() || null,
@@ -1201,27 +1227,36 @@ export async function createInboxItem(db: Db, principal: Principal, input: {
   } catch (e) {
     if (input.externalId) {
       const existing = await findInboxByExternal(db, principal, input.externalId);
-      if (existing) return { item: inboxView(existing), already_exists: true };
+      if (existing) return { item: await inboxViewResolved(db, principal, existing), already_exists: true };
     }
     throw e;
   }
   await recordEvent(db, principal, { objectId: object!.id, type: 'inbox.created', payload: { type: input.type } });
-  return { item: inboxView(object) };
+  return { item: await inboxViewResolved(db, principal, object!) };
 }
 
 export async function updateInboxItem(db: Db, principal: Principal, id: string, patch: {
   title?: string; summary?: string; body?: string; details?: any; label?: string;
+  /** Full replacement of the stored refs array; `[]` clears (ARCHITECTURE.md §3.2). */
+  refs?: unknown;
 }) {
   const object = await getInboxObject(db, principal, id);
   if (!object) return { error: 'not_found' as const };
   const d = object.data || {};
   if (d.submitted_at) return { error: 'already_submitted' as const };
+  let refsPatch: any[] | undefined;
+  if (patch.refs !== undefined) {
+    const prepared = await prepareInboxRefs(db, principal, patch.refs);
+    if (!prepared.ok) return prepared;
+    refsPatch = prepared.refs;
+  }
   const data = {
     ...d,
     ...(patch.summary === undefined ? {} : { summary: clampText(patch.summary, 4000) }),
     ...(patch.body === undefined ? {} : { body: clampText(patch.body, 20000) }),
     ...(patch.details === undefined ? {} : { details: patch.details && typeof patch.details === 'object' ? patch.details : null }),
     ...(patch.label === undefined ? {} : { label: clampText(patch.label, 80) }),
+    ...(refsPatch === undefined ? {} : { refs: refsPatch }),
   };
   const title = patch.title === undefined ? object.title : clampText(patch.title, 500);
   // Editing the projection changes its identity: existing feedback stays bound to the
@@ -1231,7 +1266,7 @@ export async function updateInboxItem(db: Db, principal: Principal, id: string, 
     title,
     JSON.stringify(data), nowIso(), object.id, principal.workspaceId);
   await recordEvent(db, principal, { objectId: object.id, type: 'inbox.updated', payload: { fields: Object.keys(patch) } });
-  return { item: inboxView({ ...object, title, data }) };
+  return { item: await inboxViewResolved(db, principal, { ...object, title, data }) };
 }
 
 export async function listInbox(db: Db, principal: Principal, scope = 'all') {
@@ -1239,7 +1274,8 @@ export async function listInbox(db: Db, principal: Principal, scope = 'all') {
     `SELECT * FROM obj_objects WHERE workspace_id = ? AND deleted_at IS NULL AND kind IN (?, ?)
       ORDER BY created_at DESC, id ASC LIMIT 500`, principal.workspaceId, KINDS.inbox, KINDS.decision);
   const executions = await latestInboxExecutions(db, principal);
-  const items = rows.map((r: any) => inboxView(hydrate(r), executions.get(r.id) || null));
+  const items = await Promise.all(rows.map(async (r: any) =>
+    inboxViewResolved(db, principal, hydrate(r), executions.get(r.id) || null)));
   const active = items.filter((x) => !x.outbox && !['dismissed', 'closed'].includes(x.status));
   const outbox = items.filter((x) => x.outbox || ['dismissed', 'closed'].includes(x.status));
   if (scope === 'active') return { items: active, count: active.length };
@@ -1253,7 +1289,7 @@ export async function getInboxItem(db: Db, principal: Principal, id: string) {
   const execution = await first(db,
     `SELECT * FROM obj_inbox_executions WHERE workspace_id = ? AND object_id = ?
       ORDER BY updated_at DESC LIMIT 1`, principal.workspaceId, object.id);
-  return inboxView(object, execution);
+  return inboxViewResolved(db, principal, object, execution);
 }
 
 export async function patchInboxSelections(db: Db, principal: Principal, id: string, input: {
@@ -1273,7 +1309,7 @@ export async function patchInboxSelections(db: Db, principal: Principal, id: str
     data: { selections: choices, selected_instruction: instruction },
   });
   await recordEvent(db, principal, { objectId: object.id, type: 'inbox.selections.updated', payload: { choices } });
-  return { item: inboxView(updated) };
+  return { item: await inboxViewResolved(db, principal, updated) };
 }
 
 export async function submitInboxDecision(db: Db, principal: Principal, id: string, input: {
@@ -1342,7 +1378,7 @@ export async function closeInboxItem(db: Db, principal: Principal, id: string, d
     status: disposition, data: { outbox: true, completed_at: at, disposition },
   });
   await recordEvent(db, principal, { objectId: object.id, type: `inbox.${disposition}` });
-  return { ok: true, item: inboxView(updated) };
+  return { ok: true, item: await inboxViewResolved(db, principal, updated) };
 }
 
 // --------------------------------------------------------- artifact views ---

@@ -511,8 +511,21 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       // strings are accepted and degrade to read-only rather than failing the write.
       outcome: body.outcome == null ? null : String(body.outcome),
       execution: body.execution,
+      refs: body.refs,
     });
-    return 'error' in result ? err(result.error) : json(result, 201);
+    if ('error' in result) {
+      const r: any = result;
+      const code = String(r.error);
+      if (code === 'invalid_ref' || code === 'too_many_refs' || code === 'bad_request') {
+        return err(code, 422, {
+          ...(r.index !== undefined ? { index: r.index } : {}),
+          ...(r.max !== undefined ? { max: r.max } : {}),
+          ...(r.detail ? { detail: r.detail } : {}),
+        });
+      }
+      return err(code);
+    }
+    return json(result, 201);
   }
   const inboxOne = route.match(/^\/inbox\/([^/]+)$/);
   if (inboxOne && request.method === 'GET') {
@@ -529,8 +542,20 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
       body: body.body === undefined ? undefined : String(body.body),
       details: body.details,
       label: body.label === undefined ? undefined : String(body.label),
+      refs: body.refs,
     });
-    if ('error' in result) return err(result.error, result.error === 'not_found' ? 404 : 409);
+    if ('error' in result) {
+      const r: any = result;
+      const code = String(r.error);
+      if (code === 'invalid_ref' || code === 'too_many_refs' || code === 'bad_request') {
+        return err(code, 422, {
+          ...(r.index !== undefined ? { index: r.index } : {}),
+          ...(r.max !== undefined ? { max: r.max } : {}),
+          ...(r.detail ? { detail: r.detail } : {}),
+        });
+      }
+      return err(code, code === 'not_found' ? 404 : 409);
+    }
     return json(result);
   }
   const inboxSelections = route.match(/^\/inbox\/([^/]+)\/selections$/);

@@ -8,6 +8,7 @@
 // /admin/insights; G09 appends /admin/storage.
 
 import { auditAdminEvent, ADMIN_DEFAULT_SCOPE, listAdminKeys, type AdminPrincipal } from './admin-keys.ts';
+import { buildInsights, buildKpis } from './admin-metrics.ts';
 import { first, run, type Db } from './repo.ts';
 import { nowIso } from './types.ts';
 
@@ -83,8 +84,12 @@ export async function handleAdminApi(
         generated_at: now,
         keys: await listAdminKeys(db),
       });
+    } else if (route === '/admin/kpis') {
+      res = json(await buildKpis(db, env, { now }));
+    } else if (route === '/admin/insights') {
+      res = json(await buildInsights(db, env, { now }));
     } else {
-      // /admin/kpis, /admin/insights (G04) and /admin/storage (G09) are appended here.
+      // /admin/storage (G09) is appended here.
       res = err('not_found', 404);
     }
   }

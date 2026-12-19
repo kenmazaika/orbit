@@ -105,8 +105,11 @@ manifest.
   recorded input; without `version` a trashed file is still `404`).
 - Version pruning (`pruneVersions`) never drops a version id pinned by any Work
   manifest.
-- `POST /migrate/files/purge` skips trashed files whose id is pinned by a Work
-  manifest (reported as `pinned_kept`) — their rows, versions and blobs stay.
+- The retention GC (`runFilesGc`) keeps a trashed file whose id/version is pinned
+  by a Work manifest — its tombstone row, versions, blob and storage accounting
+  stay; manifest-pinned files are `retention_class='pinned'` (`expires_at NULL`),
+  and the live-execution protection ends when the session is closed/cancelled
+  (see `docs/objects/retention.md`).
 
 ## Safety
 
@@ -138,7 +141,7 @@ manifest.
 - `worker/objects/service.ts` — `claimAction` freezes inputs at execution start.
 - `worker/objects/files.ts` — pinned versions survive pruning; `content?version=`
   reads a trashed file's pinned version.
-- `worker/objects/files-migrate.ts` — 30-day purge skips pinned files.
+- `worker/objects/files-retention.ts` / `files-gc.ts` — Work manifest pins + live-session protections for expiry and blob collection.
 - `react/src/pages/Work.tsx` — folder input chip in the Work composer
   (`/work?folder=<id>`), workflow selector for both modes, `InputsPanel` in the
   thread; `react/src/pages/FolderDetail.tsx` — "Start work with this folder"

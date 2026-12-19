@@ -13,7 +13,8 @@ import { nowIso } from './types.ts';
 import {
   artifactAttachments, attachFiles, patchAttachment, detachFile, ensureArtifactFolder,
 } from './files-artifacts.ts';
-import { backfillFiles, reconcileFiles, purgeFiles } from './files-migrate.ts';
+import { backfillFiles, reconcileFiles, retentionAudit, applyLegacyRetention } from './files-migrate.ts';
+import { runFilesGc } from './files-gc.ts';
 import { isFilesError, type FilesError } from './files.ts';
 import { resolveArtifact } from './service.ts';
 
@@ -37,7 +38,11 @@ export function isArtifactFilesRoute(route: string): boolean {
 }
 
 export function isFilesMigrateRoute(route: string): boolean {
-  return route === '/migrate/files' || route === '/migrate/files/reconcile' || route === '/migrate/files/purge';
+  return route === '/migrate/files'
+    || route === '/migrate/files/reconcile'
+    || route === '/migrate/files/gc'
+    || route === '/migrate/files/retention/audit'
+    || route === '/migrate/files/retention/apply';
 }
 
 async function bodyJson(request: Request): Promise<{ ok: true; body: any } | { ok: false }> {
@@ -86,7 +91,7 @@ export async function handleArtifactFilesApi(
       const fileIds = body.file_ids ?? body.fileIds;
       const result = await attachFiles(db, principal, artifactId, {
         fileIds, role: body.role, revisionId: body.revision_id ?? body.revisionId,
-      });
+      }, env);
       return isFilesError(result) ? failResponse(result) : jsonResponse(result, 201);
     }
     return err('method_not_allowed', 405);
@@ -107,7 +112,7 @@ export async function handleArtifactFilesApi(
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
     if (method === 'DELETE') {
-      const result = await detachFile(db, principal, artifactId, fileRef);
+      const result = await detachFile(db, principal, artifactId, fileRef, env);
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
     return err('method_not_allowed', 405);
@@ -140,10 +145,33 @@ export async function handleFilesMigrateApi(
     if (!canRead(principal)) return err('insufficient_scope', 403, { need: 'files:read' });
     return jsonResponse(await reconcileFiles(db, principal));
   }
-  if (route === '/migrate/files/purge' && method === 'POST') {
-    // Human-only: retention is an operator decision, never an agent's.
+  // GC + retention transition (ARCHITECTURE §5.4–§5.5). Human-only: retention is an
+  // operator decision, never an agent's, and the install-wide sweep is the scheduled
+  // handler's job (never an HTTP route).
+  if (route === '/migrate/files/gc' && method === 'POST') {
     if (principal.kind !== 'user') return err('forbidden', 403);
-    return jsonResponse(await purgeFiles(db, principal, env, { dryRun }));
+    if (url.searchParams.get('all') === '1') return err('forbidden', 403, { detail: 'install_sweep_is_scheduled_only' });
+    let body: any = {};
+    try { body = await request.json(); } catch { body = {}; }
+    body = body && typeof body === 'object' ? body : {};
+    const dryRunBody = body.dryRun === true || body.dry_run === true || dryRun;
+    const limit = Number(body.limit ?? url.searchParams.get('limit') ?? 200);
+    const summary = await runFilesGc(db, env, {
+      now: nowIso(), workspaceId: principal.workspaceId, limit, dryRun: dryRunBody,
+    });
+    return jsonResponse(summary);
+  }
+  if (route === '/migrate/files/retention/audit' && method === 'GET') {
+    if (principal.kind !== 'user') return err('forbidden', 403);
+    return jsonResponse(await retentionAudit(db, principal, { env }));
+  }
+  if (route === '/migrate/files/retention/apply' && method === 'POST') {
+    if (principal.kind !== 'user') return err('forbidden', 403);
+    let body: any = {};
+    try { body = await request.json(); } catch { body = {}; }
+    body = body && typeof body === 'object' ? body : {};
+    const result = await applyLegacyRetention(db, principal, { confirm: body.confirm === true, env });
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
   }
   return err('not_found', 404);
 }

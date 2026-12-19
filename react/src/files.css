@@ -197,6 +197,14 @@
   font-family: var(--mono, ui-monospace, monospace); font-size: .56rem;
   letter-spacing: .08em; text-transform: uppercase;
 }
+.files-expiry {
+  display: inline-flex; align-items: center; align-self: flex-start; margin-top: 3px;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif); font-size: .68rem; line-height: 1.2;
+  padding: 2px 7px; border-radius: 999px; color: #6b5d84; background: #f1edf7;
+  border: 1px solid #e4dcef; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.files-expiry.is-expired { color: #8a3d2b; background: #fbeee9; border-color: #f0d3c8; }
+.files-cell .files-expiry { margin-top: 4px; }
 .files-chev { flex: none; width: 20px; height: 20px; color: #c2bacd; display: grid; place-items: center; }
 .files-chev svg { width: 18px; height: 18px; }
 .files-row:hover .files-chev { color: var(--purple, #6D35C5); }

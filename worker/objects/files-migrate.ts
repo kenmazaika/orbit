@@ -9,13 +9,15 @@
 // they were so published content (`/api/v1/images/:id`) keeps resolving, and a
 // Worker rollback sees the same world it left.
 
-import { first, all, run, batch, stmt, type Db } from './repo.ts';
-import { pinnedWorkInputVersions } from './work-inputs.ts';
-import { KINDS, nowIso, json } from './types.ts';
+import { first, all, run, type Db } from './repo.ts';
+import { KINDS, nowIso, FILES_LEGACY_GRACE_DAYS } from './types.ts';
 import { assetBytes, type Principal } from './service.ts';
 import { ensureArtifactFolder } from './files-artifacts.ts';
-import { newFileId, sha256Hex } from './files.ts';
+import { newFileId, sha256Hex, fail, type FilesError } from './files.ts';
 import { typeInfoFor, sanitizeFilename } from './file-types.ts';
+import {
+  fileProtection, proposedClass, parseData, workReferenceSets, tempTtlFrom, type RetentionClass,
+} from './files-retention.ts';
 
 const FOLDER = KINDS.folder;
 const FILE = KINDS.file;
@@ -284,78 +286,176 @@ export async function reconcileFiles(db: Db, principal: Principal) {
   };
 }
 
-/**
- * POST /api/v1/migrate/files/purge?dryRun=1 — human-only, explicit.
- * Hard-deletes trashed files/folders older than 30 days, then drops blobs no
- * version references. Legacy `obj_assets` rows are never touched here.
- */
-export async function purgeFiles(db: Db, principal: Principal, env: any, opts: { dryRun?: boolean } = {}) {
-  const ws = principal.workspaceId;
-  const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const trashedFilesAll = await all(db,
-    `SELECT id, data_json FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND deleted_at IS NOT NULL AND deleted_at < ?`, ws, FILE, cutoff);
-  const trashedFolders = await all(db,
-    `SELECT id FROM obj_objects
-      WHERE workspace_id = ? AND kind = ? AND deleted_at IS NOT NULL AND deleted_at < ?`, ws, FOLDER, cutoff);
-  // A file whose version is pinned by a Work input manifest is a recorded input
-  // (§4.6.1): the purge path skips it, and its blob stays referenced.
-  const pinned = await pinnedWorkInputVersions(db, ws);
-  const trashedFiles = trashedFilesAll.filter((f: any) => !pinned.fileIds.has(String(f.id)));
+// --------------------------------------------------- retention transition ---
+//
+// PROMPT §5 / ARCHITECTURE §5.4: do NOT silently expire existing production files
+// under the new temporary-file policy. Pre-0026 rows have retention_class NULL
+// (= legacy) and GC never expires them. This audit reports what an operator would
+// change and what is protected; `applyLegacyRetention` is the explicit, human-only,
+// confirm-gated transition that stamps classes and gives `temp` files a grace period
+// (ORBIT_FILES_LEGACY_GRACE_DAYS + TTL) before they can expire.
+//
+// Run order at deploy time (G15 runbook): audit -> review -> apply (recorded decision).
 
-  const plan = {
-    files: trashedFiles.map((f: any) => f.id),
-    folders: trashedFolders.map((f: any) => f.id),
-    blobs: [] as string[],
-    pinned_kept: trashedFilesAll.filter((f: any) => pinned.fileIds.has(String(f.id))).map((f: any) => f.id),
-  };
+function legacyGraceDaysFrom(env: any): number {
+  const n = Number(env?.ORBIT_FILES_LEGACY_GRACE_DAYS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : FILES_LEGACY_GRACE_DAYS;
+}
 
-  const stillReferenced = new Set<string>();
-  for (const f of trashedFiles) stillReferenced.add(f.id);
-  const candidateBlobs = await all(db,
-    `SELECT b.id, b.storage_key FROM obj_file_blobs b
-      WHERE b.workspace_id = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM obj_file_versions v
-            JOIN obj_objects o ON o.id = v.file_id AND o.workspace_id = v.workspace_id
-           WHERE v.blob_id = b.id AND o.deleted_at IS NULL)`, ws);
-  // A blob is collectable only when every version that points at it belongs to a
-  // file we are about to purge (or to a file that is already gone).
-  for (const blob of candidateBlobs) {
-    const refs = await all(db,
-      `SELECT v.file_id, v.legacy_asset_id, o.deleted_at FROM obj_file_versions v
-         LEFT JOIN obj_objects o ON o.id = v.file_id AND o.workspace_id = v.workspace_id
-        WHERE v.blob_id = ? AND v.workspace_id = ?`, blob.id, ws);
-    const allPurged = refs.every((r: any) => r.legacy_asset_id || (r.file_id && plan.files.includes(r.file_id)));
-    if (allPurged) plan.blobs.push(blob.id);
+async function versionIdsByFile(db: Db, workspaceId: string): Promise<Map<string, string[]>> {
+  const rows = await all(db,
+    'SELECT id, file_id FROM obj_file_versions WHERE workspace_id = ?', workspaceId);
+  const map = new Map<string, string[]>();
+  for (const r of rows) {
+    const fid = String(r.file_id);
+    if (!map.has(fid)) map.set(fid, []);
+    map.get(fid)!.push(String(r.id));
   }
+  return map;
+}
 
-  if (opts.dryRun) return { generated_at: nowIso(), dry_run: true, cutoff, ...plan, deleted: { files: 0, folders: 0, blobs: 0 } };
-
-  const store = env?.ORBIT_FILES_BUCKET || env?.ORBIT_FILES_BLOB_STORE || null;
-  let deletedBlobs = 0;
-  for (const blobId of plan.blobs) {
-    const row: any = await first(db, 'SELECT storage_key FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', blobId, ws);
-    if (row && store && typeof store.delete === 'function' && typeof row.storage_key === 'string') {
-      try { await store.delete(row.storage_key); } catch { /* row removal below still bounds the quota */ }
+async function inboxReferencedFileIds(db: Db, workspaceId: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  let rows: any[] = [];
+  try {
+    rows = await all(db,
+      `SELECT data_json FROM obj_objects
+        WHERE workspace_id = ? AND kind IN ('orbit.inbox', 'orbit.decision') AND deleted_at IS NULL
+          AND json_extract(data_json, '$.refs') IS NOT NULL`, workspaceId);
+  } catch { return out; }
+  for (const row of rows) {
+    const refs = parseData(row).refs;
+    if (!Array.isArray(refs)) continue;
+    for (const ref of refs) {
+      if (ref && ref.kind === 'file' && ref.id) out.add(String(ref.id));
     }
-    await run(db, 'DELETE FROM obj_file_blobs WHERE id = ? AND workspace_id = ?', blobId, ws);
-    deletedBlobs += 1;
   }
-  for (const id of plan.files) {
-    await batch(db, [
-      stmt(db, 'DELETE FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?', id, ws),
-      stmt(db, 'DELETE FROM obj_artifact_files WHERE file_id = ? AND workspace_id = ?', id, ws),
-      stmt(db, 'DELETE FROM obj_relationships WHERE workspace_id = ? AND to_object_id IN (SELECT id FROM obj_artifact_files WHERE file_id = ?)', ws, id),
-      stmt(db, 'DELETE FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?', id, ws, FILE),
-    ]);
+  return out;
+}
+
+export async function retentionAudit(db: Db, principal: Principal, opts: { now?: string; env?: any } = {}) {
+  const ws = principal.workspaceId;
+  const now = opts.now || nowIso();
+  const nowMs = Date.parse(now);
+  const ttlSeconds = tempTtlFrom(opts.env);
+  const graceDays = legacyGraceDaysFrom(opts.env);
+  const graceSeconds = graceDays * 86400;
+  const scheduledExpiry = new Date(nowMs + (graceSeconds + ttlSeconds) * 1000).toISOString();
+
+  const files = await all(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+      ORDER BY created_at ASC, id ASC`, ws, FILE);
+  const versions = await versionIdsByFile(db, ws);
+  const sets = await workReferenceSets(db, ws);
+  const inboxRefs = await inboxReferencedFileIds(db, ws);
+
+  const zero = () => ({ files: 0, bytes: 0 });
+  const proposed: Record<string, { files: number; bytes: number }> = {
+    temp: zero(), authored: zero(), artifact: zero(), pinned: zero(), legacy: zero(),
+  };
+  const protectedCounts = {
+    artifact_attached: 0, artifact_folder: 0, work_pinned: 0,
+    live_execution: 0, authored: 0, inbox_referenced: 0,
+  };
+  let legacyUnclassified = 0;
+  let alreadyClassified = 0;
+  const legacyWouldTemp: { file_id: string; filename: string; bytes: number; expires_at: string; protected_by: string[] }[] = [];
+
+  for (const row of files) {
+    const data = parseData(row);
+    const bytes = Number(data.size ?? 0);
+    const p = await fileProtection(db, ws, { id: row.id, data_json: row.data_json }, {
+      versionIds: versions.get(String(row.id)) || [], sets,
+    });
+    const cls = proposedClass(p);
+    if (row.retention_class == null) {
+      legacyUnclassified += 1;
+      const reasons: string[] = [];
+      if (p.artifact) { protectedCounts.artifact_attached += 1; reasons.push('artifact_attached'); }
+      if (p.artifactFolder) { protectedCounts.artifact_folder += 1; reasons.push('artifact_folder'); }
+      if (p.pinned) { protectedCounts.work_pinned += 1; reasons.push('work_pinned'); }
+      if (p.liveWork) { protectedCounts.live_execution += 1; reasons.push('live_execution'); }
+      if (p.authored) { protectedCounts.authored += 1; reasons.push('authored'); }
+      if (inboxRefs.has(String(row.id))) { protectedCounts.inbox_referenced += 1; reasons.push('inbox_referenced'); }
+      proposed[cls].files += 1;
+      proposed[cls].bytes += bytes;
+      if (cls === 'temp' && legacyWouldTemp.length < 10) {
+        legacyWouldTemp.push({
+          file_id: String(row.id), filename: String(row.title), bytes,
+          expires_at: scheduledExpiry, protected_by: reasons,
+        });
+      }
+    } else {
+      alreadyClassified += 1;
+    }
   }
-  for (const id of plan.folders) {
-    await run(db, 'DELETE FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?', id, ws, FOLDER);
-  }
+
+  const totalBytes = files.reduce((n: number, r: any) => n + Number(parseData(r).size ?? 0), 0);
   return {
-    generated_at: nowIso(), dry_run: false, cutoff,
-    files: plan.files, folders: plan.folders, blobs: plan.blobs,
-    deleted: { files: plan.files.length, folders: plan.folders.length, blobs: deletedBlobs },
+    generated_at: now,
+    workspace_id: ws,
+    dry_run: true,
+    totals: {
+      files: files.length, bytes: totalBytes,
+      legacy_unclassified: legacyUnclassified, already_classified: alreadyClassified,
+    },
+    proposed,
+    protected: protectedCounts,
+    would_expire: {
+      files: proposed.temp.files, bytes: proposed.temp.bytes,
+      ttl_seconds: ttlSeconds, grace_days: graceDays, grace_seconds: graceSeconds,
+      expires_at: scheduledExpiry,
+      note: 'legacy files proposed temp get expires_at = now + grace + ttl when the policy is applied; nothing is applied by this audit',
+    },
+    sample: legacyWouldTemp,
+    apply: {
+      endpoint: 'POST /api/v1/migrate/files/retention/apply',
+      body: { confirm: true },
+      requires: 'human session + confirm:true; touches only live legacy rows (retention_class IS NULL)',
+    },
+  };
+}
+
+export async function applyLegacyRetention(db: Db, principal: Principal, opts: {
+  now?: string; confirm?: boolean; env?: any;
+} = {}): Promise<Record<string, any> | FilesError> {
+  if (opts.confirm !== true) return fail('confirm_required', 400, { detail: 'send {confirm:true}' });
+  const ws = principal.workspaceId;
+  const now = opts.now || nowIso();
+  const nowMs = Date.parse(now);
+  const ttlSeconds = tempTtlFrom(opts.env);
+  const graceDays = legacyGraceDaysFrom(opts.env);
+  const tempExpiry = new Date(nowMs + (graceDays * 86400 + ttlSeconds) * 1000).toISOString();
+
+  const files = await all(db,
+    `SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+       AND retention_class IS NULL ORDER BY created_at ASC, id ASC`, ws, FILE);
+  const versions = await versionIdsByFile(db, ws);
+  const sets = await workReferenceSets(db, ws);
+
+  const byClass: Record<string, number> = { temp: 0, authored: 0, artifact: 0, pinned: 0 };
+  for (const row of files) {
+    const p = await fileProtection(db, ws, { id: row.id, data_json: row.data_json }, {
+      versionIds: versions.get(String(row.id)) || [], sets,
+    });
+    const cls = proposedClass(p) as Exclude<RetentionClass, 'legacy'>;
+    const expiresAt = cls === 'temp' ? tempExpiry : null;
+    await run(db,
+      `UPDATE obj_objects SET retention_class = ?, expires_at = ?, last_accessed_at = ?
+        WHERE id = ? AND workspace_id = ? AND retention_class IS NULL`,
+      cls, expiresAt, now, row.id, ws);
+    byClass[cls] += 1;
+  }
+  const left = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL AND retention_class IS NULL`,
+    ws, FILE);
+  return {
+    generated_at: now,
+    applied: files.length,
+    by_class: byClass,
+    temp_expires_at: tempExpiry,
+    grace_days: graceDays,
+    ttl_seconds: ttlSeconds,
+    files_left_legacy: Number(left?.n || 0),
   };
 }

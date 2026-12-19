@@ -11,6 +11,7 @@ import {
   FILES_RATE_UPLOAD_PER_MIN, FILES_RATE_UPLOAD_INSTALL_PER_MIN,
   FILES_RATE_REQUESTS_PER_MIN, FILES_RATE_REQUESTS_INSTALL_PER_MIN,
   FILES_MAX_CONCURRENT_UPLOADS, FILES_RESERVATION_TTL_SECONDS,
+  FILES_TEMP_TTL_SECONDS, FILES_TOMBSTONE_HOURS, FILES_LEGACY_GRACE_DAYS,
   FILES_ZIP_MAX_ENTRIES, FILES_ZIP_MAX_BYTES,
   nowIso, json,
 } from './types.ts';
@@ -24,6 +25,10 @@ import {
   reserveUpload, commitUploadReservation, releaseUploadReservation, storageUsage,
 } from './storage-quota.ts';
 import { pinnedWorkInputVersions } from './work-inputs.ts';
+import {
+  retentionStateOf, recomputeFileRetention, touchFileActivity, tempTtlFrom,
+} from './files-retention.ts';
+import { collectUnreferencedBlobs } from './files-gc.ts';
 
 const FOLDER = KINDS.folder;
 const FILE = KINDS.file;
@@ -65,6 +70,9 @@ export function limitsFrom(env: any) {
     requestsInstallPerMin: num(env?.ORBIT_FILES_RATE_REQUESTS_INSTALL_PER_MIN, FILES_RATE_REQUESTS_INSTALL_PER_MIN),
     maxConcurrentUploads: num(env?.ORBIT_FILES_MAX_CONCURRENT_UPLOADS, FILES_MAX_CONCURRENT_UPLOADS),
     reservationTtlSeconds: num(env?.ORBIT_FILES_RESERVATION_TTL_SECONDS, FILES_RESERVATION_TTL_SECONDS),
+    tempTtlSeconds: num(env?.ORBIT_FILES_TEMP_TTL_SECONDS, FILES_TEMP_TTL_SECONDS),
+    tombstoneHours: num(env?.ORBIT_FILES_TOMBSTONE_HOURS, FILES_TOMBSTONE_HOURS),
+    legacyGraceDays: num(env?.ORBIT_FILES_LEGACY_GRACE_DAYS, FILES_LEGACY_GRACE_DAYS),
   };
 }
 
@@ -189,6 +197,7 @@ export function folderView(row: Row, tree: Tree): Record<string, any> {
 export function fileView(row: Row, tree: Tree, currentVersion?: number | null): Record<string, any> {
   const data = dataOf(row);
   const hash = String(data.content_hash || '');
+  const state = retentionStateOf(row);
   return {
     id: row.id,
     kind: 'file',
@@ -205,6 +214,11 @@ export function fileView(row: Row, tree: Tree, currentVersion?: number | null): 
     current_version: currentVersion === undefined ? null : currentVersion,
     artifact_id: data.artifact_id || null,
     position: Number(data.position ?? 0),
+    // Retention (ARCHITECTURE §5.6, §6): NULL retention_class = pre-0026 legacy row.
+    retention_class: row.retention_class || 'legacy',
+    expires_at: row.expires_at || null,
+    retention_state: state,
+    content_available: state === 'active',
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -231,11 +245,8 @@ export function versionView(row: Row): Record<string, any> {
  * the current version's binary is gone or the temp TTL has passed.
  */
 export function fileExpired(row: Row, version: Row | null, now = Date.now()): boolean {
-  const data = dataOf(row);
+  if (retentionStateOf(row, now) === 'expired') return true;
   if (version && version.blob_missing_at) return true;
-  if (data.retention_state === 'expired' || row.status === 'expired') return true;
-  const exp = row.expires_at ? Date.parse(row.expires_at) : NaN;
-  if (row.retention_class === 'temp' && Number.isFinite(exp) && exp <= now) return true;
   return false;
 }
 
@@ -548,7 +559,7 @@ export async function patchFolder(db: Db, principal: Principal, id: string, patc
   return { folder: await folderViewFor(db, principal, updated!) };
 }
 
-export async function deleteFolder(db: Db, principal: Principal, id: string, opts: { recursive?: boolean } = {}):
+export async function deleteFolder(db: Db, principal: Principal, id: string, opts: { recursive?: boolean; env?: any } = {}):
   Promise<{ ok: true; deleted_files: number; deleted_folders: number } | FilesError> {
   const row = await rowById(db, principal.workspaceId, id, FOLDER);
   if (!row) return fail('not_found', 404);
@@ -574,71 +585,12 @@ export async function deleteFolder(db: Db, principal: Principal, id: string, opt
     objectId: id, type: 'folder.deleted',
     payload: { id, deleted_folders: kids.folders.length + 1, deleted_files: kids.files.length },
   });
+  // Deletion is immediate (no 30-day window, ARCHITECTURE §5.1): free any blob that
+  // just became unreferenced; the hourly GC completes anything left behind.
+  if (opts.env) {
+    await collectUnreferencedBlobs(db, opts.env, principal.workspaceId, { now: at, limit: 50 }).catch(() => {});
+  }
   return { ok: true, deleted_files: kids.files.length, deleted_folders: kids.folders.length + 1 };
-}
-
-export async function restoreFolder(db: Db, principal: Principal, id: string):
-  Promise<{ folder: Record<string, any>; restored_files: number } | FilesError> {
-  const row = await rowById(db, principal.workspaceId, id, FOLDER, true);
-  if (!row) return fail('not_found', 404);
-  if (!row.deleted_at) {
-    return { folder: await folderViewFor(db, principal, row), restored_files: 0 };
-  }
-  // Everything trashed by the same delete (the folder itself + descendants with
-  // trashed_root_id = id).
-  const trashed = await all(db,
-    `SELECT * FROM obj_objects
-      WHERE workspace_id = ? AND deleted_at IS NOT NULL AND kind IN (?, ?)
-        AND (id = ? OR json_extract(data_json,'$.trashed_root_id') = ?)`,
-    principal.workspaceId, FOLDER, FILE, id, id);
-  const allRows = await all(db,
-    'SELECT id, kind, title, data_json, deleted_at FROM obj_objects WHERE workspace_id = ? AND kind IN (?, ?)',
-    principal.workspaceId, FOLDER, FILE);
-  const byId = new Map<string, Row>(allRows.map((r: any) => [r.id, r]));
-  const trashedIds = new Set(trashed.map((r: any) => r.id));
-
-  // Re-parent the restored root to its nearest live ancestor (or root).
-  const folderData = dataOf(row);
-  let curParent: string | null = folderData.parent_id || null;
-  const seen = new Set<string>();
-  while (curParent && !seen.has(curParent)) {
-    seen.add(curParent);
-    const p = byId.get(curParent);
-    if (!p || p.deleted_at === null) break;
-    if (trashedIds.has(p.id)) { curParent = null; break; }
-    curParent = json(p.data_json, {}).parent_id || null;
-  }
-  const targetParent = curParent && byId.get(curParent) && byId.get(curParent)!.deleted_at === null ? curParent : null;
-  // Name collision with a live sibling in the restore target: refuse rather than merge.
-  const taken = await siblingNameTaken(db, principal.workspaceId, targetParent, row.title, row.id);
-  if (taken) return fail('name_taken', 409, { existing_id: taken });
-
-  const at = nowIso();
-  const updates = [];
-  let restoredFiles = 0;
-  for (const r of trashed) {
-    const data = dataOf(r);
-    delete data.deleted_by;
-    delete data.trashed_root_id;
-    if (r.kind === FOLDER && r.id === id) data.parent_id = targetParent;
-    if (r.kind === FILE) {
-      // Restore a file whose folder is gone/not restoring to a live ancestor.
-      const fid = data.folder_id || null;
-      if (fid && !trashedIds.has(fid)) {
-        const f = byId.get(fid);
-        if (!f || f.deleted_at !== null) data.folder_id = targetParent;
-      }
-      restoredFiles += 1;
-    }
-    updates.push(stmt(db,
-      `UPDATE obj_objects SET status = 'active', deleted_at = NULL, data_json = ?, updated_at = ?
-        WHERE id = ? AND workspace_id = ?`,
-      JSON.stringify(data), at, r.id, principal.workspaceId));
-  }
-  await batch(db, updates);
-  await recordEvent(db, principal, { objectId: id, type: 'folder.restored', payload: { id, restored_files: restoredFiles } });
-  const updated = await rowById(db, principal.workspaceId, id, FOLDER);
-  return { folder: await folderViewFor(db, principal, updated!), restored_files: restoredFiles };
 }
 
 export async function folderTree(db: Db, principal: Principal, id: string, opts: { maxDepth?: number } = {}):
@@ -778,6 +730,8 @@ export async function createTextFile(db: Db, principal: Principal, input: {
     objectId: fileId, type: 'file.created',
     payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
   });
+  // Retention class: authored unless the folder belongs to a live artifact.
+  await recomputeFileRetention(db, principal.workspaceId, fileId, { now: at, activity: true, newFile: true });
   const tree = await liveTree(db, principal);
   const row = tree.files.find((f) => f.id === fileId)!;
   const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
@@ -934,6 +888,9 @@ export async function createBinaryFile(db: Db, principal: Principal, env: any, i
       objectId: fileId, type: 'file.created',
       payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
     });
+    await recomputeFileRetention(db, principal.workspaceId, fileId, {
+      now: at, tempTtlSeconds: limits.tempTtlSeconds, activity: true, newFile: true,
+    });
     const tree = await liveTree(db, principal);
     const row = tree.files.find((f) => f.id === fileId)!;
     const ver = await getVersionRow(db, principal.workspaceId, fileId, versionId);
@@ -960,6 +917,9 @@ export async function createBinaryFile(db: Db, principal: Principal, env: any, i
   await recordEvent(db, principal, {
     objectId: fileId, type: 'file.created',
     payload: { id: fileId, folder_id: folderId, filename: clean.name, content_hash: hash, version_id: versionId },
+  });
+  await recomputeFileRetention(db, principal.workspaceId, fileId, {
+    now: at, tempTtlSeconds: limits.tempTtlSeconds, activity: true, newFile: true,
   });
   const tree = await liveTree(db, principal);
   const row = tree.files.find((f) => f.id === fileId)!;
@@ -1027,11 +987,14 @@ export async function patchFile(db: Db, principal: Principal, id: string, patch:
     title, JSON.stringify(data), at, row.id, principal.workspaceId);
   if (changedName) await recordEvent(db, principal, { objectId: row.id, type: 'file.renamed', payload: { id: row.id, filename: title } });
   if (changedMove) await recordEvent(db, principal, { objectId: row.id, type: 'file.moved', payload: { id: row.id, folder_id: data.folder_id ?? null } });
+  // Rename / move is activity: refreshes last_accessed_at (and expiry for temp files);
+  // a move into/out of an artifact folder can change the retention class.
+  await recomputeFileRetention(db, principal.workspaceId, row.id, { now: at, activity: true });
   const updated = await rowById(db, principal.workspaceId, row.id, FILE);
   return { file: await fileViewFor(db, principal, updated!) };
 }
 
-export async function deleteFile(db: Db, principal: Principal, id: string):
+export async function deleteFile(db: Db, principal: Principal, id: string, env: any = null):
   Promise<{ ok: true; id: string } | FilesError> {
   const row = await rowById(db, principal.workspaceId, id, FILE);
   if (!row) return fail('not_found', 404);
@@ -1053,52 +1016,12 @@ export async function deleteFile(db: Db, principal: Principal, id: string):
       WHERE id = ? AND workspace_id = ?`,
     at, JSON.stringify(data), at, id, principal.workspaceId);
   await recordEvent(db, principal, { objectId: id, type: 'file.deleted', payload: { id } });
-  return { ok: true, id };
-}
-
-export async function restoreFile(db: Db, principal: Principal, id: string):
-  Promise<{ file: Record<string, any> } | FilesError> {
-  const row = await rowById(db, principal.workspaceId, id, FILE, true);
-  if (!row) return fail('not_found', 404);
-  if (!row.deleted_at) return { file: await fileViewFor(db, principal, row) };
-  const data = dataOf(row);
-  delete data.deleted_by;
-  delete data.trashed_root_id;
-  // If the original folder is gone or still trashed, restore to the nearest live ancestor (or root).
-  const originalFolder = data.folder_id || null;
-  if (originalFolder) {
-    const folder = await rowById(db, principal.workspaceId, originalFolder, FOLDER, true);
-    if (!folder || folder.deleted_at) {
-      let cur: string | null = folder ? (json(folder.data_json, {}).parent_id || null) : null;
-      let live: string | null = null;
-      const seen = new Set<string>();
-      while (cur && !seen.has(cur)) {
-        seen.add(cur);
-        const candidate = await rowById(db, principal.workspaceId, cur, FOLDER);
-        if (candidate) { live = candidate.id; break; }
-        const any = await rowById(db, principal.workspaceId, cur, FOLDER, true);
-        if (!any) break;
-        cur = json(any.data_json, {}).parent_id || null;
-      }
-      data.folder_id = live;
-      if (live) {
-        const artifactId = await artifactIdForFolder(db, principal.workspaceId, live);
-        if (artifactId) data.artifact_id = artifactId; else delete data.artifact_id;
-      } else {
-        delete data.artifact_id;
-      }
-    }
+  // No restore window (ARCHITECTURE §5.1, D12): the logical delete is immediate and any
+  // blob that is now unreferenced is freed right away (protected Work inputs stay).
+  if (env) {
+    await collectUnreferencedBlobs(db, env, principal.workspaceId, { now: at, limit: 50 }).catch(() => {});
   }
-  const taken = await siblingNameTaken(db, principal.workspaceId, data.folder_id || null, row.title, row.id);
-  if (taken) return fail('name_taken', 409, { existing_id: taken });
-  const at = nowIso();
-  await run(db,
-    `UPDATE obj_objects SET status = 'active', deleted_at = NULL, data_json = ?, updated_at = ?
-      WHERE id = ? AND workspace_id = ?`,
-    JSON.stringify(data), at, id, principal.workspaceId);
-  await recordEvent(db, principal, { objectId: id, type: 'file.restored', payload: { id } });
-  const updated = await rowById(db, principal.workspaceId, id, FILE);
-  return { file: await fileViewFor(db, principal, updated!) };
+  return { ok: true, id };
 }
 
 export function normalizeEtag(value: unknown): string {
@@ -1161,6 +1084,7 @@ export async function updateTextFile(db: Db, principal: Principal, id: string, i
     objectId: id, type: 'file.version',
     payload: { id, version_id: versionId, version: nextVersion, content_hash: hash, base_version_id: currentVersionId },
   });
+  await recomputeFileRetention(db, principal.workspaceId, id, { now: at, activity: true });
   const tree = await liveTree(db, principal);
   const liveRow = tree.files.find((f) => f.id === id)!;
   const ver = await getVersionRow(db, principal.workspaceId, id, versionId);
@@ -1224,6 +1148,10 @@ export async function replaceBinaryFile(db: Db, principal: Principal, env: any, 
     objectId: id, type: 'file.version',
     payload: { id, version_id: versionId, version: nextVersion, content_hash: hash, base_version_id: currentVersionId },
   });
+  // New bytes replace the binary: clear an expired marker and restart the temp clock.
+  await recomputeFileRetention(db, principal.workspaceId, id, {
+    now: at, tempTtlSeconds: limits.tempTtlSeconds, clearExpired: true, activity: true,
+  });
   const tree = await liveTree(db, principal);
   const liveRow = tree.files.find((f) => f.id === id)!;
   const ver = await getVersionRow(db, principal.workspaceId, id, versionId);
@@ -1279,6 +1207,13 @@ export async function getFileContent(db: Db, principal: Principal, env: any, id:
   }
   const bytes = await readVersionBytes(db, env, principal.workspaceId, version);
   if (bytes === null) return fail('not_found', 404, { detail: 'content_unavailable' });
+  // Reading the current version is activity: extend a temp file's expiry (throttled
+  // to one write/hour, ARCHITECTURE §5.3). Never touches expired/pinned versions.
+  if (!opts.versionId) {
+    await touchFileActivity(db, principal.workspaceId, row, {
+      now: nowIso(), tempTtlSeconds: tempTtlFrom(env),
+    }).catch(() => {});
+  }
   // Effective type comes from the stored kind (presentation hint fixed at creation)
   // and the current mime; an old version keeps its own mime.
   const info = typeInfoFor(data.mime, row.title);

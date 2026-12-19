@@ -175,7 +175,7 @@ test('sibling names are unique case-insensitively across folders and files', asy
   assert.equal(noFolder.json.error, 'folder_not_found');
 });
 
-test('soft delete, restore, and recursive folder delete', async () => {
+test('delete is immediate: no restore window, recursive folder delete', async () => {
   const { call } = await stack();
   const folder = await mkFolder(call, 'Sprint');
   const sub = await mkFolder(call, 'Sub', folder.id);
@@ -202,25 +202,26 @@ test('soft delete, restore, and recursive folder delete', async () => {
   const search = await call('/files/search?q=a.md');
   assert.equal(search.json.total, 0);
 
+  // No 30-day restore window (ARCHITECTURE §5.1, D12): restore is gone → 410.
   const restored = await call(`/folders/${folder.id}/restore`, { method: 'POST' });
-  assert.equal(restored.status, 200);
-  assert.equal(restored.json.folder.id, folder.id);
-  assert.equal(restored.json.restored_files, 2);
-  assert.equal((await call(`/files/${f2.file.id}`)).json.file.path, '/Sprint/Sub/b.md');
+  assert.equal(restored.status, 410);
+  assert.equal(restored.json.error, 'restore_removed');
+  assert.equal((await call(`/folders/${folder.id}`)).status, 404);
 
-  // Deleting a single file: gone from listings, restorable by id.
-  const one = await call(`/files/${f1.file.id}`, { method: 'DELETE' });
-  assert.deepEqual(one.json, { ok: true, id: f1.file.id });
-  assert.equal((await call(`/files/${f1.file.id}`)).status, 404);
-  const back = await call(`/files/${f1.file.id}/restore`, { method: 'POST' });
-  assert.equal(back.status, 200);
-  assert.equal(back.json.file.id, f1.file.id);
+  // Deleting a single file: gone from listings and its restore route is 410 too.
+  const solo = await mkText(call, null, 'solo.md', 'solo');
+  const one = await call(`/files/${solo.file.id}`, { method: 'DELETE' });
+  assert.deepEqual(one.json, { ok: true, id: solo.file.id });
+  assert.equal((await call(`/files/${solo.file.id}`)).status, 404);
+  const back = await call(`/files/${solo.file.id}/restore`, { method: 'POST' });
+  assert.equal(back.status, 410);
+  assert.equal(back.json.error, 'restore_removed');
+  assert.equal((await call(`/files/${solo.file.id}`)).status, 404);
 
-  // Restoring a file whose folder is still trashed lands it in a live ancestor.
-  await call(`/folders/${sub.id}?recursive=1`, { method: 'DELETE' });
+  // A file deleted as part of the recursive folder delete is a tombstone too: no restore.
   const orphaned = await call(`/files/${f2.file.id}/restore`, { method: 'POST' });
-  assert.equal(orphaned.status, 200);
-  assert.equal(orphaned.json.file.path, '/Sprint/b.md');
+  assert.equal(orphaned.status, 410);
+  assert.equal(orphaned.json.error, 'restore_removed');
 });
 
 test('recent, search and resolve', async () => {

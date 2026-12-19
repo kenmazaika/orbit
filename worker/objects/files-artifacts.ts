@@ -17,6 +17,7 @@ import { recordEvent, assetBytes, resolveArtifact, type Principal } from './serv
 import {
   newFileId, fail, isFilesError, liveTree, folderView, createBinaryFile, type FilesError,
 } from './files.ts';
+import { recomputeFileRetention, tempTtlFrom } from './files-retention.ts';
 import { typeInfoFor, sanitizeFilename, sanitizeFolderName } from './file-types.ts';
 
 const FOLDER = KINDS.folder;
@@ -386,7 +387,7 @@ async function kindOfFile(db: Db, workspaceId: string, link: Row): Promise<{ kin
 
 export async function attachFiles(db: Db, principal: Principal, artifactId: string, input: {
   fileIds?: unknown; role?: unknown; revisionId?: unknown; instruction?: unknown; state?: unknown;
-}): Promise<Record<string, any> | FilesError> {
+}, env: any = null): Promise<Record<string, any> | FilesError> {
   const ws = principal.workspaceId;
   const artifact = await resolveArtifact(db, principal, artifactId);
   if (!artifact) return fail('unknown_article', 404);
@@ -456,6 +457,8 @@ export async function attachFiles(db: Db, principal: Principal, artifactId: stri
     });
     attachmentIds.push(id);
     created += 1;
+    // Attachment protects the file from expiry: retention_class='artifact', expires_at NULL.
+    await recomputeFileRetention(db, ws, fileId, { tempTtlSeconds: tempTtlFrom(env), activity: true });
   }
 
   const projection = await artifactAttachments(db, principal, artifact.id);
@@ -552,7 +555,7 @@ export async function patchAttachment(db: Db, principal: Principal, artifactId: 
   return { attachment: updated || null };
 }
 
-export async function detachFile(db: Db, principal: Principal, artifactId: string, fileRef: string):
+export async function detachFile(db: Db, principal: Principal, artifactId: string, fileRef: string, env: any = null):
   Promise<{ ok: true } | FilesError> {
   const ws = principal.workspaceId;
   const artifact = await resolveArtifact(db, principal, artifactId);
@@ -567,6 +570,11 @@ export async function detachFile(db: Db, principal: Principal, artifactId: strin
     objectId: artifact.id, type: 'artifact.file_detached',
     payload: { attachment_id: link.id, file_id: link.file_id || null },
   });
+  // On detach a file that is no longer attached (and not pinned/authored) becomes a
+  // temp file again with expires_at = now + TTL (ARCHITECTURE §5.3).
+  if (link.file_id) {
+    await recomputeFileRetention(db, ws, String(link.file_id), { tempTtlSeconds: tempTtlFrom(env), activity: true });
+  }
   return { ok: true };
 }
 

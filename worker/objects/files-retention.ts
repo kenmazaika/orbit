@@ -1,0 +1,276 @@
+// File retention model (ARCHITECTURE §5, D11/D12/D14).
+//
+// Every orbit.file row carries a retention class (obj_objects.retention_class):
+//
+//   authored  text-kind file owned by the user (markdown/text/data, text=1) — never auto-expires
+//   artifact  attached to a live artifact (link) or living in an artifact folder — never while attached
+//   pinned    a version is a recorded Work input (manifest) or the file is used/produced by a live
+//             Work session — never while pinned; re-evaluated when the session closes
+//   temp      everything else (PDFs, images, screenshots, reports, transfers) — expires after
+//             ORBIT_FILES_TEMP_TTL_SECONDS (default 7 d) of inactivity
+//   legacy    files that existed before migration 0026 (retention_class IS NULL) — never expires
+//             until an operator explicitly applies the retention policy (files-migrate.ts)
+//
+// Authored files that also belong to an artifact are classed `artifact`; both never expire.
+// This module owns classification + the activity touch; files-gc.ts owns the sweep and
+// files-migrate.ts owns the legacy audit/apply transition.
+
+import { first, all, run } from './repo.ts';
+import {
+  KINDS, json,
+  FILES_TEMP_TTL_SECONDS, FILES_ACCESS_TOUCH_SECONDS,
+} from './types.ts';
+
+export type RetentionClass = 'temp' | 'authored' | 'artifact' | 'pinned' | 'legacy';
+
+export const RETENTION_CLASSES: readonly RetentionClass[] = ['temp', 'authored', 'artifact', 'pinned', 'legacy'];
+
+const WORK_KIND = 'orbit.work';
+
+// Work session states that count as an active execution (ARCHITECTURE §5.2).
+export const LIVE_WORK_STATES: readonly string[] = [
+  'preparing', 'awaiting_direction', 'working', 'exploring', 'awaiting_feedback',
+  'awaiting_authorization', 'awaiting_manual', 'blocked',
+];
+
+const TEXT_KINDS = ['markdown', 'text', 'data'];
+
+export type ReferenceSets = {
+  pinnedFileIds: Set<string>;
+  pinnedVersionIds: Set<string>;
+  liveFileIds: Set<string>;
+  liveVersionIds: Set<string>;
+  liveSessionIds: Set<string>;
+};
+
+export type FileProtection = {
+  artifact: boolean;        // live obj_artifact_files link to a live artifact
+  artifactFolder: boolean;  // lives in a folder of a live artifact (data_json.artifact_id)
+  authored: boolean;        // inline text/markdown/data content
+  pinned: boolean;          // recorded Work input (manifest pins file or version)
+  liveWork: boolean;        // used/produced by a live Work session
+};
+
+export function parseData(row: any): Record<string, any> {
+  return json(row?.data_json, {}) || {};
+}
+
+export function isAuthoredData(data: Record<string, any>): boolean {
+  return data?.text === true && TEXT_KINDS.includes(String(data?.kind || ''));
+}
+
+/**
+ * Derived lifecycle state of a file row: deleted > expired > active.
+ * A temp file whose expires_at has passed is expired even before GC sweeps it.
+ */
+export function retentionStateOf(row: any, nowMs = Date.now()): 'deleted' | 'expired' | 'active' {
+  if (!row) return 'active';
+  if (row.deleted_at) return 'deleted';
+  const data = parseData(row);
+  if (data.retention_state === 'expired' || row.status === 'expired') return 'expired';
+  if (row.retention_class === 'temp' && row.expires_at) {
+    const exp = Date.parse(row.expires_at);
+    if (Number.isFinite(exp) && exp <= nowMs) return 'expired';
+  }
+  return 'active';
+}
+
+export function isExpiredRow(row: any, nowMs = Date.now()): boolean {
+  return retentionStateOf(row, nowMs) === 'expired';
+}
+
+/**
+ * Work references for one workspace:
+ *  - pinned*: any live work object's recorded input manifest (frozen or not) — recorded inputs
+ *    stay readable forever, including manifests of completed sessions;
+ *  - live*: sessions in an active state (plus files they produced) — expiry/collection protection.
+ */
+export async function workReferenceSets(db: any, workspaceId: string): Promise<ReferenceSets> {
+  const sets: ReferenceSets = {
+    pinnedFileIds: new Set(), pinnedVersionIds: new Set(),
+    liveFileIds: new Set(), liveVersionIds: new Set(), liveSessionIds: new Set(),
+  };
+  let rows: any[] = [];
+  try {
+    rows = await all(db,
+      `SELECT id, external_id, data_json FROM obj_objects
+        WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
+        ORDER BY updated_at DESC LIMIT 500`, workspaceId, WORK_KIND);
+  } catch { return sets; }
+  for (const row of rows) {
+    const data = parseData(row);
+    const inputs = data.inputs && typeof data.inputs === 'object' ? data.inputs : null;
+    const manifest = inputs && Array.isArray(inputs.manifest) ? inputs.manifest : [];
+    const fileIds: string[] = inputs && Array.isArray(inputs.file_ids) ? inputs.file_ids.map(String) : [];
+    const live = LIVE_WORK_STATES.includes(String(data.state || ''));
+    for (const e of manifest) {
+      if (e?.file_id) sets.pinnedFileIds.add(String(e.file_id));
+      if (e?.version_id) sets.pinnedVersionIds.add(String(e.version_id));
+    }
+    if (!live) continue;
+    sets.liveSessionIds.add(String(row.id));
+    if (row.external_id) sets.liveSessionIds.add(String(row.external_id));
+    for (const fid of fileIds) sets.liveFileIds.add(fid);
+    for (const e of manifest) {
+      if (e?.file_id) sets.liveFileIds.add(String(e.file_id));
+      if (e?.version_id) sets.liveVersionIds.add(String(e.version_id));
+    }
+    if (Array.isArray(data.outputs)) {
+      for (const o of data.outputs) {
+        if (o?.file_id) sets.liveFileIds.add(String(o.file_id));
+        if (o?.version_id) sets.liveVersionIds.add(String(o.version_id));
+      }
+    }
+  }
+  return sets;
+}
+
+export async function artifactLinkLive(db: any, workspaceId: string, fileId: string): Promise<boolean> {
+  const row = await first(db,
+    `SELECT l.id FROM obj_artifact_files l
+       JOIN obj_objects a ON a.id = l.artifact_id AND a.workspace_id = l.workspace_id
+        AND a.kind = ? AND a.deleted_at IS NULL
+      WHERE l.workspace_id = ? AND l.file_id = ? LIMIT 1`,
+    KINDS.artifact, workspaceId, fileId);
+  return Boolean(row);
+}
+
+async function artifactFolderLive(db: any, workspaceId: string, artifactId: string): Promise<boolean> {
+  if (!artifactId) return false;
+  const row = await first(db,
+    'SELECT id FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ? AND deleted_at IS NULL',
+    artifactId, workspaceId, KINDS.artifact);
+  return Boolean(row);
+}
+
+/** Classify one file's protections from its data + the workspace reference sets. */
+export async function fileProtection(db: any, workspaceId: string, file: {
+  id: string; data_json?: string; data?: Record<string, any>;
+}, opts: { versionIds?: string[]; sets?: ReferenceSets; artifactLink?: boolean } = {}): Promise<FileProtection> {
+  const data = file.data || parseData(file);
+  const fileId = String(file.id);
+  const versionIds = opts.versionIds || (await all(db,
+    'SELECT id FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?', fileId, workspaceId,
+  )).map((r: any) => String(r.id));
+  const sets = opts.sets || await workReferenceSets(db, workspaceId);
+  const artifact = opts.artifactLink !== undefined ? opts.artifactLink : await artifactLinkLive(db, workspaceId, fileId);
+  const artifactFolder = Boolean(data.artifact_id) && await artifactFolderLive(db, workspaceId, String(data.artifact_id));
+  const pinned = sets.pinnedFileIds.has(fileId) || versionIds.some((v: string) => sets.pinnedVersionIds.has(v));
+  const producedBy = data.produced_by_work ? String(data.produced_by_work) : '';
+  const liveWork = sets.liveFileIds.has(fileId)
+    || versionIds.some((v: string) => sets.liveVersionIds.has(v))
+    || (producedBy !== '' && sets.liveSessionIds.has(producedBy));
+  return { artifact, artifactFolder, authored: isAuthoredData(data), pinned, liveWork };
+}
+
+export function proposedClass(p: FileProtection): Exclude<RetentionClass, 'legacy'> {
+  if (p.artifact || p.artifactFolder) return 'artifact';
+  if (p.authored) return 'authored';
+  if (p.pinned || p.liveWork) return 'pinned';
+  return 'temp';
+}
+
+export function expiresAtFor(cls: RetentionClass, nowIso: string, ttlSeconds: number): string | null {
+  if (cls !== 'temp') return null;
+  return new Date(Date.parse(nowIso) + Math.max(1, ttlSeconds) * 1000).toISOString();
+}
+
+export function tempTtlFrom(env: any): number {
+  const n = Number(env?.ORBIT_FILES_TEMP_TTL_SECONDS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : FILES_TEMP_TTL_SECONDS;
+}
+
+/**
+ * Recompute a live file's retention class / expires_at from current state.
+ * Never touches updated_at (retention is derived metadata) and never resurrects an
+ * expired file unless `clearExpired` is set (a re-upload / new version clears expiry).
+ */
+export async function recomputeFileRetention(db: any, workspaceId: string, fileId: string, opts: {
+  now?: string; tempTtlSeconds?: number; clearExpired?: boolean; activity?: boolean; sets?: ReferenceSets;
+  newFile?: boolean;
+} = {}): Promise<{ changed: boolean; retention_class: string | null; expires_at: string | null }> {
+  const row = await first(db,
+    'SELECT * FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?',
+    fileId, workspaceId, KINDS.file);
+  if (!row || row.deleted_at) return { changed: false, retention_class: row?.retention_class ?? null, expires_at: row?.expires_at ?? null };
+  const data = parseData(row);
+  const now = opts.now || new Date().toISOString();
+  if (data.retention_state === 'expired' && !opts.clearExpired) {
+    return { changed: false, retention_class: row.retention_class ?? null, expires_at: row.expires_at ?? null };
+  }
+  const ttl = opts.tempTtlSeconds ?? FILES_TEMP_TTL_SECONDS;
+  const protection = await fileProtection(db, workspaceId, { id: fileId, data_json: row.data_json }, { sets: opts.sets });
+  const cls = proposedClass(protection);
+  // Legacy safety: a pre-0026 row (retention_class NULL) is never silently turned into a
+  // temp file by ordinary activity (rename, new version, attach/detach). It stays legacy
+  // until the explicit operator transition (files-migrate.ts) — except that it may be
+  // upgraded to a non-expiring protected class (authored/artifact/pinned) on attach/pin.
+  if (row.retention_class == null && cls === 'temp' && !opts.newFile) {
+    return { changed: false, retention_class: null, expires_at: null };
+  }
+  const lastAccessed = opts.activity ? now : (row.last_accessed_at || now);
+  const expiresAt = cls === 'temp'
+    ? expiresAtFor('temp', opts.activity || !row.last_accessed_at ? now : lastAccessed, ttl)
+    : null;
+  const nextData = { ...data };
+  if (opts.clearExpired && cls !== 'temp') delete nextData.retention_state;
+  if (opts.clearExpired && cls === 'temp') delete nextData.retention_state;
+  const dataChanged = JSON.stringify(nextData) !== String(row.data_json || '{}');
+  const same = row.retention_class === cls && (row.expires_at || null) === expiresAt
+    && (!opts.activity || row.last_accessed_at === now) && !dataChanged;
+  if (!same) {
+    await run(db,
+      `UPDATE obj_objects SET retention_class = ?, expires_at = ?, last_accessed_at = ?, data_json = ?
+        WHERE id = ? AND workspace_id = ? AND kind = ?`,
+      cls, expiresAt, lastAccessed, JSON.stringify(nextData), fileId, workspaceId, KINDS.file);
+  }
+  return { changed: !same, retention_class: cls, expires_at: expiresAt };
+}
+
+/**
+ * Activity touch on read/download: throttled (default 1 h) write of last_accessed_at and,
+ * for temp files, a refreshed expires_at = now + TTL. No-op for expired files.
+ */
+export async function touchFileActivity(db: any, workspaceId: string, row: any, opts: {
+  now?: string; tempTtlSeconds?: number; touchSeconds?: number; force?: boolean;
+} = {}): Promise<boolean> {
+  if (!row || row.deleted_at) return false;
+  const data = parseData(row);
+  if (data.retention_state === 'expired' || row.status === 'expired') return false;
+  const now = opts.now || new Date().toISOString();
+  const nowMs = Date.parse(now);
+  const last = row.last_accessed_at ? Date.parse(row.last_accessed_at) : NaN;
+  const intervalMs = (opts.touchSeconds ?? FILES_ACCESS_TOUCH_SECONDS) * 1000;
+  if (!opts.force && Number.isFinite(last) && nowMs - last < intervalMs) return false;
+  const ttl = opts.tempTtlSeconds ?? FILES_TEMP_TTL_SECONDS;
+  const expiresAt = row.retention_class === 'temp'
+    ? new Date(nowMs + Math.max(1, ttl) * 1000).toISOString()
+    : null;
+  await run(db,
+    'UPDATE obj_objects SET last_accessed_at = ?, expires_at = ? WHERE id = ? AND workspace_id = ?',
+    now, expiresAt, row.id, workspaceId);
+  return true;
+}
+
+/**
+ * Re-evaluate every file referenced by a Work session (inputs manifest, loose file ids,
+ * outputs). Called when a session closes/cancels so pinned/produced files fall back to
+ * their own class (temp with expires_at = close + TTL) once the execution is over.
+ */
+export async function reclassifyWorkSessionFiles(db: any, workspaceId: string, sessionData: any, env: any = null): Promise<number> {
+  const ids = new Set<string>();
+  const inputs = sessionData?.inputs && typeof sessionData.inputs === 'object' ? sessionData.inputs : null;
+  for (const fid of (Array.isArray(inputs?.file_ids) ? inputs!.file_ids : [])) ids.add(String(fid));
+  for (const e of (Array.isArray(inputs?.manifest) ? inputs!.manifest : [])) if (e?.file_id) ids.add(String(e.file_id));
+  for (const o of (Array.isArray(sessionData?.outputs) ? sessionData.outputs : [])) if (o?.file_id) ids.add(String(o.file_id));
+  if (!ids.size) return 0;
+  const sets = await workReferenceSets(db, workspaceId);
+  const now = new Date().toISOString();
+  const ttl = tempTtlFrom(env);
+  let changed = 0;
+  for (const fileId of ids) {
+    const res = await recomputeFileRetention(db, workspaceId, fileId, { now, tempTtlSeconds: ttl, sets, activity: false });
+    if (res.changed) changed += 1;
+  }
+  return changed;
+}

@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { filesApi, FileRec, FolderRec } from '../api';
 import {
   Icons, FileGlyph, OverflowMenu, PromptDialog, Toast, UploadTray, useUploader, useFileActions,
-  folderPathOf, relTime, relDay, defaultMarkdownName,
+  folderPathOf, relTime, relDay, defaultMarkdownName, ExpiryChip,
   type ToastState,
 } from '../files-common';
 
@@ -233,6 +233,7 @@ export default function Files() {
                         <span className="files-row-main">
                           <span className="files-name">{file.filename}</span>
                           <span className="files-meta">{dir ? `${dir} · ` : ''}{relTime(file.updated_at)}</span>
+                          <ExpiryChip file={file} />
                         </span>
                       </Link>
                       <OverflowMenu label={`More actions for ${file.filename}`} actions={fileActions.actionsFor(file)} />

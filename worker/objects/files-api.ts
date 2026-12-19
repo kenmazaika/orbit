@@ -6,9 +6,9 @@
 // require files:write (or artifacts:write, or *); a human session has *.
 
 import {
-  listFolderContents, createFolder, getFolder, patchFolder, deleteFolder, restoreFolder,
+  listFolderContents, createFolder, getFolder, patchFolder, deleteFolder,
   folderTree, createTextFile, createBinaryFile, getFile, fileView, patchFile, deleteFile,
-  restoreFile, updateTextFile, replaceBinaryFile, getFileContent, listFileRevisions,
+  updateTextFile, replaceBinaryFile, getFileContent, listFileRevisions,
   getFileRevision, searchFiles, resolveRef, recentFiles, zipEntries, limitsFrom,
   isFilesError, type FilesError,
 } from './files.ts';
@@ -128,14 +128,15 @@ export async function handleFilesApi(
     }
     if (method === 'DELETE') {
       const recursive = params.get('recursive') === '1' || params.get('recursive') === 'true';
-      const result = await deleteFolder(db, principal, id, { recursive });
+      const result = await deleteFolder(db, principal, id, { recursive, env });
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
   }
+  // Restore was removed with the 30-day retention window (ARCHITECTURE §5.1, D12):
+  // deleting is immediate, so there is nothing to restore.
   const folderRestore = route.match(/^\/folders\/([^/]+)\/restore$/);
   if (folderRestore && method === 'POST') {
-    const result = await restoreFolder(db, principal, decodeURIComponent(folderRestore[1]));
-    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    return err('restore_removed', 410, { detail: 'deleted_files_cannot_be_restored' });
   }
   const folderTreeRoute = route.match(/^\/folders\/([^/]+)\/tree$/);
   if (folderTreeRoute && method === 'GET') {
@@ -208,14 +209,13 @@ export async function handleFilesApi(
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
     if (method === 'DELETE') {
-      const result = await deleteFile(db, principal, id);
+      const result = await deleteFile(db, principal, id, env);
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
   }
   const fileRestore = route.match(/^\/files\/([^/]+)\/restore$/);
   if (fileRestore && method === 'POST') {
-    const result = await restoreFile(db, principal, decodeURIComponent(fileRestore[1]));
-    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    return err('restore_removed', 410, { detail: 'deleted_files_cannot_be_restored' });
   }
   const fileContent = route.match(/^\/files\/([^/]+)\/content$/);
   if (fileContent) {
@@ -265,7 +265,7 @@ export async function handleFilesApi(
         source: params.get('source') || 'edit',
       });
       if (isFilesError(result)) return failResponse(result);
-      const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file) ? link.ref : null;
+      const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file, env) ? link.ref : null;
       return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
     }
   }
@@ -284,7 +284,7 @@ export async function handleFilesApi(
       source: body.source,
     });
     if (isFilesError(result)) return failResponse(result);
-    const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file) ? link.ref : null;
+    const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file, env) ? link.ref : null;
     return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
   }
   const fileRevs = route.match(/^\/files\/([^/]+)\/revisions$/);
@@ -322,9 +322,9 @@ async function workLinkTarget(db: any, principal: Principal, raw: any):
 }
 
 /** Record the written file as an output of the named session; echo the id when linked. */
-async function linkFileToWork(db: any, principal: Principal, workId: string, file: any): Promise<boolean> {
+async function linkFileToWork(db: any, principal: Principal, workId: string, file: any, env: any = null): Promise<boolean> {
   if (!workId || !file) return false;
-  const added = await recordWorkOutputs(db, principal, workId, [file]);
+  const added = await recordWorkOutputs(db, principal, workId, [file], { env });
   return Boolean(added && added.length);
 }
 
@@ -397,7 +397,7 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
     : await createTextFile(db, principal, { ...text!, source: 'upload' });
   if (isFilesError(result)) return failResponse(result);
   let linkedWork: string | null = null;
-  if (link && link.ok && await linkFileToWork(db, principal, link.id, result.file)) linkedWork = link.ref;
+  if (link && link.ok && await linkFileToWork(db, principal, link.id, result.file, env)) linkedWork = link.ref;
   if (metaKey) {
     await run(db,
       `INSERT INTO obj_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,

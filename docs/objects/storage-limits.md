@@ -139,12 +139,13 @@ Rate limits use the existing `obj_rate_limits` table (hosted migration
 never breaks uploads) — the same tolerance as the admin API rate limiter. Old
 window rows are pruned by the GC sweep (G10).
 
-## GC hooks handed to G10
+## GC integration (G10)
 
-`worker/objects/storage-quota.ts` exports the two functions the retention/GC card
-calls:
+`worker/objects/files-gc.ts` `runFilesGc(db, env, {now?, workspaceId?, limit?, dryRun?})`
+is the hourly sweep (hosted `scheduled()` in G12; `worker/index.js` exports the same
+handler for self-hosted opt-in). It uses the two `storage-quota.ts` hooks:
 
-- `releaseStaleReservations(db, env, {now?, limit?, store?})` → summary
+- `releaseStaleReservations(db, env, {now?, limit?, store?, workspaceId?})` → summary
   `{reservations_released, orphans_deleted, bytes_freed}`. Releases expired
   `reserved` reservations and deletes any R2 object whose key has no
   `obj_file_blobs` row (an orphan from a put that never committed). Objects still
@@ -152,8 +153,14 @@ calls:
 - `releaseBlobBytes(db, workspaceId, size, now)` — decrement the workspace and
   install `bytes_used` counters when GC deletes a blob row.
 
-`GET /admin/storage` reads `obj_meta` key `gc:last_run` (written by G10) for the
-`gc` block.
+GC also prunes `obj_rate_limits` windows older than 48 h and finished upload
+reservations older than 7 d, and writes `obj_meta` key `gc:last_run` (install sweep)
+or `gc:last_ws:<workspace_id>` (workspace-scoped run). `GET /admin/storage` reads
+`gc:last_run` for its `gc` block.
+
+Retention env vars live in the same wrangler `vars` block: `ORBIT_FILES_TEMP_TTL_SECONDS`
+(default `604800` = 7 days), `ORBIT_FILES_TOMBSTONE_HOURS` (default `24`),
+`ORBIT_FILES_LEGACY_GRACE_DAYS` (default `14`). See `docs/objects/retention.md`.
 
 ## Admin visibility
 

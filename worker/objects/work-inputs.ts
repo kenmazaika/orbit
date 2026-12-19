@@ -20,6 +20,7 @@
 import { first, all, run, type Db } from './repo.ts';
 import { nowIso } from './types.ts';
 import { folderTree, resolveRef, isFilesError, sha256Hex } from './files.ts';
+import { recomputeFileRetention } from './files-retention.ts';
 import type { Principal } from './service.ts';
 
 export const WORK_SESSION_KIND = 'orbit.work';
@@ -269,6 +270,12 @@ export async function freezeWorkInputs(db: Db, principal: Principal, sessionObje
   next = { ...next, frozen_at: at, frozen_by_action_id: actionId || null };
   await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
     JSON.stringify({ ...data, inputs: next }), at, row.id, principal.workspaceId);
+  // The frozen manifest pins its files: retention_class='pinned', expires_at NULL.
+  for (const entry of next.manifest || []) {
+    if (entry?.file_id) {
+      await recomputeFileRetention(db, principal.workspaceId, String(entry.file_id), { now: at, activity: false });
+    }
+  }
   await run(db,
     `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
      VALUES (?, ?, ?, 'work.inputs_frozen', ?, ?, ?)`,

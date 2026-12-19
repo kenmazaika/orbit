@@ -130,6 +130,10 @@ export type FileRec = {
   mime: string; file_kind: FileKind; text: boolean; size: number;
   content_hash: string; etag: string; current_version_id: string | null;
   current_version: number | null; artifact_id: string | null; position: number;
+  retention_class?: 'temp' | 'authored' | 'artifact' | 'pinned' | 'legacy';
+  expires_at?: string | null;
+  retention_state?: 'active' | 'expired' | 'deleted';
+  content_available?: boolean;
   created_at: string; updated_at: string;
 };
 
@@ -193,8 +197,6 @@ export const filesApi = {
     api(`/folders/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ parent_id: parentId }) }) as Promise<{ folder: FolderRec }>,
   deleteFolder: (id: string) =>
     api(`/folders/${encodeURIComponent(id)}?recursive=1`, { method: 'DELETE' }) as Promise<{ ok: boolean; deleted_files: number; deleted_folders: number }>,
-  restoreFolder: (id: string) =>
-    api(`/folders/${encodeURIComponent(id)}/restore`, { method: 'POST' }) as Promise<{ folder: FolderRec; restored_files: number }>,
 
   /** POST /files — text kind (JSON body). */
   createMarkdown: (folderId: string | null, filename: string, content: string) =>
@@ -207,8 +209,6 @@ export const filesApi = {
     api(`/files/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ folder_id: folderId }) }) as Promise<{ file: FileRec }>,
   deleteFile: (id: string) =>
     api(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' }) as Promise<{ ok: boolean; id: string }>,
-  restoreFile: (id: string) =>
-    api(`/files/${encodeURIComponent(id)}/restore`, { method: 'POST' }) as Promise<{ file: FileRec }>,
 
   contentUrl: (id: string, opts: { download?: boolean; version?: string } = {}) => {
     const q = new URLSearchParams();

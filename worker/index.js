@@ -7,6 +7,7 @@ import { handleArtifactPoc } from './artifact-poc.js';
 import { handleObjectsApi } from './objects/api.ts';
 import { handleLegacyArtifacts } from './objects/legacy-compat.ts';
 import { resolveStorageMode } from './objects/flags.js';
+import { runFilesGcFromEnv } from './objects/files-gc.ts';
 
 const COOKIE = 'orbit_session';
 const SALT = 'orbit-v1';
@@ -151,6 +152,17 @@ function serveAsset(pathname) {
 }
 
 export default {
+  // Retention GC (ARCHITECTURE §5.5, D16): the core exports the same scheduled handler
+  // so a self-hosted install can opt in by adding its own Cron Trigger. No trigger ships
+  // with the core; the hosted overlay owns `triggers.crons` + dispatch (card G12).
+  async scheduled(event, env, ctx) {
+    const run = async () => {
+      const summary = await runFilesGcFromEnv(env, { now: new Date().toISOString() });
+      if (summary) console.log('files-gc', JSON.stringify(summary));
+    };
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(run());
+    else await run();
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const password = env.ORBIT_PASSWORD;

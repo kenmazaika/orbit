@@ -46,6 +46,13 @@ export const FILES_MAX_CONCURRENT_UPLOADS = 4;        // in-flight uploads per w
 export const FILES_RESERVATION_TTL_SECONDS = 120;     // stale upload reservation release
 export const FILES_ZIP_MAX_ENTRIES = 200;
 export const FILES_ZIP_MAX_BYTES = 200 * 1024 * 1024; // 200 MiB uncompressed
+// Retention (ARCHITECTURE §5, D11–D13). Env vars override:
+// ORBIT_FILES_TEMP_TTL_SECONDS (604800), ORBIT_FILES_TOMBSTONE_HOURS (24),
+// ORBIT_FILES_LEGACY_GRACE_DAYS (14).
+export const FILES_TEMP_TTL_SECONDS = 604800;         // 7 days of inactivity for temp files
+export const FILES_TOMBSTONE_HOURS = 24;              // deleted metadata row lifetime (unreferenced)
+export const FILES_LEGACY_GRACE_DAYS = 14;            // extra grace when an operator applies retention to legacy files
+export const FILES_ACCESS_TOUCH_SECONDS = 3600;       // min interval for last_accessed_at writes
 
 export const ARTIFACT_FILE_ROLES = Object.freeze(['include', 'reference', 'cover']);
 

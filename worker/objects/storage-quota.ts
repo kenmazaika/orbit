@@ -225,14 +225,16 @@ export async function releaseUploadReservation(db: Db, reservationId: string, no
  * Returns `{ reservations_released, orphans_deleted, bytes_freed }`.
  */
 export async function releaseStaleReservations(db: Db, env: any, opts: {
-  now?: string; limit?: number; store?: any;
+  now?: string; limit?: number; store?: any; workspaceId?: string | null;
 } = {}): Promise<{ reservations_released: number; orphans_deleted: number; bytes_freed: number }> {
   const now = opts.now ?? new Date().toISOString();
   const limit = Math.min(Math.max(Number(opts.limit ?? 200) || 200, 1), 1000);
+  const wsFilter = opts.workspaceId ? 'AND workspace_id = ?' : '';
+  const wsArgs = opts.workspaceId ? [opts.workspaceId] : [];
   const rows = await all(db,
     `SELECT * FROM obj_upload_reservations
-      WHERE state = 'reserved' AND expires_at <= ?
-      ORDER BY expires_at ASC LIMIT ?`, now, limit);
+      WHERE state = 'reserved' AND expires_at <= ? ${wsFilter}
+      ORDER BY expires_at ASC LIMIT ?`, now, ...wsArgs, limit);
   const store = opts.store ?? resolveBlobStore(env);
   const summary = { reservations_released: 0, orphans_deleted: 0, bytes_freed: 0 };
   for (const row of rows) {

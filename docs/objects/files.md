@@ -79,8 +79,8 @@ same-origin CSRF rule.
 | `POST` | `/folders` | `{name, parent_id?}` → `201 {folder}`; `409 name_taken`, `404 parent_not_found` |
 | `GET` | `/folders/:id` | `{folder, path, folders, files, artifact}` |
 | `PATCH` | `/folders/:id` | `{name?, parent_id?, position?}`; `409 cycle` |
-| `DELETE` | `/folders/:id?recursive=1` | soft delete subtree; non-empty without recursive → `409 not_empty` |
-| `POST` | `/folders/:id/restore` | restores the trashed subtree |
+| `DELETE` | `/folders/:id?recursive=1` | immediate delete of the subtree; non-empty without recursive → `409 not_empty`; unreferenced blobs freed promptly |
+| `POST` | `/folders/:id/restore` | **removed** — `410 {error:'restore_removed'}` (no 30-day window) |
 | `GET` | `/folders/:id/tree?max_depth=12` | recursive manifest with folder-relative paths |
 | `GET` | `/folders/:id/zip` | streaming ZIP (`application/zip`) |
 
@@ -89,13 +89,13 @@ same-origin CSRF rule.
 | Method | Path | Notes |
 |---|---|---|
 | `POST` | `/files` | JSON `{folder_id?, filename, content, mime?}` for text kinds, or `multipart/form-data` with `file` + `folder_id` (+ optional `filename`) for any bytes. Supports `Idempotency-Key` (24 h) |
-| `GET` | `/files/:id` | `{file}` |
+| `GET` | `/files/:id` | `{file}` — includes `retention_class`, `expires_at`, `retention_state`, `content_available` |
 | `GET` | `/files/:id/content?version=<fver>&download=1` | bytes; `ETag: "<sha256>"`, `If-None-Match` → `304`; inline only for safe kinds; `nosniff` |
 | `PUT` | `/files/:id/content` | binary replace; requires `If-Match: "<hash>"` or `?base_version_id=` |
 | `PUT` | `/files/:id/markdown` | `{content, base_version_id}` or `If-Match`; `428` missing precondition, `409 conflict` with current state, `413`, `415` |
 | `PATCH` | `/files/:id` | `{filename?, folder_id?, position?}` |
-| `DELETE` | `/files/:id` | soft delete; agent + live attachment → `409 file_in_use` |
-| `POST` | `/files/:id/restore` | restore (to a live ancestor if the folder is trashed) |
+| `DELETE` | `/files/:id` | immediate logical delete; unreferenced blob freed promptly; agent + live attachment → `409 file_in_use` |
+| `POST` | `/files/:id/restore` | **removed** — `410 {error:'restore_removed'}` (no 30-day window) |
 | `GET` | `/files/:id/revisions?limit=&offset=` | newest first |
 | `GET` | `/files/:id/revisions/:versionId?content=1` | version metadata (+ inline content for text) |
 | `GET` | `/files/search?q=&kind=&folder_id=&limit=&offset=` | folders before files; name-prefix → substring → content hit; LIKE wildcards escaped |
@@ -139,12 +139,62 @@ is kept plus the newest 50 `edit` versions.
   `application/octet-stream`, served as `attachment` with `nosniff`.
 - Markdown is stored and returned raw; no server-side HTML rendering.
 
-## Deletion
+## Deletion, retention, and garbage collection (G10)
 
-Soft delete sets `deleted_at` + `status='deleted'` + `data_json.deleted_by`; a
-folder delete cascades to live descendants with `data_json.trashed_root_id`.
-Trashed rows disappear from listings, search, resolve, manifests and ZIP, and are
-restorable for 30 days. Legacy `obj_assets` rows are never deleted by this surface.
+The 30-day deleted-file retention model was **removed** (ARCHITECTURE §5, D12).
+`DELETE /files/:id` (and `DELETE /folders/:id?recursive=1`) marks `deleted_at` +
+`status='deleted'` + `data_json.deleted_by` immediately (folders cascade to live
+descendants with `data_json.trashed_root_id`). Deleted rows disappear from
+listings, search, resolve, manifests and ZIP. There is no restore: both restore
+routes answer `410 {error:'restore_removed'}` and the UI no longer shows a restore
+control or mentions 30 days.
+
+**Blobs are freed promptly, not after 30 days.** Right after a delete commits the
+service attempts `collectUnreferencedBlobs` for the workspace (bounded, best-effort);
+anything left behind is completed by the hourly GC. A blob is collectable only when
+no live, non-expired file version references it and no Work manifest pin / live Work
+session needs it — shared blobs (content-addressed dedupe), artifact-linked tombstones
+waiting on a projection, and recorded Work inputs keep their bytes.
+
+**Tombstones:** deleted file rows stay as lightweight tombstones while any live
+`obj_artifact_files` link or Work manifest references them (so artifact attachments
+keep rendering `file_deleted: true`). Unreferenced tombstones — and deleted folders
+with no children left — are hard-deleted by GC after `ORBIT_FILES_TOMBSTONE_HOURS`
+(default 24 h). Version rows of a hard-deleted tombstone are removed with it.
+
+### Temporary files (7-day default)
+
+See [retention.md](retention.md) for the full model, defaults, env vars, the GC job
+and the legacy-file transition. Summary:
+
+| Class | Who | Auto-expires |
+|---|---|---|
+| `authored` | inline markdown/text/data files | never |
+| `artifact` | attached to a live artifact (link or artifact folder) | never while attached; detach → `temp` |
+| `pinned` | recorded Work input (manifest) / used or produced by a live Work session | never while pinned; session close re-evaluates to `temp` |
+| `temp` | everything else (PDFs, images, screenshots, reports, transfers) | after `ORBIT_FILES_TEMP_TTL_SECONDS` of inactivity (default 7 days) |
+| `legacy` | files that existed before migration 0026 (`retention_class IS NULL`) | only after an operator runs the explicit retention transition |
+
+Reading content (`GET /files/:id/content`), a new version, rename/move and attach all
+count as activity: `last_accessed_at` is updated (throttled to one write/hour) and a
+`temp` file's `expires_at` slides forward to `now + TTL`. An expired file keeps its
+metadata and text; its current binary version gets `blob_missing_at`, the file
+carries `data_json.retention_state = 'expired'` and emits `file.expired`.
+`GET /files/:id/content` answers `410 {error:'file_expired'}` and a `file.expired`
+event is recorded once.
+
+Legacy `obj_assets` rows are never deleted by this surface.
+
+### GC and retention endpoints (`/api/v1`, human session only)
+
+| Method | Path | Body | Notes |
+|---|---|---|---|
+| `POST` | `/migrate/files/gc` | `{dryRun?, limit?}` or `?dryRun=1` | workspace-scoped GC run (`runFilesGc`); `?all=1` → `403` (the install sweep is the scheduled handler) |
+| `GET` | `/migrate/files/retention/audit` | — | counts/bytes per proposed class, protected sets, `would_expire` with grace + TTL; writes nothing |
+| `POST` | `/migrate/files/retention/apply` | `{confirm:true}` | explicit legacy transition: stamps classes on `retention_class IS NULL` rows, `expires_at = now + grace + TTL` for `temp`; idempotent; `400 confirm_required` without confirm |
+
+Agents are refused (`403 forbidden`) on all three. The old `POST /migrate/files/purge`
+route and its 30-day constant are gone (now `404`).
 
 ---
 
@@ -178,7 +228,9 @@ between a file and an artifact (`obj_artifact_files`).
 | `POST` | `/artifacts/:id/feedback` | `{…, imageIds?, fileIds?}` | as before; `fileIds` accepts attachment, file or legacy asset ids |
 | `POST` | `/migrate/files?dryRun=1` | — | back-fill report (idempotent) |
 | `GET` | `/migrate/files/reconcile` | — | drift report; `ok` is true only when everything lines up |
-| `POST` | `/migrate/files/purge?dryRun=1` | — | human-only; hard-deletes trash > 30 days, then unreferenced blobs |
+| `POST` | `/migrate/files/gc` | `{dryRun?, limit?}` | human-only workspace-scoped GC (see Deletion, retention, and garbage collection) |
+| `GET` | `/migrate/files/retention/audit` | — | human-only legacy-retention audit (dry run) |
+| `POST` | `/migrate/files/retention/apply` | `{confirm:true}` | human-only explicit legacy-retention transition |
 
 `Attachment`:
 
@@ -206,10 +258,11 @@ between a file and an artifact (`obj_artifact_files`).
   row and zero files, versions or blobs. Roles are per link.
 - `DELETE /artifacts/:id/files/:fileId` deletes the relationship; the file, its
   versions, its blob and every other artifact are untouched.
-- `DELETE /files/:id`: a human may soft-delete a referenced file (the attachment
-  shows `file_deleted: true`); an agent gets `409 {error:'file_in_use', artifacts}`.
-  The row is intentionally kept, not left dangling: `POST /files/:id/restore` makes
-  the same attachment resolve again (regression: `tests/objects/repairs-b-delete-restore.test.mjs`).
+- `DELETE /files/:id`: a human may delete a referenced file immediately (the
+  attachment shows `file_deleted: true` and the unreferenced blob is freed promptly);
+  an agent gets `409 {error:'file_in_use', artifacts}`. The tombstone row is kept
+  while the live artifact link exists, so the projection never dangles; restore is
+  gone (`410 restore_removed`, regression: `tests/objects/repairs-b-delete-restore.test.mjs`).
   To remove an attachment without deleting the file, use `DELETE /artifacts/:id/files/:fileId`.
 - Legacy `DELETE /images/:id` on a back-filled asset detaches the relationship and
   leaves the `obj_assets` row in place (published URLs keep resolving).

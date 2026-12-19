@@ -4,8 +4,8 @@
 // fifth dock tab), the Files index, the folder detail (breadcrumbs, count, the
 // two dominant actions, list/grid, thumbnails, per-file overflow, one-tap Copy
 // ID, secondary Start work), multi-file uploads with progress/failure/retry, the
-// full-screen image preview, download and folder ZIP, rename/move/delete with
-// undo, and the mobile invariants (390x844, 44px targets, no sideways scroll).
+// full-screen image preview, download and folder ZIP, rename/move/immediate
+// delete (no undo), and the mobile invariants (390x844, 44px targets, no sideways scroll).
 //
 // These tests drive the built React bundle served by scripts/files-stack.mjs
 // over the real /api/v1 object handler and a node:sqlite D1 shim:
@@ -414,23 +414,26 @@ test('per-file overflow: copy ID, rename, move, delete with undo', { skip }, asy
   await page.evaluate(() => Array.from(document.querySelectorAll('.files-dlg .files-btn')).find((b) => b.textContent.includes('Move here')).click());
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.files-name')).some((el) => el.textContent.includes('renamed-note.md')), { timeout: 8000 });
 
-  // It is now listed in Sprints; delete it there and undo.
+  // It is now listed in Sprints. The API agrees on identity + location (stable id, moved folder).
   await open(page, `/files/${seeded.folders.sprints}`, '.files-rows');
   assert.ok((await texts(page, '.files-name')).includes('renamed-note.md'), 'moved file should appear in Sprints');
+  const check = (await api(`/files/${made.id}`)).file;
+  assert.equal(check.id, made.id, 'identity survives rename and move');
+  assert.equal(check.folder_id, seeded.folders.sprints);
+  assert.equal(check.filename, 'renamed-note.md');
+
+  // Delete it there: deletion is immediate (no undo toast, no 30-day restore window).
   await overflow(page, 'renamed-note.md', 'Delete');
   await page.waitForSelector('.files-dlg');
   await page.evaluate(() => Array.from(document.querySelectorAll('.files-dlg .files-btn')).find((b) => b.textContent.trim() === 'Delete file').click());
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.files-name')).some((el) => el.textContent.includes('renamed-note.md')), { timeout: 8000 });
   const toast = await text(page, '.files-toast');
   assert.match(toast || '', /Deleted renamed-note\.md/);
-  await page.evaluate(() => document.querySelector('.files-toast-undo').click());
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('.files-name')).some((el) => el.textContent.includes('renamed-note.md')), { timeout: 8000 });
-
-  // The API agrees on identity + location (stable id, moved folder).
-  const check = (await api(`/files/${made.id}`)).file;
-  assert.equal(check.id, made.id, 'identity survives rename and move');
-  assert.equal(check.folder_id, seeded.folders.sprints);
-  assert.equal(check.filename, 'renamed-note.md');
+  assert.equal(await page.$('.files-toast-undo'), null, 'no undo: deletion is immediate');
+  const goneRes = await fetch(`${base}/api/v1/files/${made.id}`);
+  assert.equal(goneRes.status, 404, 'deleted file is gone from the API');
+  const restoreRes = await fetch(`${base}/api/v1/files/${made.id}/restore`, { method: 'POST' });
+  assert.equal(restoreRes.status, 410, 'restore was removed (410 restore_removed)');
   await page.close();
 });
 

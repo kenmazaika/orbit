@@ -12,6 +12,7 @@ import { buildContextPack, ensureHandoffForWork } from './context.ts';
 import { absoluteLink, requestOrigin } from './origin.ts';
 import { resolveRef, isFilesError, getFile } from './files.ts';
 import { buildWorkInputs, describeWorkInputs, workInputsView, type WorkInputs } from './work-inputs.ts';
+import { recomputeFileRetention, reclassifyWorkSessionFiles, tempTtlFrom } from './files-retention.ts';
 import { WORK_MODE_LABELS, inboxContextExtras, traceInboxWorkCompletion } from './inbox-routing.ts';
 
 export const WORK_KINDS = Object.freeze({
@@ -875,6 +876,8 @@ export async function createWork(db: Db, principal: Principal, input: any, ctx: 
   const row = await sessionRow(db, principal, externalId);
   if (!row) return { error: 'create_failed' as const };
   const session = hydrate(row);
+  // Files recorded in the initial input manifest are pinned while the session is live.
+  await reclassifyWorkSessionFiles(db, principal.workspaceId, data, null);
   // The genesis message is the first user turn.
   if (message || genesis) {
     await appendMessage(db, principal, session, {
@@ -1173,6 +1176,8 @@ export async function postWorkInputs(db: Db, principal: Principal, id: string, i
   if ('error' in built) return { error: built.error };
   const inputs: WorkInputs = { ...built.inputs, captured_at: nowIso(), frozen_at: null, frozen_by_action_id: null };
   await touch(db, session, { inputs });
+  // Newly attached inputs are pinned by this session's manifest.
+  await reclassifyWorkSessionFiles(db, principal.workspaceId, { inputs }, null);
   // The bridge builds its prompt from the session state, so a manifest change
   // after creation is recorded as a system note (the prompt's conversation
   // block) as well as in `inputs` — the agent reads pinned ids/versions, the
@@ -1369,7 +1374,7 @@ export async function respondWorkInteraction(db: Db, principal: Principal, id: s
   return { ok: true, actionId };
 }
 
-export async function cancelWork(db: Db, principal: Principal, id: string) {
+export async function cancelWork(db: Db, principal: Principal, id: string, env: any = null) {
   const row = await sessionRow(db, principal, id);
   if (!row) return { error: 'not_found' as const };
   const session = hydrate(row);
@@ -1381,6 +1386,8 @@ export async function cancelWork(db: Db, principal: Principal, id: string) {
     nowIso(), principal.workspaceId, row.id);
   await touch(db, session, { state: 'cancelled', active_action_id: null, attention: false, cancelled_at: nowIso() });
   await appendMessage(db, principal, session, { role: 'system', text: 'Work stopped.', kind: 'cancelled' });
+  // The execution is over: files it pinned fall back to their own class (ARCHITECTURE §5.3).
+  await reclassifyWorkSessionFiles(db, principal.workspaceId, session?.data, env);
   return { ok: true };
 }
 
@@ -1412,7 +1419,7 @@ export async function renameWorkTitle(db: Db, principal: Principal, id: string, 
   return { ok: true, title };
 }
 
-export async function closeWork(db: Db, principal: Principal, id: string) {
+export async function closeWork(db: Db, principal: Principal, id: string, env: any = null) {
   const row = await sessionRow(db, principal, id);
   if (!row) return { error: 'not_found' as const };
   const session = hydrate(row);
@@ -1435,6 +1442,8 @@ export async function closeWork(db: Db, principal: Principal, id: string) {
   await appendMessage(db, principal, session, { role: 'system', text: 'Closed.', kind: 'closed' });
   await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
     VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`, uuid(), principal.workspaceId, row.id, principal.id, nowIso());
+  // The execution is over: files it pinned fall back to their own class (ARCHITECTURE §5.3).
+  await reclassifyWorkSessionFiles(db, principal.workspaceId, session?.data, env);
   return { ok: true };
 }
 
@@ -1763,7 +1772,7 @@ export type WorkOutput = {
  */
 export async function recordWorkOutputs(
   db: Db, principal: Principal, sessionRef: string, files: any[],
-  opts: { actionId?: string | null } = {},
+  opts: { actionId?: string | null; env?: any } = {},
 ): Promise<WorkOutput[] | null> {
   const row = await sessionRow(db, principal, String(sessionRef || '').trim());
   if (!row) return null;
@@ -1790,6 +1799,11 @@ export async function recordWorkOutputs(
           SET data_json = json_set(data_json, '$.produced_by_work', ?), updated_at = ?
         WHERE id = ? AND workspace_id = ? AND kind = ?`,
       session.externalId || session.id, at, f.id, principal.workspaceId, 'orbit.file');
+    // An output of a live Work session is pinned (expires_at NULL) while the session
+    // is active; when the session closes it falls back to temp (close + TTL).
+    await recomputeFileRetention(db, principal.workspaceId, String(f.id), {
+      now: at, tempTtlSeconds: tempTtlFrom(opts.env), activity: true,
+    });
     await addRelation(db, principal, session.id, {
       toObjectId: f.id, relation: 'produced',
       metadata: {
@@ -2525,14 +2539,14 @@ export async function handleWorkApi(
 
   const close = route.match(/^\/work\/([^/]+)\/close$/);
   if (close && request.method === 'POST') {
-    const result = await closeWork(db, principal, decodeURIComponent(close[1]));
+    const result = await closeWork(db, principal, decodeURIComponent(close[1]), env);
     if ('error' in result) return bad(String((result as any).error), (result as any).error === 'not_found' ? 404 : 409);
     return ok(result);
   }
 
   const cancel = route.match(/^\/work\/([^/]+)\/cancel$/);
   if (cancel && request.method === 'POST') {
-    const result = await cancelWork(db, principal, decodeURIComponent(cancel[1]));
+    const result = await cancelWork(db, principal, decodeURIComponent(cancel[1]), env);
     if ('error' in result) return bad(String((result as any).error), 404);
     return ok(result);
   }

@@ -75,6 +75,34 @@ export function fileMeta(file: Pick<FileRec, 'filename' | 'file_kind' | 'mime' |
   return `${kindLabel(file)} · ${fmtBytes(file.size)} · ${relTime(file.updated_at)}`;
 }
 
+/**
+ * Retention chip text (ARCHITECTURE §5.6): only `temp` files auto-expire, so only they
+ * show a promise. Authored / artifact / pinned / legacy files show nothing.
+ */
+export function expiryLabel(file: Pick<FileRec, 'retention_class' | 'expires_at' | 'retention_state'>): string | null {
+  if (!file || file.retention_class !== 'temp' || !file.expires_at) return null;
+  if (file.retention_state === 'expired') return 'Expired — re-upload to restore';
+  const ms = Date.parse(file.expires_at) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return 'Expired — re-upload to restore';
+  if (ms < 24 * 3600 * 1000) return 'Expires soon';
+  const d = new Date(file.expires_at);
+  return `Expires ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+export function ExpiryChip({ file }: { file: FileRec }) {
+  const label = expiryLabel(file);
+  if (!label) return null;
+  const expired = label.startsWith('Expired');
+  return (
+    <span
+      className={`files-expiry${expired ? ' is-expired' : ''}`}
+      title={file.expires_at ? `Temporary file — kept until ${file.expires_at}` : undefined}
+    >
+      {label}
+    </span>
+  );
+}
+
 /** "Sprints / Timely Rain" from a file path "/Sprints/Timely Rain/doc.md". */
 export function folderPathOf(path?: string | null): string {
   const parts = String(path || '').split('/').filter(Boolean);
@@ -674,14 +702,14 @@ export function useFileActions(opts: {
       {deleting && (
         <ConfirmDialog
           title="Delete file" confirmLabel="Delete file" danger busy={busy} error={error}
-          body={<><p>Move <strong>{deleting.filename}</strong> to the trash?</p><p className="files-hint">You can undo this right after, or restore it within 30 days.</p></>}
+          body={<><p>Delete <strong>{deleting.filename}</strong>?</p><p className="files-hint">Deletion is immediate and cannot be undone. Files used by an artifact or a Work session stay protected.</p></>}
           onCancel={() => { setDeleting(null); setError(''); }}
           onConfirm={async () => {
             setBusy(true); setError('');
             try {
               await filesApi.deleteFile(deleting.id);
               const gone = deleting; setDeleting(null); onChanged();
-              setToast({ message: `Deleted ${gone.filename}`, undo: async () => { await filesApi.restoreFile(gone.id); onChanged(); setToast({ message: 'Restored' }); } });
+              setToast({ message: `Deleted ${gone.filename}` });
             } catch (e: any) {
               setError(e?.message === 'file_in_use' ? 'This file is attached to an artifact. Remove the attachment first.' : (e?.message || 'Delete failed'));
             } finally { setBusy(false); }
@@ -759,10 +787,10 @@ export function useFolderActions(opts: {
         <ConfirmDialog
           title="Delete folder" confirmLabel="Delete folder" danger busy={busy} error={error}
           body={<>
-            <p>Move <strong>{deleting.name}</strong>{deleting.file_count || deleting.folder_count
+            <p>Delete <strong>{deleting.name}</strong>{deleting.file_count || deleting.folder_count
               ? ` and everything in it (${deleting.file_count} file${deleting.file_count === 1 ? '' : 's'}${deleting.folder_count ? `, ${deleting.folder_count} folder${deleting.folder_count === 1 ? '' : 's'}` : ''})`
-              : ''} to the trash?</p>
-            <p className="files-hint">You can undo this right after, or restore it within 30 days.</p>
+              : ''}?</p>
+            <p className="files-hint">Deletion is immediate and cannot be undone. Artifact attachments and Work inputs stay protected.</p>
           </>}
           onCancel={() => { setDeleting(null); setError(''); }}
           onConfirm={async () => {
@@ -771,10 +799,7 @@ export function useFolderActions(opts: {
               await filesApi.deleteFolder(deleting.id);
               const gone = deleting; setDeleting(null);
               if (folder?.id === gone.id) onDeleted?.(); else onChanged();
-              setToast({
-                message: `Deleted ${gone.name}`,
-                undo: async () => { await filesApi.restoreFolder(gone.id); onChanged(); setToast({ message: 'Restored' }); },
-              });
+              setToast({ message: `Deleted ${gone.name}` });
             } catch (e: any) { setError(e?.message || 'Delete failed'); }
             finally { setBusy(false); }
           }}

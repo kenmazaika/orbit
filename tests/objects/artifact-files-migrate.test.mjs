@@ -240,20 +240,24 @@ test('deleting a back-filled asset through the service detaches, never destroys'
   assert.equal(file.status, 200, 'the shared file still exists');
 });
 
-test('migration routes: scope + human-only purge', async () => {
+test('migration routes: scope + human-only GC and retention routes', async () => {
   const { db, call } = await stack();
   await legacyArtifact(db);
   const inboxAgent = await mintAgentToken(db, ['agent', 'inbox'], 'ws_files', 'agent_inbox');
   const denied = await call('/migrate/files', { method: 'POST', headers: inboxAgent.headers });
   assert.equal(denied.status, 403);
-  const purgeAgent = await mintAgentToken(db, ['files:read', 'files:write', 'objects:read', 'artifacts:write'], 'ws_files', 'agent_files');
-  const purgeDenied = await call('/migrate/files/purge', { method: 'POST', headers: purgeAgent.headers });
-  assert.equal(purgeDenied.status, 403, 'agents can never purge');
+  const filesAgent = await mintAgentToken(db, ['files:read', 'files:write', 'objects:read', 'artifacts:write'], 'ws_files', 'agent_files');
+  // Retention/GC is an operator decision: agents are refused on every route.
+  assert.equal((await call('/migrate/files/gc', { method: 'POST', headers: filesAgent.headers })).status, 403);
+  assert.equal((await call('/migrate/files/retention/audit', { headers: filesAgent.headers })).status, 403);
+  assert.equal((await call('/migrate/files/retention/apply', { method: 'POST', body: { confirm: true }, headers: filesAgent.headers })).status, 403);
+  // The old 30-day purge route is gone.
+  assert.equal((await call('/migrate/files/purge', { method: 'POST' })).status, 404);
   const reconcileDenied = await call('/migrate/files/reconcile', { headers: inboxAgent.headers });
   assert.equal(reconcileDenied.status, 403);
 });
 
-test('purge: only trashed >30d files are removed; legacy assets and live files are untouched', async () => {
+test('GC: deleted files lose their blobs promptly; unreferenced tombstones hard-delete after the tombstone window; legacy assets and live files are untouched', async () => {
   const { db, call } = await stack();
   await legacyArtifact(db);
   await call('/migrate/files', { method: 'POST' });
@@ -263,24 +267,27 @@ test('purge: only trashed >30d files are removed; legacy assets and live files a
   const recent = await mkBinary(call, folder.id, 'recent.bin', new Uint8Array([9, 8, 7, 6, 5, 4, 3]), 'application/octet-stream');
   assert.equal(count(db, 'obj_file_blobs'), 3);
 
+  // Immediate logical delete + prompt blob cleanup: no 30-day deleted-file storage.
   await call(`/files/${gone.file.id}`, { method: 'DELETE' });
   await call(`/files/${recent.file.id}`, { method: 'DELETE' });
-  const old = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
+  assert.equal(count(db, 'obj_file_blobs'), 1, 'deleted files free their blobs immediately; the live file keeps its blob');
+
+  const old = new Date(Date.now() - 40 * 3600 * 1000).toISOString();
   db.raw.prepare('UPDATE obj_objects SET deleted_at = ? WHERE id = ?').run(old, gone.file.id);
 
-  const dry = await call('/migrate/files/purge?dryRun=1', { method: 'POST' });
+  const dry = await call('/migrate/files/gc?dryRun=1', { method: 'POST' });
   assert.equal(dry.status, 200);
-  assert.deepEqual(dry.json.files, [gone.file.id]);
-  assert.equal(count(db, 'obj_file_blobs'), 3, 'dry run removes nothing');
+  assert.equal(dry.json.dry_run, true);
+  assert.equal(dry.json.tombstones_deleted, 1, 'only the tombstone past the 24 h window');
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM obj_objects WHERE id = ?').get(gone.file.id).c, 1, 'dry run removes nothing');
 
-  const run = await call('/migrate/files/purge', { method: 'POST' });
+  const run = await call('/migrate/files/gc', { method: 'POST' });
   assert.equal(run.status, 200);
-  assert.equal(run.json.deleted.files, 1);
-  assert.equal(run.json.deleted.blobs, 1);
+  assert.equal(run.json.tombstones_deleted, 1);
   assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM obj_objects WHERE id = ?').get(gone.file.id).c, 0);
-  assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM obj_objects WHERE id = ?').get(recent.file.id).c, 1, 'recent trash is kept');
+  assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM obj_objects WHERE id = ?').get(recent.file.id).c, 1, 'fresh tombstone (< 24 h) is kept');
   assert.equal(db.raw.prepare('SELECT COUNT(*) AS c FROM obj_objects WHERE id = ?').get(keep.file.id).c, 1);
-  assert.equal(count(db, 'obj_file_blobs'), 2);
+  assert.equal(count(db, 'obj_file_blobs'), 1);
   assert.equal(count(db, 'obj_assets'), 2, 'legacy assets are never purged');
   assert.equal(count(db, 'obj_artifact_files'), 2, 'legacy-backed links survive');
 });

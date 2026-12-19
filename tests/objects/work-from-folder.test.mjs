@@ -22,7 +22,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stack, mkFolder, mkText, mkBinary, uploadForm, mintAgentToken } from './files-harness.mjs';
-import { purgeFiles } from '../../worker/objects/files-migrate.ts';
+import { runFilesGc } from '../../worker/objects/files-gc.ts';
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]);
 
@@ -511,27 +511,34 @@ test('produced files are recorded as outputs (separate from the input manifest)'
   assert.ok(files.img.file.id);
 });
 
-test('the 30-day purge skips a file whose version is pinned by a Work manifest', async () => {
-  const { db, env, call, user } = await stack();
+test('GC keeps a file whose version is pinned by a Work manifest, even after delete + tombstone window', async () => {
+  const { db, env, call } = await stack();
   const { folder, files } = await seedFolder(call);
   const workId = (await startFromFolder(call, folder.id)).json.work.id;
   const pre = (await call(`/work/${workId}`)).json;
   await claimWith(call, db, pre.activeAction.id);
 
-  // the live folder drops a file and the trash ages past the purge window
-  assert.equal((await call(`/files/${files.b.file.id}`, { method: 'DELETE' })).status, 200);
-  const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
-  db.raw.prepare('UPDATE obj_objects SET deleted_at = ? WHERE id = ?').run(old, files.b.file.id);
+  // The pinned image is protected while the session is live: retention_class='pinned'.
+  const pinned = await call(`/files/${files.img.file.id}`);
+  assert.equal(pinned.json.file.retention_class, 'pinned');
+  assert.equal(pinned.json.file.expires_at, null);
 
-  const dry = await purgeFiles(db, user, env, { dryRun: true });
-  assert.ok(dry.pinned_kept.includes(files.b.file.id), 'the pinned file is held back');
-  assert.ok(!dry.files.includes(files.b.file.id));
+  // The live folder drops the image and the tombstone ages past the tombstone window.
+  assert.equal((await call(`/files/${files.img.file.id}`, { method: 'DELETE' })).status, 200);
+  const old = new Date(Date.now() - 40 * 60 * 60 * 1000).toISOString();
+  db.raw.prepare('UPDATE obj_objects SET deleted_at = ? WHERE id = ?').run(old, files.img.file.id);
+  assert.equal(count(db, 'obj_file_blobs'), 1, 'the pinned input blob is not freed by the delete');
 
-  const real = await purgeFiles(db, user, env, {});
-  assert.ok(!real.files.includes(files.b.file.id));
-  const still = db.raw.prepare('SELECT id FROM obj_objects WHERE id = ?').get(files.b.file.id);
-  assert.ok(still, 'the file row survives the purge');
-  const content = await call(`/files/${files.b.file.id}/content?version=${files.b.version.id}`);
+  const now = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const dry = await runFilesGc(db, env, { now, dryRun: true });
+  assert.equal(dry.tombstones_deleted, 0, 'a Work-manifest pinned tombstone is held back');
+  assert.equal(dry.blobs_deleted, 0);
+
+  const real = await runFilesGc(db, env, { now });
+  assert.equal(real.tombstones_deleted, 0);
+  const still = db.raw.prepare('SELECT id FROM obj_objects WHERE id = ?').get(files.img.file.id);
+  assert.ok(still, 'the file row survives GC');
+  assert.equal(count(db, 'obj_file_blobs'), 1, 'the pinned blob survives GC');
+  const content = await call(`/files/${files.img.file.id}/content?version=${files.img.version.id}`);
   assert.equal(content.status, 200);
-  assert.equal(content.text, 'Working notes.\n');
 });

@@ -6,7 +6,7 @@ import { CopyId } from '../copy-id';
 import {
   Icons, FileGlyph, OverflowMenu, PromptDialog, Toast, UploadTray, ImagePreview,
   useUploader, useFileActions, useFolderActions, defaultMarkdownName, fileMeta,
-  isImage, relDay,
+  isImage, relDay, ExpiryChip,
   type ToastState,
 } from '../files-common';
 
@@ -151,6 +151,7 @@ export default function FolderDetail() {
       <span className="files-row-main">
         <span className="files-name">{file.filename}</span>
         <span className="files-meta mono">{fileMeta(file)}</span>
+        <ExpiryChip file={file} />
       </span>
     </>
   );
@@ -279,6 +280,7 @@ export default function FolderDetail() {
                       </span>
                       <span className="files-cell-name">{file.filename}</span>
                       <span className="files-cell-meta">{fileMeta(file)}</span>
+                      <ExpiryChip file={file} />
                     </Link>
                     <OverflowMenu label={`More actions for ${file.filename}`} actions={fileActions.actionsFor(file)} />
                   </div>

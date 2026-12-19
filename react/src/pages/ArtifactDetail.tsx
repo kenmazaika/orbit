@@ -5,6 +5,7 @@ import { api, ArtifactState, Action, Asset, Review, Revision, artifactFilesApi, 
 import { Markdown, fmtDateTime, fmtDate, esc, stripDuplicateTitle } from '../lib';
 import AttachmentPicker from '../components/AttachmentPicker';
 import { FileGlyph, fmtBytes, kindLabel } from '../files-common';
+import { RetrievableImage } from '../retrieval';
 import { startWorkFromSource, useWorkflowCatalog } from './Work';
 import { CopyId } from '../copy-id';
 import NavMenu from '../components/NavMenu';
@@ -571,7 +572,7 @@ export default function ArtifactDetail() {
         <CopyId id={s.article.id} kind="artifact" className="copyid--artifact-head" /></div>
       {s.masthead && <figure className={`mhead${mastheadOpen ? ' open' : ''}`}>
         <button className="mhead-toggle" type="button" onClick={() => setMastheadOpen((v) => !v)} aria-expanded={mastheadOpen} aria-label={mastheadOpen ? 'Collapse masthead' : 'Expand masthead'}>
-          <img src={(s.masthead as any).url || `/api/v1/images/${s.masthead.id}`} alt="Masthead" />
+          <RetrievableImage src={(s.masthead as any).url || `/api/v1/images/${s.masthead.id}`} alt="Masthead" />
         </button>
         <figcaption><span className="mh-label">Current masthead</span>
           <span className="mh-meta">· {s.masthead.provider ? `generated with ${s.masthead.provider}` : s.masthead.filename}</span>
@@ -637,7 +638,7 @@ export default function ArtifactDetail() {
                 {atts.length > 0 && <div className="bubble-att">
                   {atts.map((a) => a.file_kind === 'image'
                     ? <a key={a.id} href={a.url || `/api/v1/images/${a.legacy_asset_id || a.id}`} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
-                        <img src={a.url || `/api/v1/images/${a.legacy_asset_id || a.id}`} alt={a.filename} loading="lazy" />
+                        <RetrievableImage src={a.url || `/api/v1/images/${a.legacy_asset_id || a.id}`} alt={a.filename} loading="lazy" />
                       </a>
                     : <a key={a.id} className="att-chip" href={a.url || '#'} target="_blank" rel="noreferrer" title={a.filename} aria-label={`Attachment ${a.filename}`}>
                         <FileGlyph file={attFileRec(a.filename, a.file_kind, a.mime)} />
@@ -665,7 +666,7 @@ export default function ArtifactDetail() {
                 title={a.filename} data-attachment={a.filename} data-role={a.cover ? 'cover' : (a.includeFlag ? 'include' : 'reference')}>
                 <div className="att-item-media">
                   {a.isImage
-                    ? <img className="att-item-img" src={a.url} alt={a.filename} loading="lazy" />
+                    ? <RetrievableImage className="att-item-img" src={a.url} alt={a.filename} loading="lazy" />
                     : <div className="att-item-doc"><FileGlyph file={attFileRec(a.filename, a.kind)} />
                         <small>{kindLabel({ filename: a.filename, file_kind: a.kind, mime: '' })}</small></div>}
                   <button type="button" className="thumb-remove" onClick={() => detachAttachment(a.fileRef, a.legacyUnbackfilled)}

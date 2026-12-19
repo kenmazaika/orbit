@@ -3,6 +3,7 @@ import {
   AttachmentRole, FileRec, FolderRec, artifactFilesApi, filesApi, uploadFile,
 } from '../api';
 import { FileGlyph, fmtBytes, kindLabel } from '../files-common';
+import { RetrievableImage, DEFAULT_PENDING_POLICY } from '../retrieval';
 import '../attachment.css';
 
 /**
@@ -182,6 +183,8 @@ export default function AttachmentPicker({
             <span className="att-drop-plus">+</span>
             <span><b>Choose files</b> from this device{mastheadMode ? ' (images)' : ''}</span>
           </button>
+          {/* Upload-time pending-transfer disclosure (C05B/C06). */}
+          <p className="att-policy-note" data-testid="pending-policy">{DEFAULT_PENDING_POLICY}</p>
           {picked.length > 0 && <ul className="att-list att-picked">
             {picked.map((p, i) => <li key={`${p.file.name}-${i}`} className={`att-row att-row--static ${p.status}`}>
               <span className="att-glyph"><FileGlyph file={{ kind: 'file', id: '', filename: p.file.name, file_kind: fileKindOf(p.file), mime: p.file.type, size: p.file.size, text: false, folder_id: null, path: '', content_hash: '', etag: '', current_version_id: null, current_version: null, artifact_id: null, position: 0, created_at: '', updated_at: '' }} /></span>
@@ -237,7 +240,7 @@ export default function AttachmentPicker({
                   onClick={() => toggle(f)} aria-label={`${on ? 'Unselect' : 'Select'} ${f.filename}`}>
                   <span className={`att-check${on ? ' on' : ''}`} aria-hidden="true">{on ? '✓' : ''}</span>
                   {f.file_kind === 'image'
-                    ? <img className="att-thumb" src={filesApi.contentUrl(f.id)} alt="" loading="lazy" />
+                    ? <RetrievableImage className="att-thumb" src={filesApi.contentUrl(f.id)} alt="" loading="lazy" />
                     : <span className="att-glyph"><FileGlyph file={f} /></span>}
                   <span className="att-text"><span className="att-name">{f.filename}</span>
                     <span className="att-meta">{kindLabel(f)} · {fmtBytes(f.size)}</span>

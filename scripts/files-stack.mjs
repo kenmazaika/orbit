@@ -299,6 +299,8 @@ function serveStatic(pathname, res) {
   res.end(readFileSync(file));
 }
 
+const staged = new Map();   // C06: fileId → staged retrieval state for UI tests
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, origin);
@@ -307,6 +309,119 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, seeded }));
       return;
     }
+    // C06 test hooks: stage an on-demand retrieval without waiting for a real
+    // bridge. `rehydrate` answers 202 + "rehydrating" status until `ms` elapses,
+    // then "active" (bytes are already present, so the viewer renders them).
+    // `unavailable` forces the 503 / failed-restore state. Test instrument only.
+    if ((url.pathname === '/__stage-rehydrate' || url.pathname === '/__stage-unavailable' || url.pathname === '/__stage-clear') && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const fileId = String(body.fileId || '');
+      if (!fileId) { res.writeHead(400, { 'content-type': 'application/json' }); res.end('{"error":"fileId_required"}'); return; }
+      if (url.pathname === '/__stage-clear') staged.delete(fileId);
+      else if (url.pathname === '/__stage-unavailable') {
+        const reason = String(body.reason || 'durable_copy_missing');
+        if (body.via === 'status') staged.set(fileId, { mode: 'failing', reason, until: Date.now() + Math.max(0, Number(body.ms ?? 1200)) });
+        else staged.set(fileId, { mode: 'unavailable', reason });
+      } else staged.set(fileId, { mode: 'rehydrating', until: Date.now() + Math.max(0, Number(body.ms ?? 2000)) });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, fileId, staged: staged.get(fileId) || null }));
+      return;
+    }
+    // C06 test hook: really evict a file's cloud bytes (durable attestation +
+    // missing blob + expired marker) so list/get render the `evicted` state
+    // without running the GC sweep. Test instrument only.
+    if (url.pathname === '/__evict' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const fileId = String(body.fileId || '');
+      const row = db.raw.prepare("SELECT id, data_json FROM obj_objects WHERE id = ? AND kind = 'orbit.file'").get(fileId);
+      if (!row) { res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"error":"not_found"}'); return; }
+      const data = JSON.parse(row.data_json || '{}');
+      const versionId = String(data.current_version_id || '');
+      const now = new Date().toISOString();
+      db.raw.prepare('UPDATE obj_file_versions SET durable_at = ?, blob_missing_at = ? WHERE id = ? AND file_id = ?').run(now, now, versionId, fileId);
+      db.raw.prepare('UPDATE obj_objects SET durable_at = ?, data_json = json_set(data_json, \'$.retention_state\', \'expired\') WHERE id = ?').run(now, fileId);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, fileId, versionId }));
+      return;
+    }
+    if (url.pathname.startsWith('/api/v1')) {
+      // Staged retrieval interception (C06 browser tests).
+      const contentMatch = url.pathname.match(/^\/api\/v1\/files\/([^/]+)\/content$/);
+      const statusMatch = url.pathname.match(/^\/api\/v1\/files\/([^/]+)\/content-status$/);
+      if (contentMatch) {
+        const s = staged.get(decodeURIComponent(contentMatch[1]));
+        if (s && (s.mode === 'rehydrating' || s.mode === 'failing') && Date.now() < s.until) {
+          res.writeHead(202, { 'content-type': 'application/json', 'retry-after': '2', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ error: 'rehydrating', state: 'rehydrating', file_id: decodeURIComponent(contentMatch[1]), version_id: null, job_id: 'fjob_stage', retry_after_ms: 1500 }));
+          return;
+        }
+        if (s && s.mode === 'unavailable') {
+          res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '30', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ error: 'rehydration_unavailable', state: 'evicted', file_id: decodeURIComponent(contentMatch[1]), unavailable_reason: s.reason, retry_after_ms: 30 }));
+          return;
+        }
+      }
+      if (statusMatch) {
+        const fid = decodeURIComponent(statusMatch[1]);
+        const s = staged.get(fid);
+        if (s) {
+          const nowIso = new Date().toISOString();
+          const staleIso = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+          if (s.mode === 'unavailable') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+              file_id: fid, version_id: null, state: 'evicted', content_available: false,
+              retention_state: 'expired', expires_at: null,
+              durable: { attested: true, attested_at: nowIso, bytes: null, sha256: null },
+              job: { id: 'fjob_stage', state: 'failed', attempts: 1, max_attempts: 5, reason: 'content', last_error: s.reason, next_attempt_at: null, completed_at: nowIso },
+              retry_after_ms: 1500, bridge_last_seen_at: staleIso, unavailable_reason: s.reason, retrieval: 'on_demand',
+            }));
+            return;
+          }
+          if (s.mode === 'failing') {
+            const failed = Date.now() >= s.until;
+            if (failed) staged.delete(fid);
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(failed ? {
+              file_id: fid, version_id: null, state: 'evicted', content_available: false,
+              retention_state: 'expired', expires_at: null,
+              durable: { attested: true, attested_at: nowIso, bytes: null, sha256: null },
+              job: { id: 'fjob_stage', state: 'failed', attempts: 1, max_attempts: 5, reason: 'content', last_error: s.reason, next_attempt_at: null, completed_at: nowIso },
+              retry_after_ms: 1500, bridge_last_seen_at: staleIso, unavailable_reason: s.reason, retrieval: 'on_demand',
+            } : {
+              file_id: fid, version_id: null, state: 'rehydrating', content_available: false,
+              retention_state: 'expired', expires_at: null,
+              durable: { attested: true, attested_at: nowIso, bytes: null, sha256: null },
+              job: { id: 'fjob_stage', state: 'claimed', attempts: 1, max_attempts: 5, reason: 'content', last_error: null, next_attempt_at: null, completed_at: null },
+              retry_after_ms: 1500, bridge_last_seen_at: nowIso, unavailable_reason: null, retrieval: 'on_demand',
+            }));
+            return;
+          }
+          if (s.mode === 'rehydrating') {
+            const active = Date.now() >= s.until;
+            if (active) staged.delete(fid);
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+              file_id: fid, version_id: null,
+              state: active ? 'active' : 'rehydrating',
+              content_available: active,
+              retention_state: active ? 'active' : 'expired', expires_at: null,
+              durable: { attested: true, attested_at: nowIso, bytes: null, sha256: null },
+              job: { id: 'fjob_stage', state: active ? 'done' : 'claimed', attempts: 1, max_attempts: 5, reason: 'content', last_error: null, next_attempt_at: null, completed_at: active ? nowIso : null },
+              retry_after_ms: active ? null : 1500,
+              bridge_last_seen_at: nowIso,
+              unavailable_reason: null,
+              retrieval: active ? null : 'on_demand',
+            }));
+            return;
+          }
+        }
+      }
+    }
     // Test hook: expire a file (accelerated TTL) so a browser run can render the
     // viewer's expired state without waiting days. Test instrument only.
     if (url.pathname === '/__expire' && req.method === 'POST') {
@@ -314,8 +429,10 @@ const server = http.createServer(async (req, res) => {
       for await (const c of req) chunks.push(c);
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
       const fileId = String(body.fileId || '');
+      // A genuinely expired unattested file (C05B: a past expires_at is inert for
+      // pending transfers, so mark the row expired as the GC sweep would).
       const info = db.raw.prepare(
-        "UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ? AND kind = 'orbit.file'",
+        "UPDATE obj_objects SET retention_class = 'temp', expires_at = ?, data_json = json_set(data_json, '$.retention_state', 'expired') WHERE id = ? AND kind = 'orbit.file'",
       ).run(String(body.expiresAt || '2020-01-01T00:00:00.000Z'), fileId);
       res.writeHead(info.changes ? 200 : 404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: Boolean(info.changes), fileId }));

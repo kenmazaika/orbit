@@ -6,7 +6,7 @@ import { CopyId } from '../copy-id';
 import {
   Icons, FileGlyph, OverflowMenu, PromptDialog, Toast, UploadTray, ImagePreview,
   useUploader, useFileActions, useFolderActions, defaultMarkdownName, fileMeta,
-  isImage, relDay, ExpiryChip,
+  isImage, relDay, ExpiryChip, PendingPolicyNote,
   type ToastState,
 } from '../files-common';
 
@@ -197,6 +197,8 @@ export default function FolderDetail() {
         <input ref={fileInput} type="file" multiple hidden onChange={onPick} aria-hidden="true" tabIndex={-1} />
       </div>
 
+      <PendingPolicyNote policy={uploader.lastPending?.policy} />
+
       <UploadTray items={uploader.items} onRetry={uploader.retry} onDismiss={uploader.dismiss} onClear={uploader.clearFinished} />
 
       <section className="files-sec" aria-label="Files in this folder">
@@ -280,8 +282,8 @@ export default function FolderDetail() {
                         if (!file.text) { e.preventDefault(); openFile(file); }
                       }}
                     >
-                      <span className={`files-cell-media${isImage(file) ? ' has-thumb' : ''}`}>
-                        {isImage(file)
+                      <span className={`files-cell-media${isImage(file) && file.content_available !== false ? ' has-thumb' : ''}`}>
+                        {isImage(file) && file.content_available !== false
                           ? <img src={filesApi.contentUrl(file.id)} alt="" loading="lazy" decoding="async" />
                           : <FileGlyph file={file} />}
                       </span>

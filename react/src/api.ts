@@ -103,6 +103,8 @@ export type InboxRefView = {
   retention_class?: string;
   expires_at?: string | null;
   content_available?: boolean;
+  /** On-demand retrieval (C04/C06): a durable file in the cloud that retrieves on open. */
+  retrieval?: 'on_demand' | null;
   route: string | null;
 };
 export type ContentNote = {
@@ -134,7 +136,40 @@ export type FileRec = {
   expires_at?: string | null;
   retention_state?: 'active' | 'expired' | 'deleted';
   content_available?: boolean;
+  /** On-demand retrieval (ARCHITECTURE §8.2): derived state + durability/pending terms. */
+  durable?: boolean;
+  durable_at?: string | null;
+  /** C05B: unattested temporary transfers are pending until this deadline. */
+  pending_expires_at?: string | null;
+  state?: 'active' | 'evicted' | 'rehydrating' | 'expired' | 'deleted' | 'missing';
+  retrieval?: 'on_demand' | null;
   created_at: string; updated_at: string;
+};
+
+/** GET /files/:id/content-status (C04) — the status the UI polls while a file retrieves. */
+export type ContentStatus = {
+  file_id: string; version_id: string | null;
+  state: 'active' | 'evicted' | 'rehydrating' | 'expired' | 'deleted' | 'missing';
+  content_available: boolean;
+  retention_state?: string;
+  expires_at?: string | null;
+  durable?: { attested: boolean; attested_at?: string | null; bytes?: number | null; sha256?: string | null };
+  job?: {
+    id?: string; state?: string; attempts?: number; max_attempts?: number;
+    reason?: string | null; last_error?: string | null; next_attempt_at?: string | null; completed_at?: string | null;
+  } | null;
+  retry_after_ms?: number | null;
+  bridge_last_seen_at?: string | null;
+  unavailable_reason?: string | null;
+  retrieval?: 'on_demand' | null;
+};
+
+/** C05B: pending-transfer terms returned by POST /files (and echoed by the CLI). */
+export type UploadPendingTerms = {
+  pending_expires_at: string | null;
+  max_days: number;
+  warn_days: number;
+  policy: string;
 };
 
 export type FileVersion = {
@@ -203,6 +238,8 @@ export const filesApi = {
     api('/files', { method: 'POST', body: JSON.stringify({ folder_id: folderId || 'root', filename, content, mime: 'text/markdown' }) }) as Promise<{ file: FileRec; version: FileVersion }>,
   file: (id: string) => api(`/files/${encodeURIComponent(id)}`) as Promise<{ file: FileRec }>,
   fileText: (id: string) => apiText(`/files/${encodeURIComponent(id)}/content`),
+  /** GET /files/:id/content-status — metadata-only; never enqueues a retrieval. */
+  status: (id: string) => api(`/files/${encodeURIComponent(id)}/content-status`) as Promise<ContentStatus>,
   renameFile: (id: string, filename: string) =>
     api(`/files/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ filename }) }) as Promise<{ file: FileRec }>,
   moveFile: (id: string, folderId: string | null) =>
@@ -247,7 +284,7 @@ export function uploadFile(
   file: File,
   folderId: string | null,
   opts: { onProgress?: (fraction: number) => void; idempotencyKey?: string } = {},
-): Promise<{ file: FileRec; version: FileVersion }> {
+): Promise<{ file: FileRec; version: FileVersion; pending?: UploadPendingTerms; duplicate?: boolean }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', API + '/files');

@@ -155,11 +155,13 @@ export function fileStateOf(
 ): FileState {
   if (!row) return 'missing';
   if (row.deleted_at) return 'deleted';
-  if (version && (Number(version.text) === 1 || version.text === true)) return 'active';
   const data = dataOf(row);
+  const markerExpired = data.retention_state === 'expired' || row.status === 'expired';
+  // Inline text is normally always readable, but an explicit expiry marker (the
+  // GC sweep / legacy expiry) still reads `expired` so the 410 contract holds.
+  if (version && (Number(version.text) === 1 || version.text === true)) return markerExpired ? 'expired' : 'active';
   const blobPresent = ctx.blobPresent !== undefined ? ctx.blobPresent : true;
   const blobMissing = ctx.blobMissing === true || Boolean(version?.blob_missing_at);
-  const markerExpired = data.retention_state === 'expired' || row.status === 'expired';
   if (blobPresent && !blobMissing && !markerExpired) return 'active';
   const durable = Boolean(version?.durable_at) || (Boolean(row.durable_at)
     && (!version?.id || String(data.current_version_id || '') === String(version.id)));

@@ -4,10 +4,13 @@ import { useQuery } from '@tanstack/react-query';
 import { filesApi, type FileRec } from '../api';
 import { Markdown } from '../lib';
 import { CopyId } from '../copy-id';
-import { FileGlyph, Icons, fmtBytes } from '../files-common';
+import { FileGlyph, Icons, fmtBytes, ExpiryChip } from '../files-common';
+import {
+  useContentRetrieval, retrievalUnavailableCopy, probeContent,
+} from '../retrieval';
 import '../viewer.css';
 
-/* Read-only file viewer — `/files/:id/view` (ARCHITECTURE.md §3.3, D8).
+/* Read-only file viewer — `/files/:id/view` (ARCHITECTURE.md §3.3, §9.3, D8).
  *
  * This is the destination for an Inbox notification that links to a file. It
  * reads the file through the existing workspace-scoped routes
@@ -20,55 +23,21 @@ import '../viewer.css';
  * (`/inbox?item=<inbox_id>`). Without it the back link returns to Files/the
  * folder.
  *
- * Graceful states (server shapes from G07):
- *   deleted  → metadata 404 / content 404 `{state:'deleted'}`
- *   expired  → content 410 `{error:'file_expired'}`
- *   missing  → 404 with no tombstone (unknown id, or another workspace's file)
+ * Graceful states:
+ *   deleted     → metadata 404 / content 404 `{state:'deleted'}`
+ *   expired     → content 410 `{error:'file_expired'}` (legacy unattested)
+ *   missing     → 404 with no tombstone (unknown id, or another workspace's file)
+ *   rehydrating → content 202 `{error:'rehydrating'}`: brief "Retrieving file…"
+ *                 state, poll content-status until active, then render
+ *   unavailable → 503 / failed restore / timeout: non-alarming message + Retry
  */
 
-type ViewState = 'ok' | 'deleted' | 'expired' | 'missing';
-type Preview = { state: ViewState; text?: string };
+type TerminalState = 'deleted' | 'expired' | 'missing' | 'unavailable';
 
-/**
- * Classify a file that the metadata route did not resolve, using the content
- * route's error shape: a deleted tombstone answers 404 `{state:'deleted'}`, an
- * expired file answers 410, everything else (unknown/foreign) is plain 404.
- */
-async function classifyContent(id: string): Promise<ViewState> {
-  const url = filesApi.contentUrl(id);
-  try {
-    const head = await fetch(url, { method: 'HEAD', credentials: 'same-origin' });
-    if (head.status === 200) return 'ok';
-    if (head.status === 410) return 'expired';
-    if (head.status !== 404) return 'missing';
-    // HEAD carries no body: a GET of a 404 is the small JSON error envelope.
-    const res = await fetch(url, { credentials: 'same-origin' });
-    if (res.status === 200) return 'ok';
-    if (res.status === 410) return 'expired';
-    const body = await res.json().catch(() => null);
-    return body?.state === 'deleted' ? 'deleted' : 'missing';
-  } catch {
-    return 'missing';
-  }
-}
-
-/** Fetch a text/markdown file's bytes, mapping terminal states to the card. */
-async function loadText(id: string): Promise<Preview> {
-  try {
-    const res = await fetch(filesApi.contentUrl(id), { credentials: 'same-origin' });
-    if (res.ok) return { state: 'ok', text: await res.text() };
-    if (res.status === 410) return { state: 'expired' };
-    const body = await res.json().catch(() => null);
-    if (res.status === 404) return { state: body?.state === 'deleted' ? 'deleted' : 'missing' };
-    return { state: 'missing' };
-  } catch {
-    return { state: 'missing' };
-  }
-}
-
-function stateMessage(state: ViewState) {
+function stateMessage(state: TerminalState) {
   if (state === 'deleted') return 'This file was deleted.';
   if (state === 'expired') return 'This file has expired from Orbit. Ask your agent to upload it again.';
+  if (state === 'unavailable') return retrievalUnavailableCopy();
   return 'This item is no longer available.';
 }
 
@@ -82,16 +51,23 @@ function BackLink({ to, label }: { to: string; label: string }) {
   );
 }
 
-function UnavailableState({ state, filename, fileId, backTo, backLabel }: {
-  state: ViewState; filename?: string; fileId: string; backTo: string; backLabel: string;
+function UnavailableState({ state, filename, fileId, backTo, backLabel, reason, onRetry }: {
+  state: TerminalState; filename?: string; fileId: string; backTo: string; backLabel: string;
+  reason?: string; onRetry?: () => void;
 }) {
+  const message = state === 'unavailable' ? retrievalUnavailableCopy(reason) : stateMessage(state);
   return (
     <div className="fv-wrap" data-viewer-state={state}>
       <BackLink to={backTo} label={backLabel} />
       <div className="fv-state-card" role="status">
-        <span className="fv-state-mark" aria-hidden="true">!</span>
-        <h1 className="fv-filename">{filename || 'File unavailable'}</h1>
-        <p className="fv-state-msg">{stateMessage(state)}</p>
+        <span className="fv-state-mark" aria-hidden="true">{state === 'unavailable' ? '↻' : '!'}</span>
+        <h1 className="fv-filename">{filename || (state === 'unavailable' ? 'File unavailable right now' : 'File unavailable')}</h1>
+        <p className="fv-state-msg">{message}</p>
+        {state === 'unavailable' && (
+          <p className="fv-note">
+            Nothing was lost — the file is still part of this workspace. Your agent can restore it, or you can retry now.
+          </p>
+        )}
         {state === 'expired' && (
           <p className="fv-note">
             Re-upload the local copy with your agent: <code>orbit files rehydrate {fileId} &lt;local-path&gt;</code>
@@ -101,7 +77,35 @@ function UnavailableState({ state, filename, fileId, backTo, backLabel }: {
         <div className="fv-state-meta">
           <CopyId id={fileId} kind="file" />
         </div>
-        <Link className="files-btn primary fv-state-back" to={backTo}>{backLabel}</Link>
+        <div className="fv-state-actions">
+          {state === 'unavailable' && onRetry && (
+            <button type="button" className="files-btn primary fv-retry" onClick={onRetry}>
+              Retry
+            </button>
+          )}
+          <Link className={`files-btn fv-state-back${state === 'unavailable' ? '' : ' primary'}`} to={backTo}>{backLabel}</Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Spinner card shown while a durably-stored file is being retrieved. */
+function RetrievingState({ file, slow, backTo, backLabel }: {
+  file: FileRec; slow: boolean; backTo: string; backLabel: string;
+}) {
+  return (
+    <div className="fv-wrap" data-viewer-state="rehydrating" data-retrieving-phase={slow ? 'slow' : 'retrieving'}>
+      <BackLink to={backTo} label={backLabel} />
+      <h1 className="fv-filename">{file.filename}</h1>
+      <div className="fv-retrieving" role="status" aria-live="polite">
+        <p className="fv-retrieving-msg">
+          <span className="retrievable-spin" aria-hidden="true" />
+          <span>{slow ? 'Still retrieving — this can take a moment.' : 'Retrieving file…'}</span>
+        </p>
+        <p className="fv-retrieving-sub">
+          This file is stored with your agent and is fetched automatically. You don’t need to re-upload it.
+        </p>
       </div>
     </div>
   );
@@ -122,10 +126,15 @@ export default function FileViewer() {
   });
 
   const file: FileRec | null = meta.data?.file || null;
+  const isText = file?.file_kind === 'markdown' || file?.file_kind === 'text';
+
+  // On-demand retrieval state for the bytes (C06). Runs once the file metadata
+  // resolves; handles 202 → poll → active, and the unavailable/Retry path.
+  const retrieval = useContentRetrieval(file?.id, { text: isText });
 
   // When GET /files/:id 404s, distinguish deleted / expired / missing from the
   // content route's state. (A deleted file has a tombstone; a foreign id does not.)
-  const [metaState, setMetaState] = React.useState<ViewState | null>(null);
+  const [metaState, setMetaState] = React.useState<TerminalState | null>(null);
   const metaError = meta.error as any;
   React.useEffect(() => {
     if (!metaError) { setMetaState(null); return; }
@@ -133,22 +142,18 @@ export default function FileViewer() {
     if (bodyState === 'deleted' || bodyState === 'expired') { setMetaState(bodyState); return; }
     if (metaError.status === 404) {
       let live = true;
-      classifyContent(id).then((s) => { if (live) setMetaState(s === 'ok' ? 'missing' : s); });
+      probeContent(id, false)
+        .then((r) => {
+          if (!live) return;
+          if (r.kind === 'expired') setMetaState('expired');
+          else if (r.kind === 'deleted') setMetaState('deleted');
+          else setMetaState('missing');
+        })
+        .catch(() => { if (live) setMetaState('missing'); });
       return () => { live = false; };
     }
     setMetaState('missing');
   }, [metaError, id]);
-
-  const isText = file?.file_kind === 'markdown' || file?.file_kind === 'text';
-  const preview = useQuery({
-    queryKey: ['file-view', id, 'content'],
-    enabled: Boolean(file),
-    queryFn: async (): Promise<Preview> => {
-      if (isText) return loadText(id);
-      const state = await classifyContent(id);
-      return { state: state === 'ok' ? 'ok' : state };
-    },
-  });
 
   if (meta.isLoading) {
     return <div className="fv-wrap"><BackLink to={backTo} label={backLabel} /><p className="fv-note">Loading…</p></div>;
@@ -161,7 +166,7 @@ export default function FileViewer() {
     return <UnavailableState state={metaState} fileId={id} backTo={backTo} backLabel={backLabel} />;
   }
 
-  if (preview.isLoading) {
+  if (retrieval.phase === 'loading') {
     return (
       <div className="fv-wrap">
         <BackLink to={backTo} label={backLabel} />
@@ -171,11 +176,35 @@ export default function FileViewer() {
     );
   }
 
-  const p = preview.data;
-  if (!p || p.state !== 'ok') {
+  if (retrieval.phase === 'retrieving' || retrieval.phase === 'slow') {
+    return (
+      <RetrievingState
+        file={file}
+        slow={retrieval.phase === 'slow'}
+        backTo={backTo}
+        backLabel={backLabel}
+      />
+    );
+  }
+
+  if (retrieval.phase === 'unavailable') {
     return (
       <UnavailableState
-        state={p?.state && p.state !== 'ok' ? p.state : 'missing'}
+        state="unavailable"
+        filename={file.filename}
+        reason={retrieval.reason}
+        onRetry={retrieval.retry}
+        fileId={file.id}
+        backTo={backTo}
+        backLabel={backLabel}
+      />
+    );
+  }
+
+  if (retrieval.phase === 'expired' || retrieval.phase === 'deleted' || retrieval.phase === 'missing') {
+    return (
+      <UnavailableState
+        state={retrieval.phase}
         filename={file.filename}
         fileId={file.id}
         backTo={backTo}
@@ -184,7 +213,11 @@ export default function FileViewer() {
     );
   }
 
+  // Ready: bytes are in the cache. Cache-bust the preview URL only when the
+  // file came back through a retrieval (the token is absent for an active file).
+  const bust = retrieval.token ? `?r=${retrieval.token}` : '';
   const contentUrl = filesApi.contentUrl(file.id);
+  const retrieveUrl = contentUrl + bust;
   const downloadUrl = filesApi.contentUrl(file.id, { download: true });
   const downloadLink = (
     <a className="files-btn primary fv-download" href={downloadUrl} download={file.filename}>
@@ -194,13 +227,13 @@ export default function FileViewer() {
 
   let body: React.ReactNode;
   if (file.file_kind === 'markdown') {
-    body = <article className="fv-doc fv-prose"><Markdown body={p.text || ''} /></article>;
+    body = <article className="fv-doc fv-prose"><Markdown body={retrieval.text || ''} /></article>;
   } else if (file.file_kind === 'text') {
-    body = <pre className="fv-text">{p.text || ''}</pre>;
+    body = <pre className="fv-text">{retrieval.text || ''}</pre>;
   } else if (file.file_kind === 'pdf') {
     body = (
       <div className="fv-pdf">
-        <iframe className="fv-frame" src={contentUrl} title={`${file.filename} preview`} />
+        <iframe className="fv-frame" src={retrieveUrl} title={`${file.filename} preview`} />
         <p className="fv-fallback">
           Can’t see the preview? <a href={downloadUrl} download={file.filename}>Download the PDF</a>.
         </p>
@@ -209,7 +242,7 @@ export default function FileViewer() {
   } else if (file.file_kind === 'image') {
     body = (
       <div className="fv-image">
-        <img className="fv-img" src={contentUrl} alt={file.filename} />
+        <img className="fv-img" src={retrieveUrl} alt={file.filename} />
       </div>
     );
   } else {
@@ -239,6 +272,7 @@ export default function FileViewer() {
               <span aria-hidden="true"> · </span>
               <span className="fv-readonly">Read-only</span>
             </p>
+            <ExpiryChip file={file} />
           </div>
         </div>
         <div className="fv-actions">

@@ -99,6 +99,7 @@
 .fv-state-card .fv-filename { font-size: clamp(1.3rem, 4.8vw, 1.7rem); }
 .fv-state-msg { margin: 0; color: var(--surface-body, #3a353f); font-size: .95rem; line-height: 1.55; max-width: 38em; }
 .fv-state-meta { margin: 2px 0 4px; }
+.fv-state-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
 .fv-state-back { text-decoration: none; min-height: 44px; }
 
 @media (max-width: 430px) {

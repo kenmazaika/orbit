@@ -1,5 +1,9 @@
 import React from 'react';
-import { filesApi, uploadFile, FileKind, FileRec, FolderRec } from './api';
+import { filesApi, uploadFile, FileKind, FileRec, FolderRec, type UploadPendingTerms } from './api';
+import {
+  DEFAULT_PENDING_POLICY, RetrievableImage, downloadWithRetrieval,
+  downloadZipWithRetrieval, retrievalUnavailableCopy,
+} from './retrieval';
 import { copyText } from './copy-id';
 import './copy-id.css';
 
@@ -89,17 +93,73 @@ export function expiryLabel(file: Pick<FileRec, 'retention_class' | 'expires_at'
   return `Expires ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
 }
 
+/** Format an ISO deadline as "Jan 18" (compact, used on chips and warnings). */
+export function fmtDeadline(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** C05B pending-transfer chip copy: "Pending — removed on <date> unless your agent saves it". */
+export function pendingLabel(file: Pick<FileRec, 'pending_expires_at' | 'retention_state' | 'state'>): string | null {
+  if (!file.pending_expires_at) return null;
+  if (file.retention_state === 'expired' || file.state === 'expired') return 'Expired — removed from Orbit';
+  const date = fmtDeadline(file.pending_expires_at);
+  return date
+    ? `Pending — removed on ${date} unless your agent saves it`
+    : 'Pending — removed unless your agent saves it';
+}
+
+/** C04 on-demand retrieval chip: the file lives in the cloud and returns when opened. */
+export function cloudLabel(file: Pick<FileRec, 'state' | 'retrieval'>): string | null {
+  if (file.state === 'evicted' || file.state === 'rehydrating' || file.retrieval === 'on_demand') {
+    return 'In the cloud — retrieves on open';
+  }
+  return null;
+}
+
 export function ExpiryChip({ file }: { file: FileRec }) {
-  const label = expiryLabel(file);
-  if (!label) return null;
-  const expired = label.startsWith('Expired');
+  const pending = pendingLabel(file);
+  const cloud = cloudLabel(file);
+  const label = pending ? null : cloud ? null : expiryLabel(file);
+  if (!pending && !cloud && !label) return null;
+  const expired = Boolean(label && label.startsWith('Expired'));
   return (
-    <span
-      className={`files-expiry${expired ? ' is-expired' : ''}`}
-      title={file.expires_at ? `Temporary file — kept until ${file.expires_at}` : undefined}
-    >
-      {label}
+    <span className="files-chipline">
+      {pending && (
+        <span
+          className={`files-expiry is-pending${file.retention_state === 'expired' ? ' is-expired' : ''}`}
+          data-file-chip="pending"
+          title={file.pending_expires_at ? `Temporary transfer — removed after ${file.pending_expires_at} unless your agent confirms a durable copy, or you download it.` : undefined}
+        >
+          {pending}
+        </span>
+      )}
+      {cloud && (
+        <span className="files-state-chip" data-file-chip="cloud" title="Stored in Orbit's cache while your agent holds the durable copy. Opening it retrieves it automatically.">
+          {cloud}
+        </span>
+      )}
+      {label && (
+        <span
+          className={`files-expiry${expired ? ' is-expired' : ''}`}
+          title={file.expires_at ? `Temporary file — kept until ${file.expires_at}` : undefined}
+        >
+          {label}
+        </span>
+      )}
     </span>
+  );
+}
+
+/** Upload-time disclosure of the C05B pending-transfer policy (wording mirrors the API). */
+export function PendingPolicyNote({ policy, className = '' }: { policy?: string | null; className?: string }) {
+  return (
+    <p className={`files-policy-note ${className}`.trim()} data-testid="pending-policy">
+      <Icons.info />
+      <span>{policy || DEFAULT_PENDING_POLICY}</span>
+    </p>
   );
 }
 
@@ -193,12 +253,22 @@ export const Icons = {
   back: (p: { className?: string } = {}) => (
     <svg viewBox="0 0 24 24" {...I} strokeWidth={1.8} className={p.className}><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
   ),
+  info: (p: { className?: string } = {}) => (
+    <svg viewBox="0 0 24 24" {...I} className={p.className}>
+      <circle cx="12" cy="12" r="8.4" /><path d="M12 11v5.2" /><circle cx="12" cy="7.9" r=".9" fill="currentColor" stroke="none" />
+    </svg>
+  ),
 };
 
 /** The file's own glyph: a Thumbnail for images, a kind icon for everything else. */
 export function FileGlyph({ file, thumb = false }: { file: FileRec; thumb?: boolean }) {
   const cls = `files-glyph files-glyph--${file.file_kind}`;
   if (file.file_kind === 'image' && thumb) {
+    // An evicted image has no bytes to thumbnail; show the glyph instead of
+    // firing an on-demand retrieval for every row in a listing.
+    if (file.content_available === false || file.state === 'evicted' || file.state === 'rehydrating') {
+      return <span className={cls}><Icons.image /></span>;
+    }
     return <img className="files-thumb-img" src={filesApi.contentUrl(file.id)} alt="" loading="lazy" decoding="async" />;
   }
   switch (file.file_kind) {
@@ -430,14 +500,19 @@ export function Toast({ toast, onDismiss }: { toast: ToastState; onDismiss: () =
 export type UploadItem = {
   id: string; file: File; name: string; size: number;
   progress: number; status: 'queued' | 'uploading' | 'done' | 'failed'; error?: string;
+  /** C05B pending-transfer terms returned by POST /files. */
+  pending?: UploadPendingTerms;
 };
 
 /**
  * Multi-file upload queue: at most two requests in flight (ARCHITECTURE §9.9 —
  * bounds Worker memory), real per-file progress, failures kept for retry.
+ * `lastPending` carries the server's upload-time pending-transfer policy so the
+ * upload surface can echo the exact configured wording (C05B/C06).
  */
 export function useUploader(folderId: string | null, onUploaded: () => void) {
   const [items, setItems] = React.useState<UploadItem[]>([]);
+  const [lastPending, setLastPending] = React.useState<UploadPendingTerms | null>(null);
   const ref = React.useRef<UploadItem[]>([]);
   const inFlight = React.useRef(0);
   const uploadedCb = React.useRef(onUploaded);
@@ -457,7 +532,11 @@ export function useUploader(folderId: string | null, onUploaded: () => void) {
         idempotencyKey: next.id,
         onProgress: (f) => patch(next.id, { progress: Math.min(0.99, f) }),
       })
-        .then(() => { patch(next.id, { status: 'done', progress: 1 }); uploadedCb.current(); })
+        .then((res) => {
+          if (res.pending) setLastPending(res.pending);
+          patch(next.id, { status: 'done', progress: 1, pending: res.pending });
+          uploadedCb.current();
+        })
         .catch((e: any) => patch(next.id, { status: 'failed', error: humanUploadError(e) }))
         .finally(() => { inFlight.current -= 1; pump(); });
     }
@@ -497,7 +576,7 @@ export function useUploader(folderId: string | null, onUploaded: () => void) {
   }, [items, clearFinished]);
 
   const busy = items.some((it) => it.status === 'queued' || it.status === 'uploading');
-  return { items, add, retry, dismiss, clearFinished, busy };
+  return { items, add, retry, dismiss, clearFinished, busy, lastPending };
 }
 
 export function humanUploadError(e: any): string {
@@ -531,7 +610,11 @@ export function UploadTray({ items, onRetry, onDismiss, onClear }: {
             <div className="files-upload-main">
               <span className="files-upload-name">{it.name}</span>
               <span className="files-upload-meta">
-                {it.status === 'done' ? 'Uploaded' : it.status === 'failed' ? (it.error || 'Upload failed') : `${fmtBytes(it.size)} · ${Math.round(it.progress * 100)}%`}
+                {it.status === 'done'
+                  ? (it.pending?.pending_expires_at
+                    ? `Uploaded · Pending — removed on ${fmtDeadline(it.pending.pending_expires_at)} unless your agent saves it`
+                    : 'Uploaded')
+                  : it.status === 'failed' ? (it.error || 'Upload failed') : `${fmtBytes(it.size)} · ${Math.round(it.progress * 100)}%`}
               </span>
               <div className="files-progress" role="progressbar" aria-label={`${it.name} upload progress`}
                 aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(it.progress * 100)}>
@@ -588,7 +671,7 @@ export function ImagePreview({ images, index, onIndex, onClose }: {
           <button type="button" className="files-preview-nav prev" aria-label="Previous image"
             onClick={() => onIndex((index - 1 + images.length) % images.length)}><Icons.back /></button>
         )}
-        <img className="files-preview-img" src={filesApi.contentUrl(file.id)} alt={file.filename} />
+        <RetrievableImage className="files-preview-img" src={filesApi.contentUrl(file.id)} alt={file.filename} />
         {images.length > 1 && (
           <button type="button" className="files-preview-nav next" aria-label="Next image"
             onClick={() => onIndex((index + 1) % images.length)}><Icons.chevron /></button>
@@ -665,7 +748,13 @@ export function useFileActions(opts: {
     } });
     list.push({ label: 'Rename', run: () => { setError(''); setRenaming(file); } });
     list.push({ label: 'Move…', run: () => openMove(file) });
-    list.push({ label: 'Download', run: () => downloadUrl(filesApi.contentUrl(file.id, { download: true }), file.filename) });
+    list.push({ label: 'Download', run: async () => {
+      const needsRetrieval = file.content_available === false || file.state === 'evicted' || file.state === 'rehydrating';
+      if (needsRetrieval) setToast({ message: 'Retrieving file…' });
+      const res = await downloadWithRetrieval(file.id, file.filename);
+      if (!res.ok) setToast({ message: retrievalUnavailableCopy('reason' in res ? res.reason : 'unavailable') });
+      else if (needsRetrieval) setToast({ message: `Downloaded ${file.filename}` });
+    } });
     list.push({ separator: true });
     list.push({ label: 'Delete', danger: true, run: () => { setError(''); setDeleting(file); } });
     return list;
@@ -748,7 +837,11 @@ export function useFolderActions(opts: {
   const actionsFor = (f: FolderRec): MenuAction[] => [
     { label: 'Rename', run: () => { setError(''); setRenaming(f); } },
     { label: 'Move…', run: async () => { setError(''); setTargets(await loadFolderOptions()); setMoving(f); } },
-    { label: 'Download ZIP', run: () => downloadUrl(filesApi.zipUrl(f.id), `${f.name}.zip`) },
+    { label: 'Download ZIP', run: async () => {
+      setToast({ message: 'Preparing ZIP…' });
+      const res = await downloadZipWithRetrieval(f.id, `${f.name}.zip`);
+      if (!res.ok) setToast({ message: retrievalUnavailableCopy('reason' in res ? res.reason : 'unavailable') });
+    } },
     { separator: true },
     { label: 'Delete folder', danger: true, run: () => { setError(''); setDeleting(f); } },
   ];

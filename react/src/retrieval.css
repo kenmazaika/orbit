@@ -1,0 +1,126 @@
+/* On-demand retrieval UI states (C06): spinner, placeholders, pending chips. */
+
+.retrievable-spin {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid #d9d1e6;
+  border-top-color: var(--purple, #6D35C5);
+  animation: retrievable-rotate .8s linear infinite;
+}
+@keyframes retrievable-rotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .retrievable-spin { animation-duration: 2.4s; }
+}
+
+.retrievable-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .9rem;
+  color: #5c5563;
+}
+
+/* Placeholder that stands in for an image whose bytes are being retrieved. */
+.retrievable-ph {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px;
+  box-sizing: border-box;
+  border: 1px dashed #d9d1e6;
+  border-radius: 8px;
+  background: #faf8fc;
+  color: #6b6376;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif);
+  font-size: .72rem;
+  line-height: 1.3;
+  text-align: center;
+}
+button.retrievable-ph {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.retrievable-ph.is-unavailable { color: #7a5a4e; border-color: #ecd9cf; background: #fbf5f1; }
+.retrievable-ph-retry {
+  font-weight: 600;
+  color: var(--purple, #6D35C5);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Viewer loading / retrieving card. */
+.fv-retrieving {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 24px 20px;
+  border: 1px solid #e3dde9;
+  border-radius: 10px;
+  background: #fbf9fd;
+}
+.fv-retrieving-msg {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--surface-body, #3a353f);
+  font-size: .95rem;
+  line-height: 1.5;
+}
+.fv-retrieving-sub { margin: 0; color: #8b8394; font-size: .82rem; }
+.fv-retry { min-height: 44px; }
+
+/* Pending-transfer + in-the-cloud chips in Files lists and the viewer. */
+.files-expiry.is-pending { color: #6b5d84; background: #f1edf7; border-color: #e4dcef; white-space: normal; border-radius: 10px; }
+.files-chipline { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.files-title-main .files-chipline { margin-top: 6px; }
+.files-state-chip {
+  display: inline-flex; align-items: center; align-self: flex-start;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif); font-size: .68rem; line-height: 1.2;
+  padding: 2px 7px; border-radius: 999px; color: #3f5f7a; background: #eef4f9;
+  border: 1px solid #d5e3ef; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Upload-time pending-transfer disclosure at the upload surface. */
+.files-policy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 10px 0 0;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif);
+  font-size: .78rem;
+  line-height: 1.45;
+  color: #6b6376;
+  max-width: 62em;
+}
+.files-policy-note svg { width: 15px; height: 15px; flex: none; margin-top: 1px; color: #8a7fa0; }
+.files-policy-note a { color: var(--purple, #6D35C5); }
+.att-policy-note {
+  margin: 10px 0 0;
+  font-family: var(--sans, 'Inter', system-ui, sans-serif);
+  font-size: .74rem;
+  line-height: 1.45;
+  color: #6b6376;
+}
+
+/* Inbox ref tag for on-demand retrievable files. */
+.ib-ref-cloud {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: .56rem;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: #3f5f7a;
+  background: #eef4f9;
+  border: 1px solid #d5e3ef;
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}

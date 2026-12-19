@@ -140,6 +140,9 @@ function InboxRefs({ item }: { item: InboxItem }) {
               {href ? (
                 <Link className="ib-ref-link" to={href}>
                   <span className="ib-ref-label">{label}</span>
+                  {ref.kind === 'file' && ref.retrieval === 'on_demand' && (
+                    <span className="ib-ref-cloud" title="Stored in the cloud — opens and retrieves automatically.">Retrieves on open</span>
+                  )}
                   <span className="ib-ref-kind">{ref.kind === 'folder' ? 'folder' : ref.kind}</span>
                   <span className="ib-ref-arrow" aria-hidden="true">→</span>
                 </Link>

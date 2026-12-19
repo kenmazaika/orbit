@@ -737,11 +737,24 @@ async function putBlob(db: Db, principal: Principal, env: any, bytes: Uint8Array
   await store.put(key, bytes, mime);
   const blobId = newFileId('blob');
   const at = nowIso();
-  await run(db,
-    `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
-  return { blobId, storageKey: key };
+  // Insert-or-share: two first-time uploads of the same bytes can both miss the
+  // SELECT above and reach here. obj_file_blobs is UNIQUE(workspace_id, sha256),
+  // so the loser of that race shares the winner's row instead of throwing (D1).
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const inserted = await run(db,
+      `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id, sha256) DO NOTHING`,
+      blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
+    if (Number(inserted?.meta?.changes ?? 1) > 0) return { blobId, storageKey: key };
+    const winner = await first(db,
+      'SELECT id, storage_key FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?',
+      principal.workspaceId, hash);
+    if (winner) return { blobId: winner.id, storageKey: winner.storage_key };
+  }
+  // The row neither stayed ours nor became readable: report rather than hand
+  // back a blob id that no version can resolve.
+  return fail('blob_conflict', 500, { retryable: true });
 }
 
 export async function workspaceUsage(db: Db, principal: Principal): Promise<number> {

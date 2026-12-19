@@ -17,6 +17,7 @@ import { zipStream } from './zip.ts';
 import { first, run } from './repo.ts';
 import { nowIso, json } from './types.ts';
 import { handleArtifactFilesApi, handleFilesMigrateApi } from './files-artifacts-api.ts';
+import { findWorkSession, recordWorkOutputs } from './work.ts';
 
 type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -237,6 +238,8 @@ export async function handleFilesApi(
     }
     if (method === 'PUT') {
       const raw = new Uint8Array(await request.arrayBuffer());
+      const link = await workLinkTarget(db, principal, params.get('work_session_id') ?? request.headers.get('x-orbit-work-session'));
+      if (link && !link.ok) return err(link.error, link.status, link.extra);
       const result = await replaceBinaryFile(db, principal, env, id, {
         bytes: raw,
         mime: request.headers.get('content-type'),
@@ -244,7 +247,9 @@ export async function handleFilesApi(
         ifMatchHash: request.headers.get('if-match') || undefined,
         source: params.get('source') || 'edit',
       });
-      return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+      if (isFilesError(result)) return failResponse(result);
+      const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file) ? link.ref : null;
+      return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
     }
   }
   const fileMarkdown = route.match(/^\/files\/([^/]+)\/markdown$/);
@@ -252,13 +257,18 @@ export async function handleFilesApi(
     const parsed = await bodyJson(request);
     if (!parsed.ok) return err('bad_json');
     const body = parsed.body;
+    const link = await workLinkTarget(db, principal,
+      body.work_session_id ?? body.workSessionId ?? params.get('work_session_id'));
+    if (link && !link.ok) return err(link.error, link.status, link.extra);
     const result = await updateTextFile(db, principal, decodeURIComponent(fileMarkdown[1]), {
       content: body.content,
       baseVersionId: body.base_version_id ?? body.baseVersionId ?? params.get('base_version_id') ?? undefined,
       ifMatchHash: request.headers.get('if-match') || body.if_match || undefined,
       source: body.source,
     });
-    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
+    if (isFilesError(result)) return failResponse(result);
+    const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file) ? link.ref : null;
+    return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
   }
   const fileRevs = route.match(/^\/files\/([^/]+)\/revisions$/);
   if (fileRevs && method === 'GET') {
@@ -279,8 +289,31 @@ export async function handleFilesApi(
   return err('not_found', 404);
 }
 
+/**
+ * Optional Work-session linkage on a file write (D4). The caller names the
+ * session; the workspace owns the check, so a foreign or unknown id is
+ * `work_not_found` rather than a silently dropped link.
+ */
+async function workLinkTarget(db: any, principal: Principal, raw: any):
+  Promise<{ ok: true; id: string; ref: string } | { ok: false; status: number; error: string; extra: Record<string, any> } | null> {
+  const ref = String(raw ?? '').trim();
+  if (!ref) return null;
+  const session = await findWorkSession(db, principal, ref);
+  if (!session) return { ok: false, status: 404, error: 'work_not_found', extra: { work_session_id: ref } };
+  // Echo the id callers see (work_…), not the internal row id.
+  return { ok: true, id: String(session.id), ref: String(session.externalId || session.id) };
+}
+
+/** Record the written file as an output of the named session; echo the id when linked. */
+async function linkFileToWork(db: any, principal: Principal, workId: string, file: any): Promise<boolean> {
+  if (!workId || !file) return false;
+  const added = await recordWorkOutputs(db, principal, workId, [file]);
+  return Boolean(added && added.length);
+}
+
 async function createFileRoute(request: Request, env: any, principal: Principal, agent: any): Promise<Response> {
   const db = env.ORBIT_OBJECTS_DB;
+  const query = new URL(request.url).searchParams;
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
   const idempotencyKey = String(request.headers.get('idempotency-key') || '').trim();
   const metaKey = idempotencyKey ? `file_upload:${principal.workspaceId}:${idempotencyKey.slice(0, 200)}` : '';
@@ -300,7 +333,9 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
     }
   }
 
-  let result: any;
+  let binary: { folderId: string | null; filename: string; bytes: Uint8Array; mime: string | null } | null = null;
+  let text: { folderId: string | null; filename: any; content: any; mime: any } | null = null;
+  let workRef: any = query.get('work_session_id');
   if (contentType.includes('multipart/form-data')) {
     let form: FormData;
     try {
@@ -321,10 +356,8 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
     const limits = limitsFrom(env);
     if (bytes.length > limits.maxBytes) return err('file_too_large', 413, { max: limits.maxBytes });
     if (!bytes.length) return err('empty_file', 400);
-    result = await createBinaryFile(db, principal, env, {
-      folderId, filename, bytes, mime: part.type || null,
-      source: agent ? 'upload' : 'upload',
-    });
+    workRef = form.get('work_session_id') ?? form.get('workSessionId') ?? workRef;
+    binary = { folderId, filename, bytes, mime: part.type || null };
   } else {
     let body: any;
     try {
@@ -335,16 +368,23 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
     if (!body || typeof body !== 'object') return err('bad_request', 400);
     const folderRaw = body.folder_id ?? body.folderId;
     const folderId = folderRaw == null || folderRaw === '' || folderRaw === 'root' ? null : String(folderRaw);
-    result = await createTextFile(db, principal, {
-      folderId, filename: body.filename, content: body.content, mime: body.mime,
-      source: 'upload',
-    });
+    workRef = body.work_session_id ?? body.workSessionId ?? workRef;
+    text = { folderId, filename: body.filename, content: body.content, mime: body.mime };
   }
+  // A named Work session is resolved before the write: an unknown or foreign id
+  // answers work_not_found instead of creating a file nobody can find a link to.
+  const link = await workLinkTarget(db, principal, workRef);
+  if (link && !link.ok) return err(link.error, link.status, link.extra);
+  const result: any = binary
+    ? await createBinaryFile(db, principal, env, { ...binary, source: 'upload' })
+    : await createTextFile(db, principal, { ...text!, source: 'upload' });
   if (isFilesError(result)) return failResponse(result);
+  let linkedWork: string | null = null;
+  if (link && link.ok && await linkFileToWork(db, principal, link.id, result.file)) linkedWork = link.ref;
   if (metaKey) {
     await run(db,
       `INSERT INTO obj_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
       metaKey, JSON.stringify({ file_id: result.file.id, at: nowIso() }));
   }
-  return jsonResponse(result, 201);
+  return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result, 201);
 }

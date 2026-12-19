@@ -19,6 +19,14 @@ const WANT_WRITE = /^(?:i\s+want\s+to|i'?d\s+like\s+to)\s+write\s+(?:a|an)\s+(.+
 const WRITE_TOPIC = /^(?:i'?m|i am)\s+(?:writing|drafting)\s+(?:something\s+)?(?:on|about)\s+(.+)$/i;
 const WORKING_ON = /^(?:i'?m|i am)\s+working\s+on\s+(.+)$/i;
 
+// A dictated message opens with context and states the ask somewhere later
+// ("I've been going back and forth on this for two weeks ... I want to write a
+// piece about why long-horizon projects are hard to finish"). These find that
+// ask mid-text, so the title names the subject rather than the opening clause.
+const ASK_WRITE = /\b(?:i\s+want\s+to|i'?d\s+like\s+to|i\s+would\s+like\s+to|i'?m\s+trying\s+to|i\s+need\s+to|i'?m\s+planning\s+to|can\s+you|could\s+you|help\s+me)\s+(?:write|draft|put\s+together)\s+(?:a|an|some)?\s*[^.,;?!—–\n]{0,60}?\b(?:about|on)\s+([^.,;?!—–\n]+)/i;
+const ASK_THINK = /\b(?:i\s+want\s+to\s+think\s+through|i'?m\s+trying\s+to\s+figure\s+out|help\s+me\s+(?:figure\s+out|think\s+through|work\s+on|shape))\s+([^.,;?!—–\n]+)/i;
+const WH_TOPIC = /^(?:why|how|what|whether|when|where)\b/i;
+
 /** First sentence of a message, bounded to what a reader can scan in a list. */
 function firstSentence(text: string): string {
   const trimmed = text.trim();
@@ -58,6 +66,24 @@ function truncateWords(text: string, max = 60): string {
   return `${cut.trim()}…`;
 }
 
+/** The ask a dictation states after its opening context, as a title, or null. */
+function askTitle(text: string): string | null {
+  const write = text.match(ASK_WRITE);
+  if (write && write[1]) {
+    const topic = write[1].trim();
+    if (topic.split(/\s+/).length >= 2) {
+      // "a piece about why X is hard" → "Why X is hard", not "Writing about why…".
+      return WH_TOPIC.test(topic) ? topic : `Writing about ${topic}`;
+    }
+  }
+  const think = text.match(ASK_THINK);
+  if (think && think[1]) {
+    const topic = think[1].trim();
+    if (topic.split(/\s+/).length >= 2) return WH_TOPIC.test(topic) ? topic : `Working on ${topic}`;
+  }
+  return null;
+}
+
 /**
  * Short, meaningful Work title derived from the original submission.
  * Purely deterministic: strips filler openers, takes the first sentence,
@@ -69,7 +95,16 @@ export function deriveWorkTitle(message: string | null | undefined): string {
   if (!raw) return 'Work session';
   let text = stripFiller(firstSentence(raw));
   if (!text) text = stripFiller(raw);
-  text = rewriteOpener(text).replace(/\s+/g, ' ').trim();
+  const opened = rewriteOpener(text);
+  const hadOpener = opened !== text;
+  text = opened.replace(/\s+/g, ' ').trim();
+  // A dictation's opening clause is often context, not the ask: when the first
+  // sentence names no subject of its own, title it from the ask the speaker
+  // reaches further in. Typed input keeps the first-sentence rule.
+  if (!hadOpener && detectDictation(raw).likely) {
+    const ask = askTitle(raw);
+    if (ask) text = ask;
+  }
   // Drop a trailing hedging clause ("… , or maybe just …") that adds no meaning.
   text = text.replace(/[,;]?\s+(?:or|but)\s+(?:maybe|just|i guess|kind of|sort of)\b[\s\S]*$/i, '').trim();
   text = text.replace(/[\s,;:–—\-.?!]+$/, '').trim();

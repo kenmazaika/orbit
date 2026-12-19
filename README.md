@@ -49,6 +49,7 @@ Build output: `react/dist` and `worker/react-prod-assets.generated.js`.
 
 - `react/src` — shared React frontend
 - `worker/objects` — shared object API, work, inbox, artifacts
+- `docs/agent-routing.md` — delivery-routing guide for connected agents (Dispatches, Inbox, Artifacts, Work, Files)
 - `worker/react-prod.js` — self-hosted Worker shell (password gate)
 - `worker/index.js` — legacy Astro Worker shell
 - `migrations/objects/0001–0007` — shared schema

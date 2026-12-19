@@ -50,6 +50,13 @@ export const FILES_ZIP_MAX_BYTES = 200 * 1024 * 1024; // 200 MiB uncompressed
 // ORBIT_FILES_TEMP_TTL_SECONDS (604800), ORBIT_FILES_TOMBSTONE_HOURS (24),
 // ORBIT_FILES_LEGACY_GRACE_DAYS (14).
 export const FILES_TEMP_TTL_SECONDS = 604800;         // 7 days of inactivity for temp files
+// Addendum A.2 (2026-12-19 14:30 PT): an attestation alone must not allow eviction
+// forever. Expiry eligibility also requires a RECENT verification: the bridge's top
+// attestation row has verified_at >= now - ORBIT_FILES_DURABLE_FRESHNESS_SECONDS.
+// Default 72 h sits comfortably above the ~6 h bridge reconcile interval, so a
+// healthy bridge always refreshes before the window closes, while a disconnected
+// bridge stops being allowed to have files evicted after 3 days.
+export const FILES_DURABLE_FRESHNESS_SECONDS = 259200; // 72 hours
 export const FILES_TOMBSTONE_HOURS = 24;              // deleted metadata row lifetime (unreferenced)
 export const FILES_LEGACY_GRACE_DAYS = 14;            // extra grace when an operator applies retention to legacy files
 export const FILES_ACCESS_TOUCH_SECONDS = 3600;       // min interval for last_accessed_at writes

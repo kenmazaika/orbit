@@ -33,6 +33,7 @@ import { resolveBlobStore } from './blob-store.ts';
 import { releaseStaleReservations, releaseBlobBytes } from './storage-quota.ts';
 import {
   workReferenceSets, fileProtection, proposedClass, parseData,
+  durableFreshnessFrom,
   type ReferenceSets,
 } from './files-retention.ts';
 
@@ -67,6 +68,7 @@ export function gcLimitsFrom(env: any) {
   return {
     tempTtlSeconds: numEnv(env?.ORBIT_FILES_TEMP_TTL_SECONDS, FILES_TEMP_TTL_SECONDS),
     tombstoneHours: numEnv(env?.ORBIT_FILES_TOMBSTONE_HOURS, FILES_TOMBSTONE_HOURS),
+    durableFreshnessSeconds: durableFreshnessFrom(env),
   };
 }
 
@@ -103,7 +105,8 @@ async function collectBlobs(db: Db, env: any, opts: {
   const args: any[] = [];
   let wsClause = '';
   if (workspaceId) { wsClause = 'AND b.workspace_id = ?'; args.push(workspaceId); }
-  args.push(now, Math.min(Math.max(limit * 4, limit), 1000));
+  const freshCutoff = new Date(Date.parse(now) - durableFreshnessFrom(env) * 1000).toISOString();
+  args.push(now, freshCutoff, Math.min(Math.max(limit * 4, limit), 1000));
   const candidates = await all(db,
     `SELECT b.id, b.workspace_id, b.size, b.storage_key
        FROM obj_file_blobs b
@@ -114,8 +117,14 @@ async function collectBlobs(db: Db, env: any, opts: {
            WHERE v.blob_id = b.id AND v.workspace_id = b.workspace_id
              AND o.deleted_at IS NULL
              AND COALESCE(json_extract(o.data_json,'$.retention_state'),'') != 'expired'
+             -- Due temp files are collectable only when their attestation is FRESH
+             -- (Addendum A.2): a stale verification blocks eviction just like GC phase 2.
              AND NOT (o.retention_class = 'temp' AND o.durable_at IS NOT NULL
-                      AND o.expires_at IS NOT NULL AND o.expires_at <= ?)
+                      AND o.expires_at IS NOT NULL AND o.expires_at <= ?
+                      AND EXISTS (SELECT 1 FROM obj_file_durable d
+                                   WHERE d.workspace_id = o.workspace_id AND d.file_id = o.id
+                                     AND d.version_id = json_extract(o.data_json,'$.current_version_id')
+                                     AND d.verified_at >= ?))
         )
         -- Belt and braces: a version whose file is marked expired but never had a
         -- durable copy confirmed must keep its bytes (it cannot be re-retrieved).
@@ -247,15 +256,22 @@ export async function runFilesGc(db: Db, env: any, opts: {
   }
 
   // --- Phase 2: expire due temp files ---
+  // Expiry eligibility = temp + durable attestation + RECENT verification
+  // (Addendum A.2: verified_at within ORBIT_FILES_DURABLE_FRESHNESS_SECONDS).
+  const freshCutoff = new Date(nowMs - durableFreshnessFrom(env) * 1000).toISOString();
   const due = await all(db,
     `SELECT * FROM obj_objects
       WHERE kind = ? AND deleted_at IS NULL AND retention_class = 'temp'
         AND durable_at IS NOT NULL
         AND expires_at IS NOT NULL AND expires_at <= ?
         AND COALESCE(json_extract(data_json,'$.retention_state'),'') != 'expired'
+        AND EXISTS (SELECT 1 FROM obj_file_durable d
+                     WHERE d.workspace_id = obj_objects.workspace_id AND d.file_id = obj_objects.id
+                       AND d.version_id = json_extract(obj_objects.data_json,'$.current_version_id')
+                       AND d.verified_at >= ?)
         ${wsFilter}
       ORDER BY expires_at ASC LIMIT ?`,
-    FILE, now, ...wsArgs, limit);
+    FILE, now, freshCutoff, ...wsArgs, limit);
   for (const row of due) {
     const ws = String(row.workspace_id);
     touched.add(ws);

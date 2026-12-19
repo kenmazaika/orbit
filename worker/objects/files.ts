@@ -1316,6 +1316,30 @@ export async function attestDurableVersion(db: Db, principal: Principal, env: an
     }
   };
 
+  // Idempotent refresh (Addendum A.2): re-attesting the same sha updates
+  // verified_at (so the freshness gate keeps allowing eviction) and restarts the
+  // eviction clock, without adding a second row or rewriting durable_at (the
+  // first-attestation mirror) and without a second `file.durable` event.
+  const refreshAttestation = async (rec: Row) => {
+    await run(db,
+      `UPDATE obj_file_durable
+          SET verified_at = ?,
+              client_verified_at = COALESCE(?, client_verified_at),
+              bridge_label = COALESCE(?, bridge_label)
+        WHERE id = ? AND workspace_id = ?`,
+      at, clientVerifiedAt, bridgeLabel, rec.id, principal.workspaceId);
+    await recomputeFileRetention(db, principal.workspaceId, fileId, {
+      now: at, tempTtlSeconds: tempTtlFrom(env), activity: true,
+    });
+    await recordEvent(db, principal, {
+      objectId: fileId, type: 'file.durable_refreshed', actor: `bridge:${principal.id}`,
+      payload: {
+        file_id: fileId, version_id: versionId, sha256: submittedSha, bytes: submittedBytes,
+        bridge_label: bridgeLabel, job_id: job?.id || null, refreshed_at: at,
+      },
+    });
+  };
+
   const existing = await first(db,
     'SELECT * FROM obj_file_durable WHERE workspace_id = ? AND file_id = ? AND version_id = ?',
     principal.workspaceId, fileId, versionId);
@@ -1327,8 +1351,10 @@ export async function attestDurableVersion(db: Db, principal: Principal, env: an
       });
     }
     await completeJob();
+    await refreshAttestation(existing);
+    const refreshed = await first(db, 'SELECT * FROM obj_file_durable WHERE id = ? AND workspace_id = ?', existing.id, principal.workspaceId);
     const fresh = await rowById(db, principal.workspaceId, fileId, FILE);
-    return { durable: durableView(existing), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
+    return { durable: durableView(refreshed || existing), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
   }
 
   const durableId = newFileId('fdr');
@@ -1349,8 +1375,10 @@ export async function attestDurableVersion(db: Db, principal: Principal, env: an
       return fail('already_attested', 409, { file_id: fileId, version_id: versionId });
     }
     await completeJob();
+    await refreshAttestation(raced);
+    const refreshedRaced = await first(db, 'SELECT * FROM obj_file_durable WHERE id = ? AND workspace_id = ?', raced.id, principal.workspaceId);
     const fresh = await rowById(db, principal.workspaceId, fileId, FILE);
-    return { durable: durableView(raced), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
+    return { durable: durableView(refreshedRaced || raced), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
   }
 
   const data = dataOf(row);

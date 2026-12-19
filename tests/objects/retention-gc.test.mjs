@@ -635,6 +635,10 @@ test('legacy transition: pre-0026 rows never expire under GC; audit reports clas
   const again = await call('/migrate/files/retention/apply', { method: 'POST', body: { confirm: true } });
   assert.equal(again.json.applied, 0);
   const afterGrace = new Date(Date.parse(pdfRow.expires_at) + 1000).toISOString();
+  // A reconciling bridge refreshes verified_at inside the freshness window
+  // (Addendum A.2); a stale attestation would block eviction instead.
+  db.raw.prepare('UPDATE obj_file_durable SET verified_at = ? WHERE file_id = ?')
+    .run(new Date(Date.parse(afterGrace) - 3600 * 1000).toISOString(), pdf.file.id);
   const gc2 = await runFilesGc(db, env, { now: afterGrace });
   assert.equal(gc2.files_expired, 1);
   assert.equal(fileRow(db, pdf.file.id).data_json.includes('expired'), true);

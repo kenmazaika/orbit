@@ -15,6 +15,7 @@ import {
 } from './files-harness.mjs';
 import { runFilesGc } from '../../worker/objects/files-gc.ts';
 import { buildStorage } from '../../worker/objects/admin-storage.ts';
+import { retentionStateOf } from '../../worker/objects/files-retention.ts';
 
 function bytes(n, seed) {
   const out = new Uint8Array(n);
@@ -928,4 +929,108 @@ test('a fresh binary upload queues a persist job the bridge can download, hash a
   assert.equal(attest.status, 200, JSON.stringify(attest.json));
   assert.equal(rowOf(s.db, 'obj_file_jobs', job.id).state, 'done');
   assert.equal(attest.json.file.durable, true);
+});
+
+// -------------------------------------------------- freshness gate (A.2) ---
+
+test('freshness gate: a stale attestation blocks eviction past expires_at; re-attesting the same sha refreshes verified_at', async () => {
+  const s = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '3600' });
+  const folder = await mkFolder(s.call, 'Docs');
+  const payload = bytes(80, 30);
+  const f = await mkBinary(s.call, folder.id, 'report.pdf', payload, 'application/pdf');
+  await attestRow(s.call, s.db, f.file.id);
+
+  const stale = new Date(Date.now() - 80 * 3600 * 1000).toISOString();
+  s.db.raw.prepare('UPDATE obj_file_durable SET verified_at = ?, created_at = ? WHERE file_id = ?')
+    .run(stale, stale, f.file.id);
+  s.db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - 5000).toISOString(), f.file.id);
+
+  // Pure state helper: stale verification is not expiry-eligible; fresh is.
+  const row = rowOf(s.db, 'obj_objects', f.file.id);
+  assert.equal(retentionStateOf(row, Date.now(), { verifiedAt: stale, freshnessSeconds: 259200 }), 'active');
+  assert.equal(retentionStateOf(row, Date.now(), { verifiedAt: new Date().toISOString(), freshnessSeconds: 259200 }), 'expired');
+
+  // GC must NOT evict: stale verification (bridge not reconciling) blocks eviction.
+  const blocked = await runFilesGc(s.db, s.env, { now: new Date().toISOString() });
+  assert.equal(blocked.files_expired, 0);
+  assert.equal(blocked.blobs_deleted, 0);
+  assert.equal(count(s.db, 'obj_file_blobs'), 1);
+  assert.equal(s.blobs.blobs.size, 1);
+  assert.equal((await s.call(`/files/${f.file.id}/content`)).status, 200);
+  assert.equal((await s.call(`/files/${f.file.id}`)).json.file.state, 'active');
+
+  // Admin storage surfaces the freshness window and the stale count.
+  const storage = await buildStorage(s.db, s.env);
+  assert.equal(storage.install.durable_freshness_seconds, 259200);
+  assert.equal(storage.install.limits.durable_freshness_seconds, 259200);
+  assert.equal(storage.install.durable_stale_versions, 1);
+
+  // Re-attesting the same sha refreshes verified_at (idempotent: one row, one
+  // file.durable event, plus a file.durable_refreshed audit event).
+  const before = rowOf(s.db, 'obj_objects', f.file.id).durable_at;
+  const refresh = await attestRow(s.call, s.db, f.file.id);
+  assert.equal(refresh.duplicate, true);
+  assert.equal(count(s.db, 'obj_file_durable', 'WHERE file_id = ?', f.file.id), 1, 'no duplicate attestation row');
+  assert.equal(count(s.db, 'obj_events', "WHERE type = 'file.durable'"), 1, 'no duplicate file.durable event');
+  assert.equal(count(s.db, 'obj_events', "WHERE type = 'file.durable_refreshed'"), 1);
+  const durableRow = s.db.raw.prepare('SELECT * FROM obj_file_durable WHERE file_id = ?').get(f.file.id);
+  assert.ok(Date.parse(durableRow.verified_at) > Date.parse(stale), 'verified_at refreshed');
+  assert.ok(Date.now() - Date.parse(durableRow.verified_at) < 60_000);
+  assert.equal(refresh.durable.verified_at, durableRow.verified_at);
+  assert.equal(rowOf(s.db, 'obj_objects', f.file.id).durable_at, before, 'durable_at mirror unchanged on refresh');
+  // Refresh restarts the eviction clock.
+  assert.ok(Date.parse(rowOf(s.db, 'obj_objects', f.file.id).expires_at) > Date.now() + 3000 * 1000);
+  assert.equal((await buildStorage(s.db, s.env)).install.durable_stale_versions, 0);
+
+  // Once verified_at is fresh again, expiry can resume: pull expires_at past and GC evicts.
+  s.db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - 5000).toISOString(), f.file.id);
+  const summary = await runFilesGc(s.db, s.env, { now: new Date().toISOString() });
+  assert.equal(summary.files_expired, 1);
+  assert.equal(summary.blobs_deleted, 1);
+  const read = await s.call(`/files/${f.file.id}/content`);
+  assert.equal(read.status, 202);
+  assert.equal(read.json.error, 'rehydrating');
+});
+
+test('freshness window is configurable via ORBIT_FILES_DURABLE_FRESHNESS_SECONDS', async () => {
+  const s = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '3600', ORBIT_FILES_DURABLE_FRESHNESS_SECONDS: '60' });
+  const folder = await mkFolder(s.call, 'Docs');
+  const f = await mkBinary(s.call, folder.id, 'report.pdf', bytes(32, 31), 'application/pdf');
+  await attestRow(s.call, s.db, f.file.id);
+  s.db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - 5000).toISOString(), f.file.id);
+
+  // 120 s old > 60 s window → stale → eviction blocked.
+  const stale = new Date(Date.now() - 120_000).toISOString();
+  s.db.raw.prepare('UPDATE obj_file_durable SET verified_at = ? WHERE file_id = ?').run(stale, f.file.id);
+  assert.equal((await runFilesGc(s.db, s.env, { now: new Date().toISOString() })).files_expired, 0);
+  assert.equal((await buildStorage(s.db, s.env)).install.durable_freshness_seconds, 60);
+
+  // 30 s old < 60 s window → fresh → eviction proceeds.
+  const fresh = new Date(Date.now() - 30_000).toISOString();
+  s.db.raw.prepare('UPDATE obj_file_durable SET verified_at = ? WHERE file_id = ?').run(fresh, f.file.id);
+  const summary = await runFilesGc(s.db, s.env, { now: new Date().toISOString() });
+  assert.equal(summary.files_expired, 1);
+  assert.equal(summary.blobs_deleted, 1);
+});
+
+test('a bridge can re-fetch R2 bytes for an already-attested version (reconcile repair path) without a pending job', async () => {
+  const s = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '3600' });
+  const folder = await mkFolder(s.call, 'Docs');
+  const payload = bytes(56, 32);
+  const f = await mkBinary(s.call, folder.id, 'report.pdf', payload, 'application/pdf');
+  const persist = s.db.raw.prepare("SELECT id FROM obj_file_jobs WHERE file_id = ? AND kind = 'persist'").get(f.file.id);
+  await attestRow(s.call, s.db, f.file.id, { extra: { job_id: persist.id } });
+
+  // Persist job is done; no rehydrate job exists — the attestation alone permits the fetch.
+  assert.equal(count(s.db, 'obj_file_jobs', "WHERE file_id = ? AND kind IN ('persist','rehydrate') AND state IN ('pending','claimed')", f.file.id), 0);
+  const auth = bridge('ws_files');
+  const bytesResp = await s.call(`/bridge/files/${f.file.id}/versions/${f.version.id}/blob`, { auth });
+  assert.equal(bytesResp.status, 200);
+  assert.deepEqual([...bytesResp.buffer], [...payload]);
+  assert.equal(bytesResp.headers.get('x-orbit-sha256'), f.version.content_hash);
+  // A foreign workspace still sees nothing.
+  assert.equal((await s.call(`/bridge/files/${f.file.id}/versions/${f.version.id}/blob`, { auth: bridge(OTHER) })).status, 404);
 });

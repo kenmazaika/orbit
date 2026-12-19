@@ -8,6 +8,7 @@
 import { first, all, type Db } from './repo.ts';
 import { json } from './types.ts';
 import { limitsFrom } from './files.ts';
+import { durableFreshnessFrom } from './files-retention.ts';
 import { rateLimitWindowSum } from './rate-limit.ts';
 import { storageUsage, blobBytesSum } from './storage-quota.ts';
 
@@ -17,6 +18,8 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
   const now = opts.now ?? new Date().toISOString();
   const since24 = new Date(Date.parse(now) - 24 * 3600 * 1000).toISOString();
   const limits = limitsFrom(env);
+  const freshnessSeconds = durableFreshnessFrom(env);
+  const freshCutoff = new Date(Date.parse(now) - freshnessSeconds * 1000).toISOString();
   const install = await storageUsage(db, 'install', 'install');
 
   const blobTotals = await first(db,
@@ -27,6 +30,10 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
   // evicted-but-retrievable files, and the rehydration queue.
   const durableTotals = await first(db,
     `SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS bytes FROM obj_file_durable`);
+  // Addendum A.2: attestations whose verified_at is older than the freshness
+  // window are not expiry-eligible until the bridge re-verifies them.
+  const durableStale = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_file_durable WHERE verified_at < ?`, freshCutoff);
   const evictedTotals = await first(db,
     `SELECT COUNT(*) AS n FROM obj_objects o
       WHERE o.kind = 'orbit.file' AND o.deleted_at IS NULL
@@ -114,12 +121,15 @@ export async function buildStorage(db: Db, env: any, opts: { now?: string } = {}
         upload_per_min: limits.uploadInstallPerMin,
         requests_per_min: limits.requestsInstallPerMin,
         max_concurrent_uploads: limits.maxConcurrentUploads,
+        durable_freshness_seconds: freshnessSeconds,
       },
       uploads_24h: await rateLimitWindowSum(db, 'upload', now, 24),
       requests_24h: await rateLimitWindowSum(db, 'request', now, 24),
       // On-demand retrieval counters (ARCHITECTURE §10.1, C04).
       durable_attested_versions: Number(durableTotals?.n || 0),
       durable_bytes_attested: Number(durableTotals?.bytes || 0),
+      durable_stale_versions: Number(durableStale?.n || 0),
+      durable_freshness_seconds: freshnessSeconds,
       evicted_files: Number(evictedTotals?.n || 0),
       rehydration_queue: {
         pending: Number(rehydrateQueue?.pending || 0),

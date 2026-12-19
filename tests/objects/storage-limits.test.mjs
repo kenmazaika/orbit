@@ -654,6 +654,7 @@ test('GET /admin/storage reports installation + per-workspace counters, limits a
     upload_per_min: 77,
     requests_per_min: 333,
     max_concurrent_uploads: 3,
+    durable_freshness_seconds: 259200,
   });
   assert.equal(body.install.uploads_24h, 3);
   assert.ok(body.install.requests_24h >= 3);

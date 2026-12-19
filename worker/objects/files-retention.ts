@@ -19,6 +19,7 @@ import { first, all, run } from './repo.ts';
 import {
   KINDS, json,
   FILES_TEMP_TTL_SECONDS, FILES_ACCESS_TOUCH_SECONDS,
+  FILES_DURABLE_FRESHNESS_SECONDS,
 } from './types.ts';
 
 export type RetentionClass = 'temp' | 'authored' | 'artifact' | 'pinned' | 'legacy';
@@ -66,7 +67,7 @@ export function isAuthoredData(data: Record<string, any>): boolean {
  * unattested row with a stale/past expires_at (written before the gating or by
  * an un-plumbed call site) is never reported expired: R2 may hold the only copy.
  */
-export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?: boolean } = {}): 'deleted' | 'expired' | 'active' {
+export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?: boolean; verifiedAt?: string | null; freshnessSeconds?: number } = {}): 'deleted' | 'expired' | 'active' {
   if (!row) return 'active';
   if (row.deleted_at) return 'deleted';
   const data = parseData(row);
@@ -74,7 +75,15 @@ export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?:
   const durable = opts.durable !== undefined ? Boolean(opts.durable) : Boolean(row.durable_at);
   if (row.retention_class === 'temp' && row.expires_at && durable) {
     const exp = Date.parse(row.expires_at);
-    if (Number.isFinite(exp) && exp <= nowMs) return 'expired';
+    if (Number.isFinite(exp) && exp <= nowMs) {
+      // Freshness gate (Addendum A.2): a stale verification is NOT expiry-eligible,
+      // even when expires_at has passed. Callers that know verified_at pass it.
+      if (opts.verifiedAt !== undefined) {
+        const window = opts.freshnessSeconds ?? FILES_DURABLE_FRESHNESS_SECONDS;
+        if (!isVerificationFresh(opts.verifiedAt, nowMs, window)) return 'active';
+      }
+      return 'expired';
+    }
   }
   return 'active';
 }
@@ -186,6 +195,18 @@ export function expiresAtFor(cls: RetentionClass, nowIso: string, ttlSeconds: nu
 export function tempTtlFrom(env: any): number {
   const n = Number(env?.ORBIT_FILES_TEMP_TTL_SECONDS);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : FILES_TEMP_TTL_SECONDS;
+}
+
+/** Freshness window for a durable attestation's verified_at (Addendum A.2). */
+export function durableFreshnessFrom(env: any): number {
+  const n = Number(env?.ORBIT_FILES_DURABLE_FRESHNESS_SECONDS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : FILES_DURABLE_FRESHNESS_SECONDS;
+}
+
+export function isVerificationFresh(verifiedAt: string | null | undefined, nowMs: number, freshnessSeconds: number): boolean {
+  const t = Date.parse(String(verifiedAt || ''));
+  if (!Number.isFinite(t)) return false;
+  return nowMs - t <= Math.max(1, freshnessSeconds) * 1000;
 }
 
 /**

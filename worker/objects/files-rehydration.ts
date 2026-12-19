@@ -671,7 +671,15 @@ export async function getBridgeBlob(db: Db, env: any, principal: Principal, file
         AND state IN ('pending', 'claimed')
       LIMIT 1`,
     principal.workspaceId, fileId, versionId);
-  if (!job) return fail('no_job', 409, { file_id: fileId, version_id: versionId });
+  if (!job) {
+    // Reconcile repair (Addendum A.1): a bridge that already attested this exact
+    // version may re-fetch R2 bytes to repair/verify its durable copy without a
+    // pending job. Any other version still needs an outstanding job.
+    const durable = await first(db,
+      'SELECT id FROM obj_file_durable WHERE workspace_id = ? AND file_id = ? AND version_id = ?',
+      principal.workspaceId, fileId, versionId);
+    if (!durable) return fail('no_job', 409, { file_id: fileId, version_id: versionId });
+  }
   if (Number(version.text) === 1 || version.text === true) return fail('not_binary', 409);
   const bytes = await readVersionBytesFor(db, env, principal.workspaceId, version);
   if (bytes === null) return fail('content_unavailable', 410, { file_id: fileId, version_id: versionId });

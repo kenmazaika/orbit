@@ -8,7 +8,9 @@ personal Hermes / OpenClaw agents.
   `orb_admin_test_…`), scope `admin:analytics:read`, issued only by the operator
   CLI (`scripts/admin-keys.mjs` in the hosted overlay). Workspace keys
   (`orb_live_…` / `orb_integration_…`) and human sessions get `403 admin_required`.
-- Surface: `GET /api/v1/admin/kpis`, `GET /api/v1/admin/insights`. Any non-GET
+- Surface: `GET /api/v1/admin/kpis`, `GET /api/v1/admin/insights`,
+  `GET /api/v1/admin/storage` (operational storage counters, G09),
+  `GET /api/v1/admin/keys` (key metadata). Any non-GET
   on `/api/v1/admin/*` is `405 method_not_allowed`.
 - Headers: `content-type: application/json; charset=utf-8`,
   `cache-control: no-store`.
@@ -152,6 +154,53 @@ extrapolate history.
 `method`: a dispatch counts as followed up when its workspace has any human inbox
 execution, artifact revision, Work session or file upload in the 7 days after
 publication. It is not per-user read state.
+
+## GET /api/v1/admin/storage
+
+Operational storage counters for the safeguards in
+[`objects/storage-limits.md`](objects/storage-limits.md). Read-only, no file
+content, no titles or emails; workspace ids appear here (they are needed as
+operational counters) but never in `/kpis` or `/insights`.
+
+```jsonc
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-19T17:00:00.000Z",
+  "install": {
+    "bytes_used": 123456789, "bytes_reserved": 0, "inflight_uploads": 0,
+    "blob_count": 42, "file_count": 57,
+    "bytes_blobs_sum": 123456789,          // cross-check: SUM(obj_file_blobs.size)
+    "quota_bytes": 10737418240,
+    "limits": { "max_file_bytes": 26214400, "workspace_quota_bytes": 2147483648,
+                "upload_per_min": 120, "requests_per_min": 600,
+                "max_concurrent_uploads": 4 },
+    "uploads_24h": 18, "requests_24h": 640,
+    "gc": { "last_run_at": null, "last_summary": null }
+  },
+  "workspaces": [
+    { "workspace_id": "ws_…", "bytes_used": 1048576, "bytes_reserved": 0,
+      "inflight_uploads": 0, "blob_count": 3, "file_count": 5,
+      "quota_bytes": 2147483648 }
+  ]
+}
+```
+
+- `bytes_used` / `bytes_reserved` / `inflight_uploads` come from
+  `obj_storage_usage` (the concurrency-safe counters the upload path reserves
+  against). `bytes_blobs_sum` is `SUM(obj_file_blobs.size)` — the two should
+  agree; a difference means counter drift was detected.
+- `uploads_24h` / `requests_24h` sum the installation-wide `obj_rate_limits`
+  windows for the last 24 h (0 when the table is absent, e.g. a core-only
+  install).
+- `gc` mirrors `obj_meta` key `gc:last_run`, written by the hourly GC sweep
+  (G10): `{ at, workspaces, blobs_deleted, bytes_freed, files_expired,
+  reservations_released, tombstones_deleted, rate_limits_pruned }`. Null until the
+  first sweep runs.
+- `workspaces` is ordered by `bytes_used DESC` and capped at 200 rows; the
+  `limits` block carries the installation-wide values
+  (`ORBIT_FILES_RATE_UPLOAD_INSTALL_PER_MIN`,
+  `ORBIT_FILES_RATE_REQUESTS_INSTALL_PER_MIN`), per-workspace rates are in
+  `docs/objects/storage-limits.md`.
 
 ## Classification caveats
 

@@ -16,19 +16,20 @@ import { typeInfoFor } from './file-types.ts';
 import { zipStream } from './zip.ts';
 import { first, run } from './repo.ts';
 import { nowIso, json } from './types.ts';
+import { checkFilesRateLimit } from './rate-limit.ts';
 import { handleArtifactFilesApi, handleFilesMigrateApi } from './files-artifacts-api.ts';
 import { findWorkSession, recordWorkOutputs } from './work.ts';
 
 type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
-function jsonResponse(data: any, status = 200) {
+function jsonResponse(data: any, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
-    status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
   });
 }
 
-const err = (code: string, status = 400, extra: Record<string, any> = {}) =>
-  jsonResponse({ error: code, ...extra }, status);
+const err = (code: string, status = 400, extra: Record<string, any> = {}, headers: Record<string, string> = {}) =>
+  jsonResponse({ error: code, ...extra }, status, headers);
 
 function failResponse(e: FilesError) {
   return err(e.error, e.status, e.extra || {});
@@ -84,6 +85,22 @@ export async function handleFilesApi(
     if (!canReadFiles(principal)) return err('insufficient_scope', 403, { need: 'files:read' });
   } else if (!canWriteFiles(principal)) {
     return err('insufficient_scope', 403, { need: 'files:write' });
+  }
+
+  // Durable fixed-window rate limits (ARCHITECTURE §4.5) for every /files and
+  // /folders call, human and agent alike, before any body parsing. The request
+  // bucket bounds total request volume; the upload bucket additionally bounds
+  // POST /files and PUT /files/:id/content (one Class A PutObject each).
+  const limits = limitsFrom(env);
+  const rl = await checkFilesRateLimit(db, {
+    uploadPerMin: limits.uploadPerMin,
+    uploadInstallPerMin: limits.uploadInstallPerMin,
+    requestsPerMin: limits.requestsPerMin,
+    requestsInstallPerMin: limits.requestsInstallPerMin,
+  }, principal.workspaceId, { method, route }, nowIso());
+  if (rl.limited) {
+    return err('rate_limited', 429, { bucket: rl.bucket, retry_after: rl.retry_after },
+      { 'retry-after': String(rl.retry_after) });
   }
 
   // ------------------------------------------------------------- folders ---

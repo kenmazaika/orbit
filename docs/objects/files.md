@@ -50,8 +50,13 @@ double. With neither bound, binary writes fail closed with
 `503 {error:'storage_unavailable'}` — there is no D1 fallback.
 
 Limits (overridable by env): 25 MiB/file (`ORBIT_FILES_MAX_BYTES`), 1 MiB inline
-text, 2 GiB/workspace quota (`ORBIT_FILES_WORKSPACE_QUOTA`), ZIP 200 entries /
-200 MiB.
+text, 2 GiB/workspace quota (`ORBIT_FILES_WORKSPACE_QUOTA`), 10 GiB/installation
+(`ORBIT_FILES_INSTALL_QUOTA`), upload + request rate limits
+(`ORBIT_FILES_RATE_*`), 4 concurrent uploads/workspace
+(`ORBIT_FILES_MAX_CONCURRENT_UPLOADS`), ZIP 200 entries / 200 MiB. Quotas are
+enforced server-side with concurrency-safe reservations; see
+[`storage-limits.md`](storage-limits.md) for defaults, how to change them,
+pricing citations and the bypass analysis.
 
 ## Auth / scopes
 
@@ -100,7 +105,9 @@ same-origin CSRF rule.
 Errors use `{error, ...extra}`: `bad_json`, `bad_request`, `invalid_name`,
 `invalid_path`, `name_taken`, `not_found`, `folder_not_found`, `not_text`,
 `is_text`, `not_folder`, `cycle`, `not_empty`, `file_too_large`,
-`content_too_large`, `quota_exceeded`, `zip_too_large`, `unsupported_type`,
+`content_too_large`, `quota_exceeded` (with `scope: 'workspace'|'install'`),
+`too_many_concurrent_uploads`, `rate_limited` (with `bucket` + `Retry-After`),
+`zip_too_large`, `unsupported_type`,
 `empty_file`, `precondition_required`, `conflict`, `file_in_use`, `ambiguous`,
 `storage_unavailable`, `insufficient_scope`.
 

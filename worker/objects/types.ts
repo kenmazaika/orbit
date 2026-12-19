@@ -31,11 +31,19 @@ export const KINDS = Object.freeze({
 // resolve) keep working because they are ordinary rows.
 export const FILES_ONLY_KINDS = Object.freeze([KINDS.folder, KINDS.file]);
 
-// Files limits (ARCHITECTURE.md D11). Env vars override in production:
-// ORBIT_FILES_MAX_BYTES, ORBIT_FILES_WORKSPACE_QUOTA.
+// Files limits (ARCHITECTURE.md D10, §4.2). Env vars override in production:
+// ORBIT_FILES_MAX_BYTES, ORBIT_FILES_WORKSPACE_QUOTA, ORBIT_FILES_INSTALL_QUOTA,
+// ORBIT_FILES_RATE_*, ORBIT_FILES_MAX_CONCURRENT_UPLOADS, ORBIT_FILES_RESERVATION_TTL_SECONDS.
 export const FILES_MAX_BYTES = 25 * 1024 * 1024;      // 25 MiB per file
 export const FILES_TEXT_MAX = 1024 * 1024;            // 1 MiB inline text body
 export const FILES_QUOTA = 2 * 1024 * 1024 * 1024;    // 2 GiB live bytes per workspace
+export const FILES_INSTALL_QUOTA = 10 * 1024 * 1024 * 1024; // 10 GiB across the installation (R2 free tier)
+export const FILES_RATE_UPLOAD_PER_MIN = 30;          // upload requests per workspace per minute
+export const FILES_RATE_UPLOAD_INSTALL_PER_MIN = 120; // upload requests installation-wide per minute
+export const FILES_RATE_REQUESTS_PER_MIN = 120;       // all /files,/folders requests per workspace per minute
+export const FILES_RATE_REQUESTS_INSTALL_PER_MIN = 600; // all /files,/folders requests installation-wide per minute
+export const FILES_MAX_CONCURRENT_UPLOADS = 4;        // in-flight uploads per workspace
+export const FILES_RESERVATION_TTL_SECONDS = 120;     // stale upload reservation release
 export const FILES_ZIP_MAX_ENTRIES = 200;
 export const FILES_ZIP_MAX_BYTES = 200 * 1024 * 1024; // 200 MiB uncompressed
 

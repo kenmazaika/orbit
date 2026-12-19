@@ -57,24 +57,36 @@ export function makeDbAt(path) {
 }
 
 export function wrapDb(raw) {
+  const runSync = (sql, args) => {
+    const info = raw.prepare(sql).run(...normalize(args));
+    return { meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
+  };
   const wrap = (sql, args = []) => ({
     async first() { return raw.prepare(sql).get(...normalize(args)) ?? null; },
     async all() { return { results: raw.prepare(sql).all(...normalize(args)) }; },
-    async run() {
-      const info = raw.prepare(sql).run(...normalize(args));
-      return { meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
-    },
+    async run() { return runSync(sql, args); },
     bind(...more) { return wrap(sql, more); },
+    // Synchronous variant used by batch(): D1 runs a batch as one transaction
+    // with no other request's statements interleaved, so the shim must not yield
+    // between the statements of a batch either.
+    _runSync() { return runSync(sql, args); },
   });
   return {
     prepare(sql) { return wrap(sql); },
     // D1 batches are transactional: one failing statement rolls the whole batch
     // back. Mirror that here, or a test cannot prove that two rows commit together.
+    // The loop is synchronous (no `await` between statements) so concurrent
+    // requests cannot interleave inside a batch, matching D1's serialisation.
     async batch(statements) {
       const out = [];
       raw.exec('BEGIN');
       try {
-        for (const s of statements) out.push(await s.run());
+        for (const s of statements) {
+          // Statements prepared by this shim run synchronously (no yield inside
+          // the transaction); a foreign statement object still works via run().
+          if (typeof s?._runSync === 'function') out.push(s._runSync());
+          else out.push(await s.run());
+        }
         raw.exec('COMMIT');
         return out;
       } catch (error) {

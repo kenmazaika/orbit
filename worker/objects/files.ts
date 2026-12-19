@@ -7,7 +7,11 @@
 
 import { first, all, run, batch, stmt, type Db } from './repo.ts';
 import {
-  KINDS, FILES_MAX_BYTES, FILES_TEXT_MAX, FILES_QUOTA, FILES_ZIP_MAX_ENTRIES, FILES_ZIP_MAX_BYTES,
+  KINDS, FILES_MAX_BYTES, FILES_TEXT_MAX, FILES_QUOTA, FILES_INSTALL_QUOTA,
+  FILES_RATE_UPLOAD_PER_MIN, FILES_RATE_UPLOAD_INSTALL_PER_MIN,
+  FILES_RATE_REQUESTS_PER_MIN, FILES_RATE_REQUESTS_INSTALL_PER_MIN,
+  FILES_MAX_CONCURRENT_UPLOADS, FILES_RESERVATION_TTL_SECONDS,
+  FILES_ZIP_MAX_ENTRIES, FILES_ZIP_MAX_BYTES,
   nowIso, json,
 } from './types.ts';
 import { recordEvent, assetBytes, type Principal } from './service.ts';
@@ -16,6 +20,9 @@ import {
   type FileKind,
 } from './file-types.ts';
 import { resolveBlobStore, blobStorageKey, blobStorageKind, putBlobOnce } from './blob-store.ts';
+import {
+  reserveUpload, commitUploadReservation, releaseUploadReservation, storageUsage,
+} from './storage-quota.ts';
 import { pinnedWorkInputVersions } from './work-inputs.ts';
 
 const FOLDER = KINDS.folder;
@@ -41,12 +48,23 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 export function limitsFrom(env: any) {
+  const num = (value: any, fallback: number) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  };
   const maxBytes = Number(env?.ORBIT_FILES_MAX_BYTES);
   const quota = Number(env?.ORBIT_FILES_WORKSPACE_QUOTA);
   return {
     maxBytes: Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : FILES_MAX_BYTES,
     textMax: FILES_TEXT_MAX,
     quota: Number.isFinite(quota) && quota > 0 ? quota : FILES_QUOTA,
+    installQuota: num(env?.ORBIT_FILES_INSTALL_QUOTA, FILES_INSTALL_QUOTA),
+    uploadPerMin: num(env?.ORBIT_FILES_RATE_UPLOAD_PER_MIN, FILES_RATE_UPLOAD_PER_MIN),
+    uploadInstallPerMin: num(env?.ORBIT_FILES_RATE_UPLOAD_INSTALL_PER_MIN, FILES_RATE_UPLOAD_INSTALL_PER_MIN),
+    requestsPerMin: num(env?.ORBIT_FILES_RATE_REQUESTS_PER_MIN, FILES_RATE_REQUESTS_PER_MIN),
+    requestsInstallPerMin: num(env?.ORBIT_FILES_RATE_REQUESTS_INSTALL_PER_MIN, FILES_RATE_REQUESTS_INSTALL_PER_MIN),
+    maxConcurrentUploads: num(env?.ORBIT_FILES_MAX_CONCURRENT_UPLOADS, FILES_MAX_CONCURRENT_UPLOADS),
+    reservationTtlSeconds: num(env?.ORBIT_FILES_RESERVATION_TTL_SECONDS, FILES_RESERVATION_TTL_SECONDS),
   };
 }
 
@@ -769,48 +787,93 @@ export async function createTextFile(db: Db, principal: Principal, input: {
 async function putBlob(db: Db, principal: Principal, env: any, bytes: Uint8Array, mime: string):
   Promise<{ blobId: string; storageKey: string } | FilesError> {
   const hash = await sha256Hex(bytes);
+  // Content-addressed dedupe short-circuit: identical bytes already stored in
+  // this workspace cost no new blob, so no reservation and no quota charge.
   const existing = await first(db,
     'SELECT * FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?', principal.workspaceId, hash);
   if (existing) return { blobId: existing.id, storageKey: existing.storage_key };
   const limits = limitsFrom(env);
-  const used = await workspaceUsage(db, principal);
-  if (used + bytes.length > limits.quota) {
-    return fail('quota_exceeded', 429, { limit: limits.quota, used });
-  }
   const store = resolveBlobStore(env);
   if (!store) return fail('storage_unavailable', 503);
   const key = blobStorageKey(principal.workspaceId, hash);
-  // A concurrent first-time upload of the same bytes writes the same key; R2
-  // rejects the overlapping put with 10058 (D1-R). putBlobOnce treats that as
-  // success only once the object exists with these exact bytes.
-  const stored = await putBlobOnce(store, key, bytes, mime, hash);
-  if (stored === 'failed') return fail('storage_unavailable', 503, { retryable: true });
-  const blobId = newFileId('blob');
-  const at = nowIso();
-  // Insert-or-share: two first-time uploads of the same bytes can both miss the
-  // SELECT above and reach here. obj_file_blobs is UNIQUE(workspace_id, sha256),
-  // so the loser of that race shares the winner's row instead of throwing (D1).
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const inserted = await run(db,
-      `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(workspace_id, sha256) DO NOTHING`,
-      blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
-    if (Number(inserted?.meta?.changes ?? 1) > 0) return { blobId, storageKey: key };
-    const winner = await first(db,
-      'SELECT id, storage_key FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?',
-      principal.workspaceId, hash);
-    if (winner) return { blobId: winner.id, storageKey: winner.storage_key };
+
+  // Reserve quota + a concurrency slot atomically (ARCHITECTURE §4.4) before
+  // touching R2, so parallel uploads cannot overshoot the workspace or
+  // installation quota together.
+  const reserved = await reserveUpload(db, {
+    workspaceId: principal.workspaceId,
+    principalId: principal.id,
+    bytes: bytes.length,
+    sha256: hash,
+    storageKey: key,
+    limits,
+    now: nowIso(),
+  });
+  if (!reserved.ok) return fail(reserved.error.error, reserved.error.status, reserved.error.extra);
+  const resv = reserved.reservation;
+
+  let blobInserted = false;
+  try {
+    // A concurrent first-time upload of the same bytes writes the same key; R2
+    // rejects the overlapping put with 10058 (D1-R). putBlobOnce treats that as
+    // success only once the object exists with these exact bytes.
+    const stored = await putBlobOnce(store, key, bytes, mime, hash);
+    if (stored === 'failed') {
+      await releaseUploadReservation(db, resv.id, nowIso());
+      return fail('storage_unavailable', 503, { retryable: true });
+    }
+    const blobId = newFileId('blob');
+    const at = nowIso();
+    // Insert-or-share: two first-time uploads of the same bytes can both miss the
+    // SELECT above and reach here. obj_file_blobs is UNIQUE(workspace_id, sha256),
+    // so the loser of that race shares the winner's row instead of throwing
+    // (D1) — and releases its own reservation instead of charging the bytes twice.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const inserted = await run(db,
+        `INSERT INTO obj_file_blobs (id, workspace_id, sha256, size, mime, storage, storage_key, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace_id, sha256) DO NOTHING`,
+        blobId, principal.workspaceId, hash, bytes.length, mime, blobStorageKind(env), key, at);
+      if (Number(inserted?.meta?.changes ?? 1) > 0) {
+        blobInserted = true;
+        // Commit moves the reserved bytes into bytes_used (idempotent).
+        await commitUploadReservation(db, resv, nowIso());
+        return { blobId, storageKey: key };
+      }
+      const winner = await first(db,
+        'SELECT id, storage_key FROM obj_file_blobs WHERE workspace_id = ? AND sha256 = ?',
+        principal.workspaceId, hash);
+      if (winner) {
+        // The winner's bytes are already charged; this upload shares them.
+        await releaseUploadReservation(db, resv.id, nowIso());
+        return { blobId: winner.id, storageKey: winner.storage_key };
+      }
+    }
+    // The row neither stayed ours nor became readable: report rather than hand
+    // back a blob id that no version can resolve.
+    await releaseUploadReservation(db, resv.id, nowIso());
+    return fail('blob_conflict', 500, { retryable: true });
+  } catch (error) {
+    // Any exception after the reservation is taken must not leak accounting:
+    // commit if our blob row landed, otherwise release the reservation.
+    if (blobInserted) await commitUploadReservation(db, resv, nowIso()).catch(() => {});
+    else await releaseUploadReservation(db, resv.id, nowIso()).catch(() => {});
+    throw error;
   }
-  // The row neither stayed ours nor became readable: report rather than hand
-  // back a blob id that no version can resolve.
-  return fail('blob_conflict', 500, { retryable: true });
 }
 
 export async function workspaceUsage(db: Db, principal: Principal): Promise<number> {
+  // Counters in obj_storage_usage are the source of truth (seeded in 0026 from
+  // obj_file_blobs). Fall back to the blob table only when the counter row has
+  // never been written (an install that skipped the 0026 seed).
+  const usage = await storageUsage(db, 'workspace', principal.workspaceId);
   const row = await first(db,
+    'SELECT bytes_used FROM obj_storage_usage WHERE scope_type = ? AND scope_id = ?',
+    'workspace', principal.workspaceId);
+  if (row) return usage.bytes_used;
+  const sum = await first(db,
     'SELECT COALESCE(SUM(size), 0) AS used FROM obj_file_blobs WHERE workspace_id = ?', principal.workspaceId);
-  return row ? Number(row.used) : 0;
+  return sum ? Number(sum.used) : 0;
 }
 
 export async function createBinaryFile(db: Db, principal: Principal, env: any, input: {

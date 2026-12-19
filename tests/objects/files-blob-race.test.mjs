@@ -23,7 +23,10 @@ function freshBytes(round) {
 }
 
 test('concurrent first-time identical uploads all return 201 and share one blob', async () => {
-  const { db, call } = await stack();
+  // Concurrency for the blob-row race: 8 in-flight uploads in one workspace.
+  // The per-workspace concurrent-upload limiter (default 4) has its own suite
+  // (storage-limits.test.mjs); this suite isolates the duplicate-row race.
+  const { db, call } = await stack({ ORBIT_FILES_MAX_CONCURRENT_UPLOADS: '16' });
   for (let round = 1; round <= 4; round += 1) {
     const folder = await mkFolder(call, `Race ${round}`);
     const bytes = freshBytes(round);
@@ -123,7 +126,10 @@ test('concurrent first-time uploads survive an R2 10058 concurrent-put rejection
       }
     },
   };
-  const { db, call } = await stack({ ORBIT_FILES_BLOB_STORE: store });
+  const { db, call } = await stack({
+    ORBIT_FILES_BLOB_STORE: store,
+    ORBIT_FILES_MAX_CONCURRENT_UPLOADS: '16',
+  });
   const folder = await mkFolder(call, 'R2 10058 race');
   const bytes = freshBytes(99);
   const results = await Promise.all(Array.from({ length: N }, (_, i) =>

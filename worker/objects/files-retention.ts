@@ -20,6 +20,8 @@ import {
   KINDS, json,
   FILES_TEMP_TTL_SECONDS, FILES_ACCESS_TOUCH_SECONDS,
   FILES_DURABLE_FRESHNESS_SECONDS,
+  FILES_PENDING_MAX_DAYS, FILES_PENDING_WARN_DAYS, FILES_PENDING_FINAL_WARN_DAYS,
+  FILES_PENDING_POLICY_STARTED_AT,
 } from './types.ts';
 
 export type RetentionClass = 'temp' | 'authored' | 'artifact' | 'pinned' | 'legacy';
@@ -42,6 +44,10 @@ export type ReferenceSets = {
   liveFileIds: Set<string>;
   liveVersionIds: Set<string>;
   liveSessionIds: Set<string>;
+  // Protected dependencies (C05B): file ids mentioned by a live authored document
+  // or a live artifact revision (e.g. an embedded `/api/v1/files/<id>/content`
+  // link). Such a file is never pending-expired.
+  dependencyFileIds: Set<string>;
 };
 
 export type FileProtection = {
@@ -50,6 +56,7 @@ export type FileProtection = {
   authored: boolean;        // inline text/markdown/data content
   pinned: boolean;          // recorded Work input (manifest pins file or version)
   liveWork: boolean;        // used/produced by a live Work session
+  dependency: boolean;      // referenced by a live authored doc / artifact revision / pinned item / work manifest
 };
 
 export function parseData(row: any): Record<string, any> {
@@ -62,18 +69,29 @@ export function isAuthoredData(data: Record<string, any>): boolean {
 
 /**
  * Derived lifecycle state of a file row: deleted > expired > active.
- * A temp file whose expires_at has passed is expired even before GC sweeps it —
- * but ONLY once its version is durable-attested (obj_objects.durable_at). An
- * unattested row with a stale/past expires_at (written before the gating or by
- * an un-plumbed call site) is never reported expired: R2 may hold the only copy.
+ *
+ * Two independent expiry paths, both only for `retention_class = 'temp'`:
+ *  1. ATTESTED (durable_at set): expires_at has passed AND the attestation is fresh
+ *     (Addendum A.2 freshness gate). An unattested row with a stale/past expires_at
+ *     (written before the gating or by an un-plumbed call site) is never reported
+ *     expired by this path: R2 may hold the only copy.
+ *  2. PENDING TRANSFER (durable_at NULL, C05B): the transfer was never confirmed by
+ *     an agent's durable copy. Past `pending_deadline = max(created_at,
+ *     policy_start) + max_retention` the row reads expired (GC sweeps it and collects
+ *     the blob). This keeps an unattested file from accumulating in R2 forever when
+ *     an agent is disconnected, uninstalled, or never configured. Legacy rows
+ *     (retention_class IS NULL) are never subject to this rule.
  */
-export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?: boolean; verifiedAt?: string | null; freshnessSeconds?: number } = {}): 'deleted' | 'expired' | 'active' {
+export function retentionStateOf(row: any, nowMs = Date.now(), opts: {
+  durable?: boolean; verifiedAt?: string | null; freshnessSeconds?: number;
+  pending?: PendingRetentionConfig;
+} = {}): 'deleted' | 'expired' | 'active' {
   if (!row) return 'active';
   if (row.deleted_at) return 'deleted';
   const data = parseData(row);
   if (data.retention_state === 'expired' || row.status === 'expired') return 'expired';
   const durable = opts.durable !== undefined ? Boolean(opts.durable) : Boolean(row.durable_at);
-  if (row.retention_class === 'temp' && row.expires_at && durable) {
+  if (row.retention_class === 'temp' && durable && row.expires_at) {
     const exp = Date.parse(row.expires_at);
     if (Number.isFinite(exp) && exp <= nowMs) {
       // Freshness gate (Addendum A.2): a stale verification is NOT expiry-eligible,
@@ -85,11 +103,132 @@ export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?:
       return 'expired';
     }
   }
+  if (row.retention_class === 'temp' && !durable) {
+    const cfg = opts.pending || pendingRetentionFrom(null);
+    if (nowMs >= pendingDeadlineMs(row, cfg)) return 'expired';
+  }
   return 'active';
 }
 
 export function isExpiredRow(row: any, nowMs = Date.now()): boolean {
   return retentionStateOf(row, nowMs) === 'expired';
+}
+
+// ------------------------------------------------- pending-transfer retention ---
+// C05B: configurable maximum retention for UNATTESTED temporary transfers.
+
+export type PendingRetentionConfig = {
+  max_days: number;
+  max_seconds: number;
+  warn_days: number;
+  warn_seconds: number;
+  final_warn_days: number;
+  final_warn_seconds: number;
+  policy_started_at: string;
+  policy_started_at_ms: number;
+};
+
+function finiteNumber(value: any): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Non-negative number allowed (0 disables a warning stage), invalid → fallback. */
+function numEnvAllowZero(value: any, fallback: number): number {
+  const n = finiteNumber(value);
+  return n === null || n < 0 ? fallback : n;
+}
+
+/**
+ * Pending-transfer config from env:
+ *   ORBIT_FILES_PENDING_MAX_DAYS (default 30) — max retention for pending transfers
+ *   ORBIT_FILES_PENDING_MAX_SECONDS — accelerated-test override for the max retention
+ *   ORBIT_FILES_PENDING_WARN_DAYS (default 7) — first Inbox warning window
+ *   ORBIT_FILES_PENDING_FINAL_WARN_DAYS (default 1; 0 disables) — optional final warning
+ *   ORBIT_FILES_PENDING_WARN_SECONDS / ORBIT_FILES_PENDING_FINAL_WARN_SECONDS —
+ *     accelerated-test overrides for the warning windows
+ *   ORBIT_FILES_PENDING_POLICY_STARTED_AT — prospective policy effective timestamp
+ */
+export function pendingRetentionFrom(env: any): PendingRetentionConfig {
+  const maxDaysEnv = finiteNumber(env?.ORBIT_FILES_PENDING_MAX_DAYS);
+  const maxDays = maxDaysEnv !== null && maxDaysEnv > 0 ? maxDaysEnv : FILES_PENDING_MAX_DAYS;
+  const maxSecondsEnv = finiteNumber(env?.ORBIT_FILES_PENDING_MAX_SECONDS);
+  const maxSeconds = maxSecondsEnv !== null && maxSecondsEnv > 0 ? maxSecondsEnv : maxDays * 86400;
+  const warnDays = numEnvAllowZero(env?.ORBIT_FILES_PENDING_WARN_DAYS, FILES_PENDING_WARN_DAYS);
+  const warnSecondsEnv = finiteNumber(env?.ORBIT_FILES_PENDING_WARN_SECONDS);
+  const warnSeconds = warnSecondsEnv !== null && warnSecondsEnv >= 0 ? warnSecondsEnv : warnDays * 86400;
+  const finalDays = numEnvAllowZero(env?.ORBIT_FILES_PENDING_FINAL_WARN_DAYS, FILES_PENDING_FINAL_WARN_DAYS);
+  const finalSecondsEnv = finiteNumber(env?.ORBIT_FILES_PENDING_FINAL_WARN_SECONDS);
+  const finalSeconds = finalSecondsEnv !== null && finalSecondsEnv >= 0 ? finalSecondsEnv : finalDays * 86400;
+  const startedRaw = env?.ORBIT_FILES_PENDING_POLICY_STARTED_AT;
+  let startedAt = String(startedRaw || '').trim() || FILES_PENDING_POLICY_STARTED_AT;
+  let startedMs = Date.parse(startedAt);
+  if (!Number.isFinite(startedMs)) {
+    startedAt = FILES_PENDING_POLICY_STARTED_AT;
+    startedMs = Date.parse(startedAt);
+  }
+  return {
+    max_days: maxDays,
+    max_seconds: maxSeconds,
+    warn_days: warnDays,
+    warn_seconds: warnSeconds,
+    final_warn_days: finalDays,
+    final_warn_seconds: finalSeconds,
+    policy_started_at: new Date(startedMs).toISOString(),
+    policy_started_at_ms: startedMs,
+  };
+}
+
+/**
+ * Pending deadline (epoch ms) for an unattested temp row:
+ *   max(created_at, policy_started_at) + max_retention
+ * Using the later of the two means a row created before the policy took effect gets
+ * the FULL notice window starting at cutover (nothing pre-existing is immediately due).
+ */
+export function pendingDeadlineMs(row: any, cfg: PendingRetentionConfig = pendingRetentionFrom(null)): number {
+  const created = Date.parse(String(row?.created_at || ''));
+  const base = Math.max(Number.isFinite(created) ? created : 0, cfg.policy_started_at_ms);
+  return base + cfg.max_seconds * 1000;
+}
+
+export function pendingDeadlineIso(row: any, cfg: PendingRetentionConfig = pendingRetentionFrom(null)): string {
+  return new Date(pendingDeadlineMs(row, cfg)).toISOString();
+}
+
+/** True when this row is an unattested live temp row subject to pending retention. */
+export function isPendingTransferRow(row: any): boolean {
+  if (!row) return false;
+  if (row.deleted_at) return false;
+  if (row.retention_class !== 'temp') return false;
+  if (row.durable_at) return false;
+  const data = parseData(row);
+  if (data.retention_state === 'expired' || row.status === 'expired') return false;
+  return true;
+}
+
+/** Human-readable policy stated at upload time and in the Inbox warning. */
+export function pendingPolicyText(cfg: PendingRetentionConfig): string {
+  const days = Number.isInteger(cfg.max_days) ? cfg.max_days : Number(cfg.max_days.toFixed(2));
+  return `Orbit Files keeps a file until your agent saves a confirmed local copy. If no agent confirms it within ${days} days, the file is removed. Connect your agent, or download the file to keep it.`;
+}
+
+/**
+ * Upload-time pending terms (C05B): included in the POST /files response (and echoed
+ * by the CLI). `pending_expires_at` is null for files that can never pending-expire
+ * (authored / artifact / pinned / already durable).
+ */
+export function pendingTermsFor(row: any, env: any = null): {
+  pending_expires_at: string | null; max_days: number; warn_days: number; policy: string;
+} {
+  const cfg = pendingRetentionFrom(env);
+  const pending = isPendingTransferRow(row);
+  return {
+    pending_expires_at: pending ? pendingDeadlineIso(row, cfg) : null,
+    max_days: cfg.max_days,
+    warn_days: cfg.warn_days,
+    policy: pendingPolicyText(cfg),
+  };
 }
 
 /**
@@ -102,6 +241,7 @@ export async function workReferenceSets(db: any, workspaceId: string): Promise<R
   const sets: ReferenceSets = {
     pinnedFileIds: new Set(), pinnedVersionIds: new Set(),
     liveFileIds: new Set(), liveVersionIds: new Set(), liveSessionIds: new Set(),
+    dependencyFileIds: new Set(),
   };
   let rows: any[] = [];
   try {
@@ -109,7 +249,7 @@ export async function workReferenceSets(db: any, workspaceId: string): Promise<R
       `SELECT id, external_id, data_json FROM obj_objects
         WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL
         ORDER BY updated_at DESC LIMIT 500`, workspaceId, WORK_KIND);
-  } catch { return sets; }
+  } catch { rows = []; }
   for (const row of rows) {
     const data = parseData(row);
     const inputs = data.inputs && typeof data.inputs === 'object' ? data.inputs : null;
@@ -135,7 +275,41 @@ export async function workReferenceSets(db: any, workspaceId: string): Promise<R
       }
     }
   }
+  sets.dependencyFileIds = await dependencyReferenceFileIds(db, workspaceId);
   return sets;
+}
+
+const FILE_ID_TOKEN_RE = /file_[0-9a-f]{16}/g;
+
+/**
+ * Protected dependencies (C05B): file ids referenced by a live authored document
+ * (inline text/markdown/data file) or by a live artifact's revision markdown — e.g.
+ * an embedded `/api/v1/files/<file_id>/content` link or an explicit file id. Bounded
+ * per workspace. Artifact attachments (`obj_artifact_files`), artifact folders and
+ * Work manifests / live sessions are covered separately by fileProtection.
+ */
+export async function dependencyReferenceFileIds(db: any, workspaceId: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    const docs = await all(db,
+      `SELECT v.content AS content FROM obj_file_versions v
+         JOIN obj_objects o ON o.id = v.file_id AND o.workspace_id = v.workspace_id
+        WHERE v.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL
+          AND v.text = 1 AND v.content IS NOT NULL
+        ORDER BY v.created_at DESC LIMIT 1000`, workspaceId, KINDS.file);
+    for (const d of docs) {
+      for (const m of String(d.content || '').matchAll(FILE_ID_TOKEN_RE)) out.add(m[0]);
+    }
+    const revs = await all(db,
+      `SELECT r.content AS content FROM obj_revisions r
+         JOIN obj_objects o ON o.id = r.object_id
+        WHERE o.workspace_id = ? AND o.kind = ? AND o.deleted_at IS NULL
+        ORDER BY r.created_at DESC LIMIT 1000`, workspaceId, KINDS.artifact);
+    for (const r of revs) {
+      for (const m of String(r.content || '').matchAll(FILE_ID_TOKEN_RE)) out.add(m[0]);
+    }
+  } catch { /* older schemas without revisions: no dependency protection */ }
+  return out;
 }
 
 export async function artifactLinkLive(db: any, workspaceId: string, fileId: string): Promise<boolean> {
@@ -173,13 +347,14 @@ export async function fileProtection(db: any, workspaceId: string, file: {
   const liveWork = sets.liveFileIds.has(fileId)
     || versionIds.some((v: string) => sets.liveVersionIds.has(v))
     || (producedBy !== '' && sets.liveSessionIds.has(producedBy));
-  return { artifact, artifactFolder, authored: isAuthoredData(data), pinned, liveWork };
+  const dependency = Boolean(sets.dependencyFileIds?.has(fileId));
+  return { artifact, artifactFolder, authored: isAuthoredData(data), pinned, liveWork, dependency };
 }
 
 export function proposedClass(p: FileProtection): Exclude<RetentionClass, 'legacy'> {
   if (p.artifact || p.artifactFolder) return 'artifact';
   if (p.authored) return 'authored';
-  if (p.pinned || p.liveWork) return 'pinned';
+  if (p.pinned || p.liveWork || p.dependency) return 'pinned';
   return 'temp';
 }
 

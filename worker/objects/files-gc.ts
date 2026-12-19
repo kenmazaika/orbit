@@ -10,7 +10,11 @@
 //   2. expire due temp files (retention_class='temp' AND durable_at IS NOT NULL AND
 //      expires_at <= now), re-checking protections first — a file that became
 //      artifact/pinned/authored is re-classified, never expired. An unattested
-//      temp file is never expiry-eligible (R2 may hold the only copy).
+//      temp file is never expiry-eligible by the durable TTL path (R2 may hold the
+//      only copy); instead phase 2a applies the pending-transfer rule (C05B): warn
+//      inside ORBIT_FILES_PENDING_WARN_DAYS and expire at max(created_at,
+//      policy_start) + ORBIT_FILES_PENDING_MAX_DAYS, still re-checking protections
+//      (authored/artifact/pinned/dependencies/legacy are never pending-expired).
 //   3. collect obj_file_blobs that no live, non-expired file references and no protected
 //      Work reference pins — DeleteObject is free on R2; counters are decremented
 //   4. hard-delete unreferenced tombstone file/folder rows older than the tombstone window
@@ -33,8 +37,8 @@ import { resolveBlobStore } from './blob-store.ts';
 import { releaseStaleReservations, releaseBlobBytes } from './storage-quota.ts';
 import {
   workReferenceSets, fileProtection, proposedClass, parseData,
-  durableFreshnessFrom,
-  type ReferenceSets,
+  durableFreshnessFrom, pendingRetentionFrom, pendingDeadlineMs, pendingPolicyText,
+  type ReferenceSets, type PendingRetentionConfig,
 } from './files-retention.ts';
 
 const FILE = KINDS.file;
@@ -46,6 +50,10 @@ export type GcSummary = {
   workspace_id: string | null;
   workspaces: number;
   files_expired: number;
+  // C05B pending-transfer retention: unattested temp files expired at their
+  // pending deadline (subset of files_expired) and Inbox warnings created.
+  pending_expired: number;
+  pending_warnings: number;
   files_reclassified: number;
   blobs_deleted: number;
   bytes_freed: number;
@@ -135,6 +143,10 @@ async function collectBlobs(db: Db, env: any, opts: {
              AND o2.deleted_at IS NULL
              AND COALESCE(json_extract(o2.data_json,'$.retention_state'),'') = 'expired'
              AND v2.durable_at IS NULL
+             -- C05B: a pending-retention expiry (unattested transfer past its max
+             -- retention) is final; its blob IS collectable. Only an expired row that
+             -- claimed a durable copy (or legacy expiry) keeps its bytes.
+             AND COALESCE(json_extract(o2.data_json,'$.expiry_reason'),'') != 'pending_retention'
         )
       ORDER BY b.created_at ASC
       LIMIT ?`, ...args);
@@ -204,6 +216,73 @@ export async function runFilesGcFromEnv(env: any, opts: { now?: string; limit?: 
   return runFilesGc(db, env, opts);
 }
 
+export function pendingWarningContent(row: any, deadlineIso: string, stage: string, cfg: PendingRetentionConfig) {
+  const filename = String(row?.title || 'file');
+  const title = stage === 'final'
+    ? `Final notice: "${filename}" will be removed from Orbit on ${deadlineIso.slice(0, 10)}`
+    : `"${filename}" will be removed from Orbit on ${deadlineIso.slice(0, 10)}`;
+  const summary = 'No agent has saved a confirmed local copy of this file yet. Reconnect your agent or download the file to keep it.';
+  const body = [
+    `Orbit Files keeps a file only until your agent saves a confirmed local copy. No agent has confirmed one for "${filename}" yet, so this temporary transfer will be removed on ${deadlineIso}.`,
+    '',
+    'To keep it, do either:',
+    '- Reconnect your agent — its bridge saves and verifies a local copy automatically, which clears this deadline.',
+    '- Download the file from Orbit and keep your own copy.',
+    '',
+    pendingPolicyText(cfg),
+  ].join('\n');
+  return { title, summary, body };
+}
+
+/**
+ * Create at most one Inbox warning per (file, stage) — dedicated external id
+ * `pending-retention:<file_id>:<stage>` (the existing Inbox create path is
+ * idempotent on external id, so a retried sweep never duplicates). Returns true
+ * when a new item would be / was created.
+ */
+async function ensurePendingWarning(
+  db: Db, workspaceId: string, row: any, stage: string, deadlineIso: string,
+  now: string, cfg: PendingRetentionConfig, dryRun: boolean,
+): Promise<boolean> {
+  const externalId = `pending-retention:${row.id}:${stage}`;
+  const existing = await first(db,
+    `SELECT id FROM obj_objects WHERE workspace_id = ? AND deleted_at IS NULL
+       AND kind IN (?, ?) AND external_id = ? LIMIT 1`,
+    workspaceId, KINDS.inbox, KINDS.decision, externalId);
+  if (existing) return false;
+  if (dryRun) return true;
+  // Lazy import: service.ts pulls files-artifacts -> files -> files-gc, so a
+  // top-level import here would be a module cycle.
+  const { createInboxItem } = await import('./service.ts');
+  const principal = {
+    kind: 'agent' as const, id: 'orbit-files-pending', workspaceId,
+    scopes: ['inbox:write', 'objects:write'],
+  };
+  const content = pendingWarningContent(row, deadlineIso, stage, cfg);
+  const res: any = await createInboxItem(db, principal, {
+    type: 'message',
+    outcome: 'read',
+    label: 'Files',
+    title: content.title,
+    summary: content.summary,
+    body: content.body,
+    refs: [{ kind: 'file', id: String(row.id), label: String(row.title || row.id) }],
+    source: 'files_pending_retention',
+    externalId,
+  });
+  if (!res || res.error) return false;
+  const itemId = res.item?.id || null;
+  await run(db,
+    `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+     VALUES (?, ?, ?, 'file.pending_warning', 'system', ?, ?)`,
+    crypto.randomUUID(), workspaceId, row.id,
+    JSON.stringify({
+      file_id: row.id, stage, pending_expires_at: deadlineIso,
+      inbox_item_id: itemId, max_days: cfg.max_days,
+    }), now);
+  return true;
+}
+
 /**
  * The GC sweep. `workspaceId` scopes every phase to one workspace; omit it for the
  * install-wide sweep (scheduled cron, admin/storage `gc:last_run`).
@@ -229,6 +308,8 @@ export async function runFilesGc(db: Db, env: any, opts: {
     workspace_id: workspaceId,
     workspaces: 0,
     files_expired: 0,
+    pending_expired: 0,
+    pending_warnings: 0,
     files_reclassified: 0,
     blobs_deleted: 0,
     bytes_freed: 0,
@@ -253,6 +334,91 @@ export async function runFilesGc(db: Db, env: any, opts: {
     const res = await releaseStaleReservations(db, env, { now, limit, store, workspaceId });
     summary.reservations_released = res.reservations_released;
     summary.orphans_deleted = res.orphans_deleted;
+  }
+
+  // --- Phase 2a: pending-transfer retention (C05B) ---
+  // An UNATTESTED temporary-transfer file never confirmed by an agent's durable copy
+  // is warned about before, and removed at, pending_deadline =
+  // max(created_at, policy_started_at) + max_retention. Attested files are handled by
+  // the durable TTL + freshness gate below, never by this deadline. Authored /
+  // artifact / pinned files and protected dependencies are reclassified, never expired.
+  const pendingCfg = pendingRetentionFrom(env);
+  const noticeHorizon = Math.max(pendingCfg.warn_seconds, pendingCfg.final_warn_seconds, 0);
+  const pendingCutoff = new Date(
+    nowMs - pendingCfg.max_seconds * 1000 + noticeHorizon * 1000,
+  ).toISOString();
+  const pendingRows = await all(db,
+    `SELECT * FROM obj_objects
+      WHERE kind = ? AND deleted_at IS NULL AND retention_class = 'temp' AND durable_at IS NULL
+        AND COALESCE(json_extract(data_json,'$.retention_state'),'') != 'expired'
+        AND NOT EXISTS (SELECT 1 FROM obj_file_durable d
+                         WHERE d.workspace_id = obj_objects.workspace_id AND d.file_id = obj_objects.id
+                           AND d.version_id = json_extract(obj_objects.data_json,'$.current_version_id'))
+        AND (CASE WHEN created_at > ? THEN created_at ELSE ? END) <= ?
+        ${wsFilter}
+      ORDER BY created_at ASC LIMIT ?`,
+    FILE, pendingCfg.policy_started_at, pendingCfg.policy_started_at, pendingCutoff, ...wsArgs, limit);
+  for (const row of pendingRows) {
+    const ws = String(row.workspace_id);
+    const deadlineMs = pendingDeadlineMs(row, pendingCfg);
+    const deadlineIso = new Date(deadlineMs).toISOString();
+    const versionIds: string[] = (await all(db,
+      'SELECT id FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?', row.id, ws,
+    )).map((r: any) => String(r.id));
+    const sets = await setsFor(setsCache, db, ws);
+    const protection = await fileProtection(db, ws, { id: row.id, data_json: row.data_json }, { versionIds, sets });
+    const cls = proposedClass(protection);
+    if (cls !== 'temp') {
+      // Safeguard: authored docs, artifacts, pinned items and protected dependencies
+      // are never pending-expired — reclassify and keep.
+      summary.files_reclassified += 1;
+      touched.add(ws);
+      if (!dryRun) {
+        await run(db,
+          `UPDATE obj_objects SET retention_class = ?, expires_at = NULL WHERE id = ? AND workspace_id = ?`,
+          cls, row.id, ws);
+      }
+      continue;
+    }
+    if (deadlineMs > nowMs) {
+      const stages: string[] = [];
+      if (pendingCfg.warn_seconds > 0 && nowMs >= deadlineMs - pendingCfg.warn_seconds * 1000) stages.push('warn');
+      if (pendingCfg.final_warn_seconds > 0 && nowMs >= deadlineMs - pendingCfg.final_warn_seconds * 1000) stages.push('final');
+      for (const stage of stages) {
+        try {
+          const made = await ensurePendingWarning(db, ws, row, stage, deadlineIso, now, pendingCfg, dryRun);
+          if (made) { summary.pending_warnings += 1; touched.add(ws); }
+        } catch { /* an Inbox failure must never block the sweep or the expiry rule */ }
+      }
+      continue;
+    }
+    // Past the deadline with no confirmed durable copy: expire + collect the blob.
+    summary.pending_expired += 1;
+    summary.files_expired += 1;
+    touched.add(ws);
+    if (dryRun) continue;
+    await batch(db, [
+      stmt(db,
+        `UPDATE obj_file_versions SET blob_missing_at = ?
+          WHERE file_id = ? AND workspace_id = ? AND blob_id IS NOT NULL AND blob_missing_at IS NULL`,
+        now, row.id, ws),
+      stmt(db,
+        `UPDATE obj_objects SET data_json = json_set(data_json, '$.retention_state', 'expired',
+                                                      '$.expiry_reason', 'pending_retention',
+                                                      '$.pending_expired_at', ?)
+          WHERE id = ? AND workspace_id = ?`,
+        now, row.id, ws),
+    ]);
+    await run(db,
+      `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+       VALUES (?, ?, ?, 'file.expired', 'system', ?, ?)`,
+      crypto.randomUUID(), ws, row.id,
+      JSON.stringify({
+        id: row.id, reason: 'pending_retention_expired', pending_deadline: deadlineIso,
+        created_at: row.created_at, retention_class: 'temp', durable_at: null,
+        sha256: parseData(row).content_hash || null,
+        policy_started_at: pendingCfg.policy_started_at, max_days: pendingCfg.max_days,
+      }), now);
   }
 
   // --- Phase 2: expire due temp files ---

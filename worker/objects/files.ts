@@ -25,6 +25,7 @@ import { storageUsage } from './storage-quota.ts';
 import { pinnedWorkInputVersions } from './work-inputs.ts';
 import {
   retentionStateOf, recomputeFileRetention, touchFileActivity, tempTtlFrom,
+  pendingDeadlineIso, isPendingTransferRow,
 } from './files-retention.ts';
 import { collectUnreferencedBlobs } from './files-gc.ts';
 import {
@@ -236,6 +237,11 @@ export function fileView(row: Row, tree: Tree, currentVersion?: number | null, o
     expires_at: row.expires_at || null,
     durable_at: row.durable_at || null,
     durable: Boolean(row.durable_at),
+    // C05B: an unattested temporary transfer is pending until an agent confirms a
+    // durable local copy; past this deadline GC removes it (null for protected /
+    // attested / legacy rows). Uses the in-code default config (30 d / policy start);
+    // the upload response and /admin/storage carry the env-configured values.
+    pending_expires_at: isPendingTransferRow(row) ? pendingDeadlineIso(row) : null,
     retention_state: effectiveState,
     state: derived,
     content_available: derived === 'active',

@@ -655,6 +655,11 @@ test('GET /admin/storage reports installation + per-workspace counters, limits a
     requests_per_min: 333,
     max_concurrent_uploads: 3,
     durable_freshness_seconds: 259200,
+    pending_max_days: 30,
+    pending_max_seconds: 2592000,
+    pending_warn_days: 7,
+    pending_final_warn_days: 1,
+    pending_policy_started_at: '2026-12-19T22:45:00.000Z',
   });
   assert.equal(body.install.uploads_24h, 3);
   assert.ok(body.install.requests_24h >= 3);

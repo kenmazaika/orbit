@@ -16,7 +16,7 @@ artifact or Work session depends on are protected.
 | `authored` | text kinds (`markdown`/`text`/`data`, `text=1`) | `NULL` (never auto-expires) |
 | `artifact` | file attached to a live artifact (`obj_artifact_files`) or living in a live artifact folder (`data_json.artifact_id`) | `NULL` while attached; detach → `temp`, `expires_at = now + TTL` |
 | `pinned` | a version pinned by a live Work input manifest (`data.inputs.manifest`), or a file used/produced by a live Work session (`preparing … blocked`) | `NULL` while pinned; a produced/used file is re-evaluated when the session is closed/cancelled (→ `temp`, `expires_at = close + TTL`) |
-| `temp` | everything else: PDFs, images, screenshots, reports, transfers, uploaded binaries | `last activity + TTL` |
+| `temp` | everything else: PDFs, images, screenshots, reports, transfers, uploaded binaries | attested: `last activity + TTL`; unattested (pending transfer): `max(created_at, policy_started_at) + pending max retention` (see below) |
 | `legacy` | rows that existed before migration 0026 (`retention_class IS NULL`) | `NULL` — never expired until an operator runs the explicit transition below |
 
 Precedence: artifact → authored → pinned → temp. A text file that is attached to an
@@ -24,6 +24,99 @@ artifact is classed `artifact` (both classes never expire). A Work input manifes
 keeps pinning its recorded versions even after the session completes (recorded
 inputs must stay readable); the live-execution protection ("used/produced by a live
 session") ends when the session closes.
+
+### Protected dependencies (C05B)
+
+A `temp` file referenced by a protected item is classed `pinned` and never
+pending-expired. Covered references:
+
+- a live **artifact attachment** (`obj_artifact_files`) or a file in a live artifact
+  folder — class `artifact` (existing behavior);
+- a **Work manifest** pin (file or version) or a file used/produced by a live Work
+  session — class `pinned` (existing behavior);
+- a file id (`file_<16 hex>`) mentioned in a live **authored document** (inline
+  text/markdown/data file content) or in a live **artifact revision** markdown — e.g.
+  an embedded `/api/v1/files/<id>/content` link. This "dependency" protection is new
+  in C05B (`dependencyReferenceFileIds` in `files-retention.ts`); GC re-checks it and
+  reclassifies the dependency to `pinned` instead of expiring it.
+
+## Pending-transfer max retention (C05B)
+
+Ken's 2026-12-19 storage consideration: *unattested files should not be allowed to
+accumulate indefinitely in R2 when an agent is disconnected, uninstalled, or never
+successfully configured.* Orbit Files is a transfer and access layer, not indefinite
+cloud storage. C05B adds a configurable maximum retention for **unattested
+temporary-transfer files**.
+
+**Rule.** A live file with `retention_class = 'temp'`, `durable_at IS NULL` (no
+confirmed durable copy) and no expired marker is a *pending transfer*. It becomes
+expiry-eligible at
+
+```
+pending_deadline = max(created_at, policy_started_at) + max_retention
+```
+
+`retentionStateOf` reports it `expired` at/after that deadline; GC phase 2a marks
+it expired (`data_json.retention_state = 'expired'`, `data_json.expiry_reason =
+'pending_retention'`, `pending_expired_at`), writes `file.expired` with
+`reason:'pending_retention_expired'`, and phase 3 collects the blob through the
+normal sweep (no extra cron). Attested files are governed only by the durable TTL +
+freshness gate above, never by the pending deadline. Legacy rows
+(`retention_class IS NULL`) stay untouched; the legacy transition is not run.
+
+**Prospective / existing files.** `policy_started_at` is an explicit effective
+timestamp (`FILES_PENDING_POLICY_STARTED_AT` = `2026-12-19T22:45:00.000Z`, override
+`ORBIT_FILES_PENDING_POLICY_STARTED_AT`). Because the deadline uses
+`max(created_at, policy_started_at)`, a pre-existing unattested temp row gets the
+full notice window starting at cutover — no existing file can become immediately
+due.
+
+**Config (env on the worker, read by core):**
+
+| Var | Default | Meaning |
+|---|---|---|
+| `ORBIT_FILES_PENDING_MAX_DAYS` | `30` | max retention for pending transfers |
+| `ORBIT_FILES_PENDING_MAX_SECONDS` | — | accelerated-test override for the max (wins over days when set) |
+| `ORBIT_FILES_PENDING_WARN_DAYS` | `7` | first Inbox warning window before the deadline (`0` disables) |
+| `ORBIT_FILES_PENDING_FINAL_WARN_DAYS` | `1` | optional final warning window (`0` disables) |
+| `ORBIT_FILES_PENDING_WARN_SECONDS` / `ORBIT_FILES_PENDING_FINAL_WARN_SECONDS` | — | accelerated-test overrides for the warning windows |
+| `ORBIT_FILES_PENDING_POLICY_STARTED_AT` | `2026-12-19T22:45:00.000Z` | prospective policy effective timestamp |
+
+**Upload-time disclosure.** `POST /api/v1/files` includes `pending`:
+`{ pending_expires_at, max_days, warn_days, policy }` (`pending_expires_at` is null
+for authored/artifact/pinned files). `fileView` (`GET /files/:id`, lists) also
+carries `pending_expires_at` for the UI (C06). The policy text: *"Orbit Files keeps a file
+until your agent saves a confirmed local copy. If no agent confirms it within 30
+days, the file is removed. Connect your agent, or download the file to keep it."*
+`orbit files push` prints the same terms (and `--json` echoes the response).
+
+**Inbox warning.** Inside the warning window GC creates a user-visible Inbox item
+(the existing `orbit.inbox` object through `createInboxItem` — no LLM, no new cron)
+naming the file, the removal date, both remedies (reconnect the agent — the bridge
+persists/attests automatically — or download the file) and linking the file as a
+structured ref (`refs: [{kind:'file', id, label}]`). One item per `(file, stage)`,
+deduplicated by Inbox `external_id`: `pending-retention:<file_id>:warn` and
+`pending-retention:<file_id>:final`. Never created for attested, protected or
+deleted files. Body/title builder: `pendingWarningContent` (`files-gc.ts`).
+
+**Admin counters** (`GET /api/v1/admin/storage`): `install.pending_files`,
+`install.pending_soonest_expires_at`, `install.pending_warnings_sent`,
+`install.pending_expired_files`, `install.pending_expired_total`,
+`install.pending_max_days`, `install.pending_policy_started_at` and
+`install.limits.pending_*`; per workspace `pending_files`,
+`pending_soonest_expires_at`, `pending_warnings_sent`, `pending_expired_files`.
+GC summary adds `pending_expired` and `pending_warnings`.
+
+**Schema (0028_pending_retention.sql).** Additive only: an index for the pending
+scan and `schema_version = '0028'`. No new columns — the deadline is derived from
+`created_at` + the policy start config, warnings dedupe through Inbox
+`external_id`, and pending-expired rows reuse the existing `retention_state` marker
+with `expiry_reason`.
+
+**Safeguards recap.** Authored documents, artifact attachments/folders, pinned
+items, live Work sessions, protected dependencies and legacy rows are never
+pending-expired. Explicit deletion, the existing workspace and installation-wide
+quotas, and their accounting are unchanged.
 
 ## Defaults and configuration (env vars / wrangler `vars`)
 
@@ -60,7 +153,8 @@ with `retention_state:'expired'`, `content_available:false`; `GET /files/:id/con
 returns `410 {error:'file_expired', state:'expired', file_id, expires_at,
 can_reupload:true, file:{id, filename, size, mime, retention_class, expires_at}}`.
 Expired temp files are listed (marked) so the user can see the file existed
-(`?hide_expired=1` hides them). Re-uploading the local copy to the same id
+(`?hide_expired=1` hides them). (Pending-expired transfers keep the same metadata
+row and 410 `file_expired` content behavior — they have no durable copy to retrieve.) Re-uploading the local copy to the same id
 (`POST /files/:id/rehydrate` or `PUT /files/:id/content` with `base_version_id`)
 restores availability — see [`local-first.md`](./local-first.md).
 
@@ -116,16 +210,20 @@ Phases (each bounded by `limit`, default 200; D1 rows only):
 
 1. release stale `reserved` upload reservations and delete orphan R2 objects
    (`releaseStaleReservations`; `workspaceId` filter added for scoped runs);
-2. expire due `temp` files (re-checking protections, see above);
+2. a. pending-transfer retention (C05B): warn about and pending-expire unattested
+   `temp` files at their `pending_deadline` (re-checking protections, see above);
+   b. expire due attested `temp` files (re-checking protections, see above);
 3. collect unreferenced blobs, delete the R2 object, delete the row, decrement
    `obj_storage_usage` counters (`releaseBlobBytes`);
 4. hard-delete unreferenced tombstones;
 5. prune `obj_rate_limits` windows older than 48 h and `committed`/`released`
    reservations older than 7 d.
 
-Summary: `{at, scope, workspace_id, workspaces, files_expired, files_reclassified,
-blobs_deleted, bytes_freed, tombstones_deleted, reservations_released,
-orphans_deleted, rate_limits_pruned, reservations_pruned, dry_run}` stored in
+Summary: `{at, scope, workspace_id, workspaces, files_expired, pending_expired,
+pending_warnings, files_reclassified, blobs_deleted, bytes_freed,
+tombstones_deleted, reservations_released, orphans_deleted, rate_limits_pruned,
+reservations_pruned, jobs_pruned, leases_released, dry_run}` (`files_expired`
+includes `pending_expired`) stored in
 `obj_meta` key `gc:last_run` (install sweep, read by `GET /api/v1/admin/storage`) or
 `gc:last_ws:<workspace_id>` (workspace-scoped run).
 
@@ -185,6 +283,14 @@ command. The full local-first contract (expired state, explicit re-upload, futur
 auto-rehydration design) is [`local-first.md`](./local-first.md).
 
 ## Tests
+
+`tests/objects/files-pending-retention.test.mjs` (11 tests, C05B) — config defaults +
+seconds overrides; `retentionStateOf` pending deadline; upload response pending terms;
+warning once per `(file, stage)` + final warning + pending expiry + blob collection;
+attested/deleted files never warned and attested files unaffected by the pending
+deadline; safeguards (authored / artifact / pinned / protected dependencies / legacy);
+grandfathered pre-policy rows; admin/storage counters; quotas unchanged; workspace
+scope.
 
 `tests/objects/retention-gc.test.mjs` (19 tests) — classes on create, artifact
 attach/detach, immediate delete + prompt blob cleanup, shared blobs, folder delete,

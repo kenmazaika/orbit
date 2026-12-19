@@ -31,6 +31,13 @@ Design decision record: `ARCHITECTURE.md` §6 (D14, D11–D13).
   pointing at it. `retention_state` reads `expired`, `content_available:false`.
 - **What is removed**: the binary blob in R2 (and its `obj_file_blobs` row) — the expensive
   part. GC does this (see `retention.md`).
+- **Pending transfers (C05B)**: an unattested temporary transfer is a *pending
+  transfer* until an agent saves a confirmed durable local copy. It is removed
+  when `max(created_at, policy_started_at) + ORBIT_FILES_PENDING_MAX_DAYS` (default
+  30 days) passes without one — with an Inbox warning before the deadline and the
+  upload response stating the terms (`pending_expires_at`, `max_days`, policy).
+  Reconnecting the agent persists and attests automatically; downloading keeps your
+  own copy. See [`retention.md`](./retention.md#pending-transfer-max-retention-c05b).
 - **What is never automatic**: Orbit does not fetch anything back. There is no sync daemon,
   no bidirectional filesystem mirror, no Dropbox replacement. A downloaded copy is not
   proof that the agent still has the file — the person asks the agent, and the agent

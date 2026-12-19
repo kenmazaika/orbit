@@ -14,6 +14,7 @@ import {
 } from './files.ts';
 import { typeInfoFor } from './file-types.ts';
 import { getFileContentStatus } from './files-rehydration.ts';
+import { pendingTermsFor } from './files-retention.ts';
 import { zipStream } from './zip.ts';
 import { first, run } from './repo.ts';
 import { nowIso, json } from './types.ts';
@@ -404,7 +405,7 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
         if (age < 24 * 60 * 60 * 1000 && marker.file_id) {
           const existing = await getFile(db, principal, marker.file_id);
           if (!isFilesError(existing)) {
-            return jsonResponse({ ...existing, duplicate: true }, 200);
+            return jsonResponse({ ...existing, duplicate: true, pending: uploadPendingTerms(existing.file, env) }, 200);
           }
         }
       } catch { /* corrupt marker: ignore and create */ }
@@ -464,5 +465,22 @@ async function createFileRoute(request: Request, env: any, principal: Principal,
       `INSERT INTO obj_meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
       metaKey, JSON.stringify({ file_id: result.file.id, at: nowIso() }));
   }
-  return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result, 201);
+  const pending = uploadPendingTerms(result.file, env);
+  const body = { ...result, pending, ...(linkedWork ? { work_session_id: linkedWork } : {}) };
+  return jsonResponse(body, 201);
+}
+
+/**
+ * Upload-time disclosure (C05B): the pending-transfer terms for the freshly created
+ * file — when it will be removed if no agent confirms a durable local copy, the
+ * configured max days, and the plain policy statement. `pending_expires_at` is null
+ * for files that cannot pending-expire (authored text, artifact/pinned, legacy).
+ */
+function uploadPendingTerms(file: any, env: any) {
+  return pendingTermsFor({
+    created_at: file?.created_at,
+    retention_class: file?.retention_class === 'legacy' ? null : file?.retention_class,
+    durable_at: file?.durable_at || null,
+    data_json: JSON.stringify({ retention_state: file?.retention_state }),
+  }, env);
 }

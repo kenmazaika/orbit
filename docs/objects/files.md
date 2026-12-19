@@ -88,7 +88,7 @@ same-origin CSRF rule.
 
 | Method | Path | Notes |
 |---|---|---|
-| `POST` | `/files` | JSON `{folder_id?, filename, content, mime?}` for text kinds, or `multipart/form-data` with `file` + `folder_id` (+ optional `filename`) for any bytes. Supports `Idempotency-Key` (24 h) |
+| `POST` | `/files` | JSON `{folder_id?, filename, content, mime?}` for text kinds, or `multipart/form-data` with `file` + `folder_id` (+ optional `filename`) for any bytes. Supports `Idempotency-Key` (24 h). Response `201 {file, version, pending}` where `pending = {pending_expires_at, max_days, warn_days, policy}` states the pending-transfer terms (C05B): an unattested temporary transfer is removed at `pending_expires_at` unless an agent confirms a durable local copy; `pending_expires_at` is null for authored/artifact/pinned files |
 | `GET` | `/files/:id` | `{file}` — includes `retention_class`, `expires_at`, `retention_state`, `content_available` |
 | `GET` | `/files/:id/content?version=<fver>&download=1` | bytes; `ETag: "<sha256>"`, `If-None-Match` → `304`; inline only for safe kinds; `nosniff`. Expired file → `410 {error:'file_expired', state:'expired', file_id, expires_at, can_reupload:true, file:{id, filename, size, mime, retention_class, expires_at}}` |
 | `PUT` | `/files/:id/content` | binary replace; requires `If-Match: "<hash>"` or `?base_version_id=`. On an expired file this is the explicit re-upload (emits `file.rehydrated`) |

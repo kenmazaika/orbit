@@ -224,7 +224,7 @@ test('optional job_id must be a matching persist job and is completed by the att
 
 // ------------------------------------------------------------ gating + GC ---
 
-test('unattested temp file with a past expires_at is NOT reported expired and GC neither expires nor collects its blob', async () => {
+test('unattested temp file: a past expires_at is inert (only the pending-transfer deadline governs); GC leaves it until that deadline, then pending-expires and collects it', async () => {
   const { db, blobs, call, env } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const folder = await mkFolder(call, 'Legacy');
   const f = await mkBinary(call, folder.id, 'stale.pdf', bytes(50, 7), 'application/pdf');
@@ -242,17 +242,29 @@ test('unattested temp file with a past expires_at is NOT reported expired and GC
   assert.equal(meta.json.file.content_available, true);
   assert.equal((await call(`/files/${f.file.id}/content`)).status, 200, 'bytes still served');
 
-  // GC far in the future must not expire it or collect its blob.
-  const far = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
-  const summary = await runFilesGc(db, env, { now: far });
-  assert.equal(summary.files_expired, 0);
-  assert.equal(summary.blobs_deleted, 0);
+  // Before the pending-transfer deadline (30 d default, C05B) GC leaves it alone.
+  const soon = new Date(Date.now() + 60_000).toISOString();
+  const early = await runFilesGc(db, env, { now: soon });
+  assert.equal(early.files_expired, 0);
+  assert.equal(early.pending_expired, 0);
+  assert.equal(early.blobs_deleted, 0);
   assert.equal(count(db, 'obj_file_blobs'), 1, 'blob kept');
   assert.equal(blobs.blobs.size, 1, 'R2 object kept');
+
+  // Past the pending deadline an unattested transfer is removed (C05B: it must not
+  // accumulate in R2 forever when no agent ever confirms a durable copy).
+  const far = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
+  const summary = await runFilesGc(db, env, { now: far });
+  assert.equal(summary.files_expired, 1);
+  assert.equal(summary.pending_expired, 1);
+  assert.equal(summary.blobs_deleted, 1);
+  assert.equal(count(db, 'obj_file_blobs'), 0, 'blob collected');
+  assert.equal(blobs.blobs.size, 0, 'R2 object collected');
   const after = rowOf(db, 'obj_objects', f.file.id);
-  assert.equal(JSON.parse(after.data_json).retention_state, undefined);
+  assert.equal(JSON.parse(after.data_json).retention_state, 'expired');
+  assert.equal(JSON.parse(after.data_json).expiry_reason, 'pending_retention');
   assert.equal(after.expires_at, past);
-  assert.equal(versionOf(db, f.file.id).blob_missing_at, null);
+  assert.ok(versionOf(db, f.file.id).blob_missing_at);
 });
 
 test('attested temp file expires per TTL: GC marks it expired and collects its blob', async () => {
@@ -326,11 +338,12 @@ test('a new version clears the durable mirror: the new bytes are not evictable u
   assert.equal(res.json.file.expires_at, null);
   assert.equal(rowOf(db, 'obj_objects', f.file.id).durable_at, null);
 
-  // Old attestation row no longer makes the row expiry-eligible.
-  const far = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
-  const gc = await runFilesGc(db, env, { now: far });
+  // Old attestation row no longer makes the row expiry-eligible: within the
+  // pending-transfer window (C05B, 30 d default) the new unattested bytes stay.
+  const soon = new Date(Date.now() + 60_000).toISOString();
+  const gc = await runFilesGc(db, env, { now: soon });
   assert.equal(gc.files_expired, 0);
-  assert.equal((await call(`/files/${f.file.id}/content`)).status, 200);
+  assert.equal(((await call(`/files/${f.file.id}/content`)).status), 200);
 
   // Attesting the new version re-arms the clock.
   const again = await attestRow(call, db, f.file.id);
@@ -382,7 +395,7 @@ test('0027 applies cleanly to a pre-0027 database, creates the durable/job table
   for (const file of ['schema.sql', 'poc/artifact-review/schema.sql']) {
     raw.exec(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
   }
-  for (const file of MIGRATIONS.filter((m) => m !== '0027_durable_retrieval.sql')) {
+  for (const file of MIGRATIONS.filter((m) => m !== '0027_durable_retrieval.sql' && m !== '0028_pending_retention.sql')) {
     raw.exec(readFileSync(new URL(`../../migrations/objects/${file}`, import.meta.url), 'utf8'));
   }
   const at = new Date().toISOString();

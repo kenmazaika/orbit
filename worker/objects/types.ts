@@ -49,6 +49,21 @@ export const FILES_ZIP_MAX_BYTES = 200 * 1024 * 1024; // 200 MiB uncompressed
 // Retention (ARCHITECTURE §5, D11–D13). Env vars override:
 // ORBIT_FILES_TEMP_TTL_SECONDS (604800), ORBIT_FILES_TOMBSTONE_HOURS (24),
 // ORBIT_FILES_LEGACY_GRACE_DAYS (14).
+// Pending-transfer max retention (corrective card C05B, Ken 2026-12-19 14:45 PT):
+// an UNATTESTED temporary-transfer file must not accumulate in R2 forever when an
+// agent is disconnected/uninstalled/never configured. It is pending-expired at
+// max(created_at, policy_started_at) + ORBIT_FILES_PENDING_MAX_DAYS (default 30 d),
+// with an Inbox warning at ORBIT_FILES_PENDING_WARN_DAYS (default 7 d) and an
+// optional final warning at ORBIT_FILES_PENDING_FINAL_WARN_DAYS (default 1 d).
+// Attested files are governed only by the durable TTL + freshness gate (C04).
+export const FILES_PENDING_MAX_DAYS = 30;
+export const FILES_PENDING_WARN_DAYS = 7;
+export const FILES_PENDING_FINAL_WARN_DAYS = 1;
+// Prospective policy effective timestamp: pre-existing unattested temp rows get
+// max(created_at, policy_started_at) + max retention, so no existing file can become
+// immediately due and every user gets the full notice window. Override per
+// environment with ORBIT_FILES_PENDING_POLICY_STARTED_AT.
+export const FILES_PENDING_POLICY_STARTED_AT = '2026-12-19T22:45:00.000Z';
 export const FILES_TEMP_TTL_SECONDS = 604800;         // 7 days of inactivity for temp files
 // Addendum A.2 (2026-12-19 14:30 PT): an attestation alone must not allow eviction
 // forever. Expiry eligibility also requires a RECENT verification: the bridge's top

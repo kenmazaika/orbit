@@ -30,6 +30,9 @@ values per stack.
 | `ORBIT_FILES_RATE_REQUESTS_INSTALL_PER_MIN` | `600` | All `/files*` / `/folders*` requests installation-wide per minute |
 | `ORBIT_FILES_MAX_CONCURRENT_UPLOADS` | `4` | In-flight binary uploads per workspace (also bounds Worker memory: 25 MiB buffered per request) |
 | `ORBIT_FILES_RESERVATION_TTL_SECONDS` | `120` | A reservation older than this that is still `reserved` is treated as abandoned and swept |
+| `ORBIT_FILES_PENDING_MAX_DAYS` | `30` | Max retention for an unattested temporary transfer (pending transfer) before it is removed (`ORBIT_FILES_PENDING_MAX_SECONDS` overrides for accelerated tests) |
+| `ORBIT_FILES_PENDING_WARN_DAYS` | `7` | Inbox warning window before a pending transfer's removal (`ORBIT_FILES_PENDING_FINAL_WARN_DAYS` default `1`, optional final warning; `0` disables) |
+| `ORBIT_FILES_PENDING_POLICY_STARTED_AT` | `2026-12-19T22:45:00.000Z` | Prospective effective timestamp for pending-transfer retention; pre-existing rows get `max(created_at, policy_started_at) + max retention` |
 
 Related limits kept unchanged: 1 MiB inline text body, ZIP manifests 200 entries /
 200 MiB uncompressed, version history cap 100.

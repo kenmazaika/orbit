@@ -355,7 +355,7 @@ export async function retentionAudit(db: Db, principal: Principal, opts: { now?:
   };
   const protectedCounts = {
     artifact_attached: 0, artifact_folder: 0, work_pinned: 0,
-    live_execution: 0, authored: 0, inbox_referenced: 0,
+    live_execution: 0, authored: 0, dependency: 0, inbox_referenced: 0,
   };
   let legacyUnclassified = 0;
   let alreadyClassified = 0;
@@ -376,6 +376,7 @@ export async function retentionAudit(db: Db, principal: Principal, opts: { now?:
       if (p.pinned) { protectedCounts.work_pinned += 1; reasons.push('work_pinned'); }
       if (p.liveWork) { protectedCounts.live_execution += 1; reasons.push('live_execution'); }
       if (p.authored) { protectedCounts.authored += 1; reasons.push('authored'); }
+      if (p.dependency) { protectedCounts.dependency += 1; reasons.push('dependency'); }
       if (inboxRefs.has(String(row.id))) { protectedCounts.inbox_referenced += 1; reasons.push('inbox_referenced'); }
       proposed[cls].files += 1;
       proposed[cls].bytes += bytes;

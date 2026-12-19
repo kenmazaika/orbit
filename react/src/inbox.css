@@ -140,3 +140,28 @@
 @media (max-width: 1023px) {
   .ib-view-btn { min-height: 44px; }
 }
+
+/* --- internal references (G08): file / folder / artifact / work links ------- */
+/* Rendered from the server-resolved refs (not raw HTML, not stored URLs).
+ * They look like links, never like the external `details.links` anchors: a
+ * bordered pill with the label, a small kind tag, and an arrow. Unavailable
+ * targets keep the label plus a quiet state tag and are not clickable. */
+.ib-refs{margin:12px 0 0}
+.ib-refs-label{font-family:'IBM Plex Mono',monospace;font-size:.58rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394;margin:0 0 6px}
+.ib-ref-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;align-items:flex-start}
+.ib-ref{max-width:100%;min-width:0}
+.ib-ref-link{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 13px;max-width:100%;box-sizing:border-box;
+  border:1px solid #d8ccef;background:#faf7fd;border-radius:8px;color:#4a2a86;text-decoration:none;
+  font:inherit;font-size:.9rem;font-weight:600;line-height:1.25}
+.ib-ref-link:hover{border-color:var(--purple,#6D35C5);background:#f4eeff}
+.ib-ref-link:focus-visible{outline:2px solid var(--purple,#6D35C5);outline-offset:2px}
+.ib-ref-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-ref-kind{flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.55rem;letter-spacing:.09em;text-transform:uppercase;color:#8b8394;font-weight:500}
+.ib-ref-arrow{flex:0 0 auto;color:var(--purple,#6D35C5);font-size:.9rem}
+.ib-ref-dead{border-style:dashed;border-color:#e0dae4;background:#f8f6f9;color:#6b6376;font-weight:500}
+.ib-ref-dead:hover{border-color:#e0dae4;background:#f8f6f9}
+.ib-ref-state{flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.55rem;letter-spacing:.09em;text-transform:uppercase;color:#a3271f}
+.ib-item--focus{background:#fbf8ff;box-shadow:-14px 0 0 #fbf8ff,14px 0 0 #fbf8ff}
+@media (max-width:430px){
+  .ib-ref-link{padding:0 11px;font-size:.87rem}
+}

@@ -82,6 +82,28 @@ export type InboxItem = {
   work_id?: string | null;
   /** Work modes and enabled workflows this item may start, read from the registry (card 10). */
   work_options?: InboxWorkOption[];
+  /** Resolved internal references (G07/G08): file/folder/artifact/work targets. */
+  refs?: InboxRefView[];
+};
+
+/** One resolved Inbox reference as GET /inbox returns it. The server resolves
+ *  live state and the internal route on every read; the client never builds a
+ *  URL that is stored anywhere. `route` is null unless the target is available. */
+export type InboxRefView = {
+  kind: 'file' | 'folder' | 'artifact' | 'work';
+  id: string;
+  label: string;
+  state: 'ok' | 'deleted' | 'expired' | 'missing';
+  available: boolean;
+  title: string;
+  filename?: string;
+  mime?: string;
+  size?: number;
+  file_kind?: FileKind;
+  retention_class?: string;
+  expires_at?: string | null;
+  content_available?: boolean;
+  route: string | null;
 };
 export type ContentNote = {
   slug: string; title: string; description?: string; category: string; pubDate: string;

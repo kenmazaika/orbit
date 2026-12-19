@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, InboxItem, InboxOutcomeName, InboxWorkOption } from '../api';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { api, InboxItem, InboxOutcomeName, InboxRefView, InboxWorkOption } from '../api';
 import { plainText } from '../plain-text.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
@@ -96,6 +96,66 @@ const noteBehavior = (item: InboxItem, signal: string, metadata?: Record<string,
 
 type Variant = 'a' | 'b' | 'c';
 const VARIANTS: Variant[] = ['a', 'b', 'c'];
+
+/* Internal references (G07 server resolution, G08 presentation).
+ *
+ * The stored reference is `{kind, id, label}` — never a URL. The server resolves
+ * live state and emits `route` only when the target is available; the link
+ * target always derives from that resolution. The local fallback below mirrors
+ * the same internal routes from the ref itself (still no stored URL) so a ref
+ * rendered before/without a route never turns into a raw anchor or a dead end.
+ */
+const STATE_COPY: Record<string, string> = {
+  deleted: 'Deleted',
+  expired: 'Expired',
+  missing: 'No longer available',
+};
+
+function refHref(item: InboxItem, ref: InboxRefView): string | null {
+  if (ref.route) return ref.route;
+  if (!ref.available || ref.state !== 'ok') return null;
+  const id = encodeURIComponent(ref.id);
+  const from = `from=inbox:${encodeURIComponent(item.object_id || item.orbit_id || item.id)}`;
+  switch (ref.kind) {
+    case 'file': return `/files/${id}/view?${from}`;
+    case 'folder': return `/files/${id}?${from}`;
+    case 'artifact': return `/artifacts/${id}`;
+    case 'work': return `/work/${id}`;
+    default: return null;
+  }
+}
+
+function InboxRefs({ item }: { item: InboxItem }) {
+  const refs = item.refs || [];
+  if (!refs.length) return null;
+  return (
+    <div className="ib-refs" role="group" aria-label="Linked files and items">
+      <p className="ib-refs-label">Linked</p>
+      <ul className="ib-ref-list">
+        {refs.map((ref) => {
+          const href = refHref(item, ref);
+          const label = ref.label || ref.title || ref.id;
+          return (
+            <li key={`${ref.kind}:${ref.id}`} className={`ib-ref ib-ref--${ref.state}`}>
+              {href ? (
+                <Link className="ib-ref-link" to={href}>
+                  <span className="ib-ref-label">{label}</span>
+                  <span className="ib-ref-kind">{ref.kind === 'folder' ? 'folder' : ref.kind}</span>
+                  <span className="ib-ref-arrow" aria-hidden="true">→</span>
+                </Link>
+              ) : (
+                <span className="ib-ref-link ib-ref-dead" aria-disabled="true">
+                  <span className="ib-ref-label">{label}</span>
+                  <span className="ib-ref-state">{STATE_COPY[ref.state] || 'Unavailable'}</span>
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 /** Expanded "details" body: the same context for all three outcomes. */
 function ItemDetails({ item }: { item: InboxItem }) {
@@ -193,6 +253,15 @@ export default function Inbox() {
   const evalPending = Number(evalStatus.data?.counts?.pending || 0);
   // A hand-typed ?view=evaluation on a gated-off workspace still shows the inbox.
   const view = evalEnabled && params.get('view') === 'evaluation' ? 'evaluation' : 'inbox';
+
+  // Back-from-viewer navigation lands on /inbox?item=<inbox_id>. Bring that
+  // item into view and mark it so the round trip is legible on a phone.
+  const focusItem = params.get('item') || '';
+  React.useEffect(() => {
+    if (!focusItem || q.isLoading) return;
+    const el = document.getElementById(`ib-${focusItem}`);
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
+  }, [focusItem, q.isLoading, q.data]);
 
   const active: InboxItem[] = (q.data?.active || []).filter((x: InboxItem) => !x.outbox);
   const outbox: InboxItem[] = q.data?.outbox || [];
@@ -372,7 +441,11 @@ export default function Inbox() {
     // way to read it — see D01.
     const body = plain(item.body);
     return (
-      <article className="ib-item ib-item--fyi" key={k}>
+      <article
+        className={`ib-item ib-item--fyi${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
+        id={`ib-${item.object_id || k}`}
+        key={k}
+      >
         <div className="ib-fyi-row">
           <div className="ib-fyi-main">
             <div className="ib-head">
@@ -401,6 +474,7 @@ export default function Inbox() {
         </div>
         {item.summary ? <p className="ib-fyi-summary">{item.summary}</p> : null}
         {body ? <p className="ib-fyi-body">{body}</p> : null}
+        <InboxRefs item={item} />
         {renderMenu(item)}
         {err[k] ? <p className="ib-error">{err[k]}</p> : null}
       </article>
@@ -550,7 +624,11 @@ export default function Inbox() {
 
     const proposal = item.execution_proposal;
     return (
-      <article className="ib-item ib-item--action" key={k}>
+      <article
+        className={`ib-item ib-item--action${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
+        id={`ib-${item.object_id || k}`}
+        key={k}
+      >
         <div className="ib-head">
           {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
           <h2 className="ib-title">{item.title}</h2>
@@ -563,6 +641,7 @@ export default function Inbox() {
           <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
           <CopyId id={item.orbit_id || item.id} kind="inbox item" />
         </div>
+        <InboxRefs item={item} />
         {item.status === 'submitted' || item.status === 'processing' ? executionLine(item) : null}
         {item.execution?.status === 'failed' ? executionLine(item) : null}
         {renderActions(item)}

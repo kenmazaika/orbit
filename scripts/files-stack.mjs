@@ -307,6 +307,20 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, seeded }));
       return;
     }
+    // Test hook: expire a file (accelerated TTL) so a browser run can render the
+    // viewer's expired state without waiting days. Test instrument only.
+    if (url.pathname === '/__expire' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const fileId = String(body.fileId || '');
+      const info = db.raw.prepare(
+        "UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ? AND kind = 'orbit.file'",
+      ).run(String(body.expiresAt || '2020-01-01T00:00:00.000Z'), fileId);
+      res.writeHead(info.changes ? 200 : 404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: Boolean(info.changes), fileId }));
+      return;
+    }
     // Test hook: claim the session's pending work.* action the way the bridge
     // does, so a browser run can freeze the input snapshot at execution start
     // without a live agent.

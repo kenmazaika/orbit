@@ -19,6 +19,7 @@ import NavMenu from './components/NavMenu';
 import Files from './pages/Files';
 import FolderDetail from './pages/FolderDetail';
 import FileEditor from './pages/FileEditor';
+import FileViewer from './pages/FileViewer';
 import './files.css';
 
 function Layout({ children }: { children: React.ReactNode }) {
@@ -66,6 +67,7 @@ export default function App() {
         <Route path="/notes/:slug" element={<NotePage />} />
         <Route path="/artifacts" element={<Artifacts />} />
         <Route path="/files" element={<Files />} />
+        <Route path="/files/:id/view" element={<FileViewer />} />
         <Route path="/files/:id" element={<FolderDetail />} />
         <Route path="/files/:id/edit" element={<FileEditor />} />
         <Route path="/inbox" element={<Inbox />} />

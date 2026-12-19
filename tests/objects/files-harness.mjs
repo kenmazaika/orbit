@@ -90,6 +90,32 @@ export async function mkBinary(call, folderId, filename, bytes, mime = 'applicat
 }
 
 /**
+ * Attest a file's current version through the real durable endpoint as a workspace
+ * agent. Looks up the version row from the DB so callers can pass just the file id.
+ * Returns the response json ({ durable, duplicate, file }).
+ */
+export async function attestRow(call, db, fileId, opts = {}) {
+  const row = db.raw.prepare('SELECT * FROM obj_objects WHERE id = ?').get(fileId);
+  if (!row) throw new Error(`attestRow: unknown file ${fileId}`);
+  const data = JSON.parse(row.data_json || '{}');
+  const version = db.raw.prepare('SELECT * FROM obj_file_versions WHERE id = ?').get(data.current_version_id);
+  if (!version) throw new Error(`attestRow: unknown version for ${fileId}`);
+  const res = await call(`/files/${fileId}/versions/${version.id}/durable`, {
+    method: 'POST',
+    auth: agentPrincipal(['files:read', 'files:write'], opts.workspaceId || row.workspace_id, opts.agentId || 'agent_attest'),
+    body: {
+      sha256: version.content_hash,
+      bytes: Number(version.size),
+      verified_at: new Date().toISOString(),
+      bridge: { label: 'test:bridge' },
+      ...(opts.extra || {}),
+    },
+  });
+  if (res.status !== 200) throw new Error(`attestRow failed: ${res.status} ${JSON.stringify(res.json)}`);
+  return res.json;
+}
+
+/**
  * Mint a real workspace agent token in `obj_api_tokens` and return the
  * Authorization header for it. Routes that check `agent` (the /agent/actions
  * queue) authenticate through the Bearer header, not through ctx.principal.

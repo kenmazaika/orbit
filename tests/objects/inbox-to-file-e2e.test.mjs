@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stack, uploadForm, mkFolder, mkText, mintAgentToken } from './files-harness.mjs';
+import { stack, uploadForm, mkFolder, mkText, mintAgentToken, attestRow } from './files-harness.mjs';
 
 /** A minimal, valid single-page PDF (an xref table included) for the report. */
 function makePdf(title) {
@@ -250,9 +250,10 @@ test('PROMPT §3 workflow stays graceful when the linked file is deleted or expi
   assert.equal(deadContent.status, 404);
   assert.equal(deadContent.json.state, 'deleted');
 
-  // Expired after the notification was sent (accelerated TTL, no waiting days):
+  // Expired after the notification was sent (attested temp file, TTL in the past):
   // the ref shows expired; the content read is 410 file_expired.
   const expiredFile = await upload('expired-report.pdf');
+  await attestRow(s.call, s.db, expiredFile.id);
   const expiredItem = await notify(expiredFile.id, 'Report expired');
   s.db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ?")
     .run('2020-01-01T00:00:00.000Z', expiredFile.id);

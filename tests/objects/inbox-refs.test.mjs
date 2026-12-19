@@ -4,7 +4,7 @@
 // headers, and patch/clear validation.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stack, uploadForm, mkFolder, mkText } from './files-harness.mjs';
+import { stack, uploadForm, mkFolder, mkText, attestRow } from './files-harness.mjs';
 import { createObject } from '../../worker/objects/service.ts';
 
 const VID = 'file_00000000000000ab';
@@ -162,8 +162,9 @@ test('deleted and expired files keep the notification graceful', async () => {
   assert.equal(late.status, 201);
   assert.equal(late.json.item.refs[0].state, 'deleted');
 
-  // Expired: live row, temp TTL in the past -> `expired` and 410 on content.
+  // Expired: an attested temp file with its TTL in the past -> `expired` and 410 on content.
   const pdf2 = await mkPdf(s.call, folder.id, 'temp-report.pdf');
+  await attestRow(s.call, s.db, pdf2.id);
   const made2 = await s.call('/inbox', {
     method: 'POST',
     body: { type: 'message', title: 'Temp ready', body: 'x', refs: [{ kind: 'file', id: pdf2.id }] },

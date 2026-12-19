@@ -9,7 +9,7 @@
 // shim + blob store double only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stack, mkFolder, mkText, mkBinary, uploadForm } from './files-harness.mjs';
+import { stack, mkFolder, mkText, mkBinary, uploadForm, attestRow } from './files-harness.mjs';
 import { createObject, createRevision } from '../../worker/objects/service.ts';
 import { runFilesGc } from '../../worker/objects/files-gc.ts';
 
@@ -73,19 +73,25 @@ test('new files get a retention class: authored markdown/text never expire, bina
 
   const pdf = await mkBinary(call, folder.id, 'report.pdf', bytes(64, 1), 'application/pdf');
   assert.equal(pdf.file.retention_class, 'temp');
-  assert.ok(pdf.file.expires_at, 'temp file has expires_at');
-  const ttlMs = Date.parse(pdf.file.expires_at) - Date.now();
+  assert.equal(pdf.file.expires_at, null, 'unattested temp file has no expiry');
+  assert.equal(pdf.file.durable, false);
+  // Attesting (durable copy confirmed by a bridge) arms the eviction clock.
+  const attested = await attestRow(call, db, pdf.file.id);
+  assert.ok(attested.file.expires_at, 'attested temp file has expires_at');
+  const ttlMs = Date.parse(attested.file.expires_at) - Date.now();
   assert.ok(ttlMs > 6.9 * 24 * 3600 * 1000 && ttlMs <= 7 * 24 * 3600 * 1000 + 5000, 'default TTL is 7 days');
 
   const img = await mkBinary(call, folder.id, 'shot.png', PNG, 'image/png');
   assert.equal(img.file.retention_class, 'temp');
+  assert.equal(img.file.expires_at, null);
 
   // Env accelerates the TTL for tests.
   const acc = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const f2 = await mkFolder(acc.call, 'Fast');
   const fast = await mkBinary(acc.call, f2.id, 'quick.bin', bytes(10, 2), 'application/octet-stream');
   assert.equal(fast.file.retention_class, 'temp');
-  const delta = Date.parse(fast.file.expires_at) - Date.now();
+  const fastAttested = await attestRow(acc.call, acc.db, fast.file.id);
+  const delta = Date.parse(fastAttested.file.expires_at) - Date.now();
   assert.ok(delta > 0 && delta <= 3000, `accelerated TTL applied (got ${delta} ms)`);
   assert.equal(count(db, 'obj_file_blobs'), 2, 'two binary blobs stored');
 });
@@ -96,6 +102,7 @@ test('artifact attachment protects, detach returns the file to temp with a fresh
   const folder = await mkFolder(call, 'Shots');
   const img = await mkBinary(call, folder.id, 'hero.png', PNG, 'image/png');
   assert.equal(img.file.retention_class, 'temp');
+  await attestRow(call, db, img.file.id);
 
   const attached = await call(`/artifacts/${art.id}/files`, { method: 'POST', body: { file_ids: [img.file.id] } });
   assert.equal(attached.status, 201);
@@ -103,7 +110,7 @@ test('artifact attachment protects, detach returns the file to temp with a fresh
   assert.equal(f.retention_class, 'artifact');
   assert.equal(f.expires_at, null);
 
-  // Detaching: back to temp, expiry = now + TTL.
+  // Detaching: an attested file returns to temp, expiry = now + TTL.
   const det = await call(`/artifacts/${art.id}/files/${img.file.id}`, { method: 'DELETE' });
   assert.equal(det.status, 200);
   f = (await call(`/files/${img.file.id}`)).json.file;
@@ -180,7 +187,8 @@ test('GC expires a due temp file: blob_missing_at, retention_state=expired, file
   const { db, blobs, call, env } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const folder = await mkFolder(call, 'Temp');
   const f = await mkBinary(call, folder.id, 'report.pdf', bytes(100, 7), 'application/pdf');
-  const before = Date.parse(f.file.expires_at);
+  const attested = await attestRow(call, db, f.file.id);
+  const before = Date.parse(attested.file.expires_at);
   assert.equal(count(db, 'obj_file_blobs'), 1);
 
   // Before the TTL passes: nothing expires.
@@ -230,6 +238,10 @@ test('GC expiry is bounded and ordered by expires_at; dryRun reports without wri
   const f1 = await mkBinary(call, folder.id, 'a.bin', bytes(10, 11), 'application/octet-stream');
   const f2 = await mkBinary(call, folder.id, 'b.bin', bytes(11, 12), 'application/octet-stream');
   const f3 = await mkBinary(call, folder.id, 'c.bin', bytes(12, 13), 'application/octet-stream');
+  // Only attested temp files can expire, so attest all three first.
+  await attestRow(call, db, f1.file.id);
+  await attestRow(call, db, f2.file.id);
+  await attestRow(call, db, f3.file.id);
   // Deterministic, ordered expiries: a < b < c.
   const base = Date.now() + 100_000;
   const set = (id, offset) => db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?')
@@ -278,8 +290,9 @@ test('class exemptions: authored, artifact-attached, Work-pinned, live Work outp
   // A legacy row: pre-0026 file (retention_class NULL, expires_at NULL).
   const legacy = await mkBinary(call, folder.id, 'legacy.bin', bytes(22, 23), 'application/octet-stream');
   db.raw.prepare('UPDATE obj_objects SET retention_class = NULL, expires_at = NULL WHERE id = ?').run(legacy.file.id);
-  // A plain temp file to prove the sweep still runs.
+  // A plain (attested) temp file to prove the sweep still runs.
   const temp = await mkBinary(call, folder.id, 'temp.bin', bytes(23, 24), 'application/octet-stream');
+  await attestRow(call, db, temp.file.id);
 
   const pinnedView = (await call(`/files/${pinned.file.id}`)).json.file;
   assert.equal(pinnedView.retention_class, 'pinned');
@@ -311,6 +324,7 @@ test('GC defensively re-classifies a due temp file that became protected instead
   const art = await newArtifact(db);
   const folder = await mkFolder(call, 'Race');
   const img = await mkBinary(call, folder.id, 'late.png', PNG, 'image/png');
+  await attestRow(call, db, img.file.id);
   // Force the row back to temp with an already-passed expiry, then attach it.
   db.raw.prepare("UPDATE obj_objects SET retention_class = 'temp', expires_at = ? WHERE id = ?")
     .run(new Date(Date.now() - 5000).toISOString(), img.file.id);
@@ -366,6 +380,8 @@ test('Work close reclassifies a produced file to temp with expiry = close + TTL'
   const { db, call } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const folder = await mkFolder(call, 'Out');
   const out = await mkBinary(call, folder.id, 'out.bin', bytes(18, 41), 'application/octet-stream');
+  // Attested before pinning so the reclassify-to-temp step arms its expiry clock.
+  await attestRow(call, db, out.file.id);
   // Simulate an output recorded by a live session.
   await insertWork(db, { id: 'work_out', state: 'working', outputIds: [out.file.id] });
   db.raw.prepare("UPDATE obj_objects SET data_json = json_set(data_json, '$.produced_by_work', 'work_out') WHERE id = ?").run(out.file.id);
@@ -388,6 +404,7 @@ test('reading content extends a temp file expiry (throttled) and rename/move ref
   const { db, call } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '600' });
   const folder = await mkFolder(call, 'Reads');
   const f = await mkBinary(call, folder.id, 'file.bin', bytes(12, 51), 'application/octet-stream');
+  await attestRow(call, db, f.file.id);
   const originalExpiry = fileRow(db, f.file.id).expires_at;
 
   // Backdate last_accessed_at past the 1 h throttle and pull the expiry in (still in the future).
@@ -418,6 +435,7 @@ test('reading content extends a temp file expiry (throttled) and rename/move ref
 test('reading an expired file is 410 and does not resurrect or extend it', async () => {
   const { db, call, env } = await stack({ ORBIT_FILES_TEMP_TTL_SECONDS: '2' });
   const f = await mkBinary(call, null, 'gone.bin', bytes(15, 61), 'application/octet-stream');
+  await attestRow(call, db, f.file.id);
   const later = new Date(Date.now() + 60_000).toISOString();
   await runFilesGc(db, env, { now: later });
   const before = fileRow(db, f.file.id);
@@ -488,7 +506,9 @@ test('GC summary is stored in obj_meta gc:last_run; workspace-scoped run stays s
 
   const folder = await mkFolder(call, 'G');
   const f = await mkBinary(call, folder.id, 't.bin', bytes(9, 81), 'application/octet-stream');
-  // Make the file due now (the route runs GC at the real current time).
+  // Attest so the file is expiry-eligible, then make it due now (the route runs GC at
+  // the real current time).
+  await attestRow(call, db, f.file.id);
   db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), f.file.id);
 
   const nowScoped = new Date(Date.now() + 60_000).toISOString();
@@ -533,6 +553,9 @@ test('legacy transition: pre-0026 rows never expire under GC; audit reports clas
   await call(`/artifacts/${art.id}/files`, { method: 'POST', body: { file_ids: [img.file.id] } });
   const pinned = await mkBinary(call, folder.id, 'pinned.bin', bytes(21, 92), 'application/octet-stream');
   await insertWork(db, { id: 'work_legacy', state: 'working', manifest: [manifestEntry(pinned.file, pinned.version)] });
+  // The pdf gets a durable attestation so the legacy transition can arm its expiry;
+  // an unattested legacy temp row would keep expires_at NULL.
+  await attestRow(call, db, pdf.file.id);
 
   // Replay the pre-0026 state: class NULL, no expiry (legacy semantics).
   for (const row of [md.file, pdf.file, img.file, pinned.file]) {
@@ -661,6 +684,7 @@ test('delete + GC never touches another workspace\'s files or blobs', async () =
 
   const folder = await mkFolder(call, 'Mine');
   const mine = await mkBinary(call, folder.id, 'mine.bin', bytes(20, 101), 'application/octet-stream');
+  await attestRow(call, db, mine.file.id);
   assert.equal(count(db, 'obj_file_blobs'), 2);
 
   // Workspace-scoped GC only expires ws_files' file.

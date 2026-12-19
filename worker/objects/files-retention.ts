@@ -61,14 +61,18 @@ export function isAuthoredData(data: Record<string, any>): boolean {
 
 /**
  * Derived lifecycle state of a file row: deleted > expired > active.
- * A temp file whose expires_at has passed is expired even before GC sweeps it.
+ * A temp file whose expires_at has passed is expired even before GC sweeps it —
+ * but ONLY once its version is durable-attested (obj_objects.durable_at). An
+ * unattested row with a stale/past expires_at (written before the gating or by
+ * an un-plumbed call site) is never reported expired: R2 may hold the only copy.
  */
-export function retentionStateOf(row: any, nowMs = Date.now()): 'deleted' | 'expired' | 'active' {
+export function retentionStateOf(row: any, nowMs = Date.now(), opts: { durable?: boolean } = {}): 'deleted' | 'expired' | 'active' {
   if (!row) return 'active';
   if (row.deleted_at) return 'deleted';
   const data = parseData(row);
   if (data.retention_state === 'expired' || row.status === 'expired') return 'expired';
-  if (row.retention_class === 'temp' && row.expires_at) {
+  const durable = opts.durable !== undefined ? Boolean(opts.durable) : Boolean(row.durable_at);
+  if (row.retention_class === 'temp' && row.expires_at && durable) {
     const exp = Date.parse(row.expires_at);
     if (Number.isFinite(exp) && exp <= nowMs) return 'expired';
   }
@@ -170,8 +174,12 @@ export function proposedClass(p: FileProtection): Exclude<RetentionClass, 'legac
   return 'temp';
 }
 
-export function expiresAtFor(cls: RetentionClass, nowIso: string, ttlSeconds: number): string | null {
-  if (cls !== 'temp') return null;
+/**
+ * Expiry timestamp for a file. Only an attested temp file may carry one: an
+ * unattested cloud copy can never be evicted (ARCHITECTURE §6.1).
+ */
+export function expiresAtFor(cls: RetentionClass, nowIso: string, ttlSeconds: number, durable = false): string | null {
+  if (cls !== 'temp' || !durable) return null;
   return new Date(Date.parse(nowIso) + Math.max(1, ttlSeconds) * 1000).toISOString();
 }
 
@@ -209,8 +217,11 @@ export async function recomputeFileRetention(db: any, workspaceId: string, fileI
     return { changed: false, retention_class: null, expires_at: null };
   }
   const lastAccessed = opts.activity ? now : (row.last_accessed_at || now);
+  // Expiry only ever applies to an attested temp file (ARCHITECTURE §6.1): the
+  // eviction clock starts when the durable copy is confirmed, never before.
+  const durable = Boolean(row.durable_at);
   const expiresAt = cls === 'temp'
-    ? expiresAtFor('temp', opts.activity || !row.last_accessed_at ? now : lastAccessed, ttl)
+    ? expiresAtFor('temp', opts.activity || !row.last_accessed_at ? now : lastAccessed, ttl, durable)
     : null;
   const nextData = { ...data };
   if (opts.clearExpired && cls !== 'temp') delete nextData.retention_state;
@@ -243,7 +254,9 @@ export async function touchFileActivity(db: any, workspaceId: string, row: any, 
   const intervalMs = (opts.touchSeconds ?? FILES_ACCESS_TOUCH_SECONDS) * 1000;
   if (!opts.force && Number.isFinite(last) && nowMs - last < intervalMs) return false;
   const ttl = opts.tempTtlSeconds ?? FILES_TEMP_TTL_SECONDS;
-  const expiresAt = row.retention_class === 'temp'
+  // Only an attested temp file has an expiry clock to reset; an unattested row
+  // stays expires_at NULL even if a legacy trigger wrote a value.
+  const expiresAt = row.retention_class === 'temp' && row.durable_at
     ? new Date(nowMs + Math.max(1, ttl) * 1000).toISOString()
     : null;
   await run(db,

@@ -42,7 +42,7 @@ async function auditRows(db, action = null) {
 test('0026 creates the admin, classification and storage tables and advances the pointer', () => {
   const db = makeDb();
   const raw = db.raw;
-  assert.equal(raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0026');
+  assert.equal(raw.prepare("SELECT v FROM obj_meta WHERE k = 'schema_version'").get().v, '0027');
   const tables = raw.prepare(
     `SELECT name FROM sqlite_master WHERE type='table' AND name IN
       ('obj_admin_keys','obj_admin_audit','obj_account_classes','obj_storage_usage','obj_upload_reservations')
@@ -66,7 +66,7 @@ test('0026 seeds storage usage counters from existing blobs', () => {
   for (const file of ['schema.sql', 'poc/artifact-review/schema.sql']) {
     raw.exec(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
   }
-  for (const file of MIGRATIONS.filter((m) => m !== '0026_ops_storage.sql')) {
+  for (const file of MIGRATIONS.filter((m) => m !== '0026_ops_storage.sql' && m !== '0027_durable_retrieval.sql')) {
     raw.exec(readFileSync(new URL(`../../migrations/objects/${file}`, import.meta.url), 'utf8'));
   }
   const at = new Date().toISOString();

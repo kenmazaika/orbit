@@ -439,7 +439,9 @@ export async function applyLegacyRetention(db: Db, principal: Principal, opts: {
       versionIds: versions.get(String(row.id)) || [], sets,
     });
     const cls = proposedClass(p) as Exclude<RetentionClass, 'legacy'>;
-    const expiresAt = cls === 'temp' ? tempExpiry : null;
+    // Only an attested version is expiry-eligible; an unattested legacy temp row
+    // keeps expires_at NULL (never evict the only copy).
+    const expiresAt = cls === 'temp' && row.durable_at ? tempExpiry : null;
     await run(db,
       `UPDATE obj_objects SET retention_class = ?, expires_at = ?, last_accessed_at = ?
         WHERE id = ? AND workspace_id = ? AND retention_class IS NULL`,

@@ -8,7 +8,7 @@
 import {
   listFolderContents, createFolder, getFolder, patchFolder, deleteFolder,
   folderTree, createTextFile, createBinaryFile, getFile, fileView, patchFile, deleteFile,
-  updateTextFile, replaceBinaryFile, rehydrateFile, getFileContent, listFileRevisions,
+  updateTextFile, replaceBinaryFile, rehydrateFile, attestDurableVersion, getFileContent, listFileRevisions,
   getFileRevision, searchFiles, resolveRef, recentFiles, zipEntries, limitsFrom,
   isFilesError, type FilesError,
 } from './files.ts';
@@ -208,7 +208,7 @@ export async function handleFilesApi(
     if (method === 'PATCH') {
       const parsed = await bodyJson(request);
       if (!parsed.ok) return err('bad_json');
-      const result = await patchFile(db, principal, id, parsed.body);
+      const result = await patchFile(db, principal, id, parsed.body, env);
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
     if (method === 'DELETE') {
@@ -258,6 +258,16 @@ export async function handleFilesApi(
     if (isFilesError(result)) return failResponse(result);
     const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file, env) ? link.ref : null;
     return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
+  }
+  // Durable-copy attestation (ARCHITECTURE §5.4): a bridge confirms it holds the exact
+  // hash-verified bytes of one version, which is what makes a temp file expiry-eligible.
+  const fileDurable = route.match(/^\/files\/([^/]+)\/versions\/([^/]+)\/durable$/);
+  if (fileDurable && method === 'POST') {
+    const parsed = await bodyJson(request);
+    if (!parsed.ok) return err('bad_json');
+    const result = await attestDurableVersion(db, principal, env,
+      decodeURIComponent(fileDurable[1]), decodeURIComponent(fileDurable[2]), parsed.body);
+    return isFilesError(result) ? failResponse(result) : jsonResponse(result);
   }
   const fileContent = route.match(/^\/files\/([^/]+)\/content$/);
   if (fileContent) {

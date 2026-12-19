@@ -7,9 +7,10 @@
 //
 // Phases:
 //   1. release stale upload reservations (+ orphan R2 objects) — storage-quota.ts hook
-//   2. expire due temp files (retention_class='temp' AND expires_at <= now), re-checking
-//      protections first — a file that became artifact/pinned/authored is re-classified,
-//      never expired
+//   2. expire due temp files (retention_class='temp' AND durable_at IS NOT NULL AND
+//      expires_at <= now), re-checking protections first — a file that became
+//      artifact/pinned/authored is re-classified, never expired. An unattested
+//      temp file is never expiry-eligible (R2 may hold the only copy).
 //   3. collect obj_file_blobs that no live, non-expired file references and no protected
 //      Work reference pins — DeleteObject is free on R2; counters are decremented
 //   4. hard-delete unreferenced tombstone file/folder rows older than the tombstone window
@@ -31,7 +32,7 @@ import {
 import { resolveBlobStore } from './blob-store.ts';
 import { releaseStaleReservations, releaseBlobBytes } from './storage-quota.ts';
 import {
-  workReferenceSets, fileProtection, proposedClass,
+  workReferenceSets, fileProtection, proposedClass, parseData,
   type ReferenceSets,
 } from './files-retention.ts';
 
@@ -52,6 +53,8 @@ export type GcSummary = {
   orphans_deleted: number;
   rate_limits_pruned: number;
   reservations_pruned: number;
+  jobs_pruned: number;
+  leases_released: number;
   dry_run: boolean;
 };
 
@@ -111,7 +114,18 @@ async function collectBlobs(db: Db, env: any, opts: {
            WHERE v.blob_id = b.id AND v.workspace_id = b.workspace_id
              AND o.deleted_at IS NULL
              AND COALESCE(json_extract(o.data_json,'$.retention_state'),'') != 'expired'
-             AND NOT (o.retention_class = 'temp' AND o.expires_at IS NOT NULL AND o.expires_at <= ?)
+             AND NOT (o.retention_class = 'temp' AND o.durable_at IS NOT NULL
+                      AND o.expires_at IS NOT NULL AND o.expires_at <= ?)
+        )
+        -- Belt and braces: a version whose file is marked expired but never had a
+        -- durable copy confirmed must keep its bytes (it cannot be re-retrieved).
+        AND NOT EXISTS (
+          SELECT 1 FROM obj_file_versions v2
+            JOIN obj_objects o2 ON o2.id = v2.file_id AND o2.workspace_id = v2.workspace_id
+           WHERE v2.blob_id = b.id AND v2.workspace_id = b.workspace_id
+             AND o2.deleted_at IS NULL
+             AND COALESCE(json_extract(o2.data_json,'$.retention_state'),'') = 'expired'
+             AND v2.durable_at IS NULL
         )
       ORDER BY b.created_at ASC
       LIMIT ?`, ...args);
@@ -214,6 +228,8 @@ export async function runFilesGc(db: Db, env: any, opts: {
     orphans_deleted: 0,
     rate_limits_pruned: 0,
     reservations_pruned: 0,
+    jobs_pruned: 0,
+    leases_released: 0,
     dry_run: dryRun,
   };
 
@@ -234,6 +250,7 @@ export async function runFilesGc(db: Db, env: any, opts: {
   const due = await all(db,
     `SELECT * FROM obj_objects
       WHERE kind = ? AND deleted_at IS NULL AND retention_class = 'temp'
+        AND durable_at IS NOT NULL
         AND expires_at IS NOT NULL AND expires_at <= ?
         AND COALESCE(json_extract(data_json,'$.retention_state'),'') != 'expired'
         ${wsFilter}
@@ -275,7 +292,10 @@ export async function runFilesGc(db: Db, env: any, opts: {
       `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
        VALUES (?, ?, ?, 'file.expired', 'system', ?, ?)`,
       crypto.randomUUID(), ws, row.id,
-      JSON.stringify({ id: row.id, reason: 'temp_expired', expires_at: row.expires_at, retention_class: 'temp' }), now);
+      JSON.stringify({
+        id: row.id, reason: 'temp_expired', expires_at: row.expires_at, retention_class: 'temp',
+        durable_at: row.durable_at || null, sha256: parseData(row).content_hash || null,
+      }), now);
   }
 
   // --- Phase 3: collect unreferenced blobs ---
@@ -308,6 +328,10 @@ export async function runFilesGc(db: Db, env: any, opts: {
       stmt(db,
         `DELETE FROM obj_file_versions WHERE file_id = ? AND workspace_id = ?`, row.id, ws),
       stmt(db,
+        `DELETE FROM obj_file_durable WHERE file_id = ? AND workspace_id = ?`, row.id, ws),
+      stmt(db,
+        `DELETE FROM obj_file_jobs WHERE file_id = ? AND workspace_id = ? AND state IN ('pending','claimed')`, row.id, ws),
+      stmt(db,
         `DELETE FROM obj_artifact_files WHERE file_id = ? AND workspace_id = ?`, row.id, ws),
       stmt(db,
         `DELETE FROM obj_relationships WHERE workspace_id = ? AND to_object_id = ?`, ws, row.id),
@@ -334,7 +358,35 @@ export async function runFilesGc(db: Db, env: any, opts: {
     await run(db, 'DELETE FROM obj_objects WHERE id = ? AND workspace_id = ? AND kind = ?', row.id, ws, FOLDER);
   }
 
-  // --- Phase 5: prune old rate-limit windows + finished reservations ---
+  // --- Phase 5: prune old rate-limit windows + finished reservations + finished job rows ---
+  // Release claimed jobs whose lease expired so a restarted/crashed bridge retries them.
+  const staleLease = await first(db,
+    `SELECT COUNT(*) AS n FROM obj_file_jobs
+      WHERE state = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? ${workspaceId ? 'AND workspace_id = ?' : ''}`,
+    ...([now, ...(workspaceId ? [workspaceId] : [])] as any[]));
+  summary.leases_released = Number(staleLease?.n || 0);
+  if (!dryRun && summary.leases_released > 0) {
+    await run(db,
+      `UPDATE obj_file_jobs
+          SET state = 'pending', lease_owner = NULL, lease_expires_at = NULL, claim_token_hash = NULL,
+              next_attempt_at = NULL, updated_at = ?
+        WHERE state = 'claimed' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? ${workspaceId ? 'AND workspace_id = ?' : ''}`,
+      ...([now, now, ...(workspaceId ? [workspaceId] : [])] as any[]));
+  }
+  const jobCutoff = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
+  if (dryRun) {
+    const n = await first(db,
+      `SELECT COUNT(*) AS n FROM obj_file_jobs
+        WHERE state IN ('done','failed') AND updated_at < ? ${workspaceId ? 'AND workspace_id = ?' : ''}`,
+      ...([jobCutoff, ...(workspaceId ? [workspaceId] : [])] as any[]));
+    summary.jobs_pruned = Number(n?.n || 0);
+  } else {
+    const res = await run(db,
+      `DELETE FROM obj_file_jobs
+        WHERE state IN ('done','failed') AND updated_at < ? ${workspaceId ? 'AND workspace_id = ?' : ''}`,
+      ...([jobCutoff, ...(workspaceId ? [workspaceId] : [])] as any[]));
+    summary.jobs_pruned = Number((res as any)?.meta?.changes ?? 0);
+  }
   const rlTable = await first(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='obj_rate_limits'");
   if (rlTable) {
     const cutoffMinute = Math.floor((nowMs - 48 * 3600 * 1000) / 60000);

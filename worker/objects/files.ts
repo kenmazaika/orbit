@@ -39,7 +39,7 @@ export type FileRecord = Record<string, any>;
 
 // ------------------------------------------------------------------ ids ---
 
-export type IdPrefix = 'fld' | 'file' | 'fver' | 'blob' | 'afl';
+export type IdPrefix = 'fld' | 'file' | 'fver' | 'blob' | 'afl' | 'fdr';
 
 export function newFileId(prefix: IdPrefix): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -223,6 +223,8 @@ export function fileView(row: Row, tree: Tree, currentVersion?: number | null, o
     // Retention (ARCHITECTURE §5.6, §6): NULL retention_class = pre-0026 legacy row.
     retention_class: row.retention_class || 'legacy',
     expires_at: row.expires_at || null,
+    durable_at: row.durable_at || null,
+    durable: Boolean(row.durable_at),
     retention_state: effectiveState,
     content_available: effectiveState === 'active',
     created_at: row.created_at,
@@ -964,7 +966,7 @@ export async function getFile(db: Db, principal: Principal, id: string):
 
 export async function patchFile(db: Db, principal: Principal, id: string, patch: {
   filename?: unknown; folder_id?: string | null; position?: unknown;
-}): Promise<{ file: Record<string, any> } | FilesError> {
+}, env: any = null): Promise<{ file: Record<string, any> } | FilesError> {
   const row = await rowById(db, principal.workspaceId, id, FILE);
   if (!row) return fail('not_found', 404);
   const data = dataOf(row);
@@ -1015,9 +1017,11 @@ export async function patchFile(db: Db, principal: Principal, id: string, patch:
     title, JSON.stringify(data), at, row.id, principal.workspaceId);
   if (changedName) await recordEvent(db, principal, { objectId: row.id, type: 'file.renamed', payload: { id: row.id, filename: title } });
   if (changedMove) await recordEvent(db, principal, { objectId: row.id, type: 'file.moved', payload: { id: row.id, folder_id: data.folder_id ?? null } });
-  // Rename / move is activity: refreshes last_accessed_at (and expiry for temp files);
-  // a move into/out of an artifact folder can change the retention class.
-  await recomputeFileRetention(db, principal.workspaceId, row.id, { now: at, activity: true });
+  // Rename / move is activity: refreshes last_accessed_at (and expiry for attested temp
+  // files); a move into/out of an artifact folder can change the retention class.
+  await recomputeFileRetention(db, principal.workspaceId, row.id, {
+    now: at, tempTtlSeconds: tempTtlFrom(env), activity: true,
+  });
   const updated = await rowById(db, principal.workspaceId, row.id, FILE);
   return { file: await fileViewFor(db, principal, updated!) };
 }
@@ -1173,7 +1177,9 @@ export async function replaceBinaryFile(db: Db, principal: Principal, env: any, 
   data.mime = info.mime;
   data.current_version_id = versionId;
   await run(db,
-    'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
+    // A new version is unattested by definition: clear the row-level durable mirror so
+    // the superseded version's attestation can never make the new bytes evictable.
+    'UPDATE obj_objects SET data_json = ?, durable_at = NULL, updated_at = ? WHERE id = ? AND workspace_id = ?',
     JSON.stringify(data), at, id, principal.workspaceId);
   await pruneVersions(db, principal.workspaceId, id);
   await recordEvent(db, principal, {
@@ -1238,6 +1244,168 @@ export async function rehydrateFile(db: Db, principal: Principal, env: any, id: 
   });
   if (isFilesError(result)) return result;
   return { ...result, duplicate: false, rehydrated: true };
+}
+
+// -------------------------------------------------------- durable attestation ---
+
+function durableView(row: Row): Record<string, any> {
+  return {
+    file_id: row.file_id,
+    version_id: row.version_id,
+    sha256: row.sha256,
+    bytes: Number(row.bytes),
+    verified_at: row.verified_at,
+    client_verified_at: row.client_verified_at || null,
+    bridge_id: row.bridge_id,
+    bridge_label: row.bridge_label || null,
+  };
+}
+
+/**
+ * POST /api/v1/files/:file_id/versions/:version_id/durable — record that a bridge
+ * has hash-verified and durably stored the exact bytes of this version
+ * (ARCHITECTURE §5.4, §6.1). The server never trusts the submitted hash: it must
+ * equal the version row's content_hash/size, and the live blob row must still
+ * exist. Attestation is per (workspace, file, version), idempotent for the same
+ * (sha256, bytes), and the only thing that makes a temp file expiry-eligible.
+ */
+export async function attestDurableVersion(db: Db, principal: Principal, env: any,
+  fileId: string, versionId: string, input: any):
+  Promise<{ durable: Record<string, any>; duplicate: boolean; file: Record<string, any> } | FilesError> {
+  if (!principal || principal.kind !== 'agent') {
+    return fail('agent_only', 403, { need: 'agent' });
+  }
+  const body = input && typeof input === 'object' ? input : {};
+  const submittedSha = typeof body.sha256 === 'string' ? body.sha256.trim().toLowerCase() : '';
+  const submittedBytes = Number(body.bytes);
+
+  const row = await rowById(db, principal.workspaceId, fileId, FILE);
+  if (!row) return fail('not_found', 404, { detail: 'file_not_found' });
+  const version = await getVersionRow(db, principal.workspaceId, fileId, versionId);
+  if (!version) return fail('not_found', 404, { detail: 'version_not_found' });
+  if (Number(version.text) === 1 || version.text === true) return fail('not_binary', 409);
+
+  // The blob must still exist on the server side: attesting bytes the server can no
+  // longer describe would let a lost file be "confirmed" from an unverifiable claim.
+  let blobExists = false;
+  if (!version.blob_missing_at && version.blob_id) {
+    const blob = await first(db,
+      'SELECT id FROM obj_file_blobs WHERE id = ? AND workspace_id = ?',
+      version.blob_id, principal.workspaceId);
+    blobExists = Boolean(blob);
+  }
+  if (!blobExists) return fail('blob_missing', 409, { file_id: fileId, version_id: versionId });
+
+  if (submittedSha !== String(version.content_hash || '')) {
+    return fail('sha_mismatch', 409, {
+      submitted: submittedSha || null, expected: version.content_hash || null,
+      file_id: fileId, version_id: versionId,
+    });
+  }
+  if (!Number.isFinite(submittedBytes) || submittedBytes !== Number(version.size)) {
+    return fail('size_mismatch', 409, {
+      submitted: Number.isFinite(submittedBytes) ? submittedBytes : null,
+      expected: Number(version.size),
+      file_id: fileId, version_id: versionId,
+    });
+  }
+
+  // Optional job_id must be a persist job for this exact version in this workspace.
+  let job: Row | null = null;
+  if (body.job_id !== undefined && body.job_id !== null && body.job_id !== '') {
+    job = await first(db,
+      'SELECT * FROM obj_file_jobs WHERE id = ? AND workspace_id = ?',
+      String(body.job_id), principal.workspaceId);
+    if (!job || job.kind !== 'persist' || job.file_id !== fileId || job.version_id !== versionId) {
+      return fail('job_mismatch', 409, { job_id: String(body.job_id), file_id: fileId, version_id: versionId });
+    }
+  }
+
+  const at = nowIso();
+  const bridgeLabel = body?.bridge && typeof body.bridge === 'object' && body.bridge.label
+    ? String(body.bridge.label).slice(0, 200)
+    : (typeof body.bridge === 'string' ? body.bridge.slice(0, 200) : null);
+  const clientVerifiedAt = typeof body.verified_at === 'string' && body.verified_at
+    ? body.verified_at : null;
+
+  const completeJob = async () => {
+    if (job && job.state !== 'done') {
+      await run(db,
+        `UPDATE obj_file_jobs SET state = 'done', completed_at = ?, updated_at = ?,
+            lease_owner = NULL, lease_expires_at = NULL, claim_token_hash = NULL
+          WHERE id = ? AND workspace_id = ?`,
+        at, at, job.id, principal.workspaceId);
+    }
+  };
+
+  const existing = await first(db,
+    'SELECT * FROM obj_file_durable WHERE workspace_id = ? AND file_id = ? AND version_id = ?',
+    principal.workspaceId, fileId, versionId);
+  if (existing) {
+    if (existing.sha256 !== submittedSha || Number(existing.bytes) !== submittedBytes) {
+      return fail('already_attested', 409, {
+        file_id: fileId, version_id: versionId,
+        attested_sha256: existing.sha256, attested_bytes: Number(existing.bytes),
+      });
+    }
+    await completeJob();
+    const fresh = await rowById(db, principal.workspaceId, fileId, FILE);
+    return { durable: durableView(existing), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
+  }
+
+  const durableId = newFileId('fdr');
+  const inserted = await run(db,
+    `INSERT INTO obj_file_durable
+      (id, workspace_id, file_id, version_id, sha256, bytes, bridge_id, bridge_label,
+       client_verified_at, verified_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workspace_id, file_id, version_id) DO NOTHING`,
+    durableId, principal.workspaceId, fileId, versionId, submittedSha, submittedBytes,
+    principal.id, bridgeLabel, clientVerifiedAt, at, at);
+  if (Number((inserted as any)?.meta?.changes ?? 1) === 0) {
+    // Lost a concurrent attestation race: re-read and apply the same idempotency rule.
+    const raced = await first(db,
+      'SELECT * FROM obj_file_durable WHERE workspace_id = ? AND file_id = ? AND version_id = ?',
+      principal.workspaceId, fileId, versionId);
+    if (!raced || raced.sha256 !== submittedSha || Number(raced.bytes) !== submittedBytes) {
+      return fail('already_attested', 409, { file_id: fileId, version_id: versionId });
+    }
+    await completeJob();
+    const fresh = await rowById(db, principal.workspaceId, fileId, FILE);
+    return { durable: durableView(raced), duplicate: true, file: await fileViewFor(db, principal, fresh!) };
+  }
+
+  const data = dataOf(row);
+  const isCurrent = String(data.current_version_id || '') === versionId;
+  const statements = [
+    stmt(db, 'UPDATE obj_file_versions SET durable_at = ? WHERE id = ? AND file_id = ? AND workspace_id = ?',
+      at, versionId, fileId, principal.workspaceId),
+  ];
+  if (isCurrent) {
+    statements.push(stmt(db,
+      'UPDATE obj_objects SET durable_at = ? WHERE id = ? AND workspace_id = ?',
+      at, fileId, principal.workspaceId));
+  }
+  await batch(db, statements);
+
+  // The eviction clock starts now: an attested temp file gets expires_at = now + TTL;
+  // protected/legacy classes still keep expires_at NULL.
+  await recomputeFileRetention(db, principal.workspaceId, fileId, {
+    now: at, tempTtlSeconds: tempTtlFrom(env), activity: true,
+  });
+  await recordEvent(db, principal, {
+    objectId: fileId, type: 'file.durable', actor: `bridge:${principal.id}`,
+    payload: {
+      file_id: fileId, version_id: versionId, sha256: submittedSha, bytes: submittedBytes,
+      bridge_label: bridgeLabel, job_id: job?.id || null,
+    },
+  });
+  await completeJob();
+
+  const durableRow = await first(db,
+    'SELECT * FROM obj_file_durable WHERE id = ? AND workspace_id = ?', durableId, principal.workspaceId);
+  const fresh = await rowById(db, principal.workspaceId, fileId, FILE);
+  return { durable: durableView(durableRow), duplicate: false, file: await fileViewFor(db, principal, fresh!) };
 }
 
 // ------------------------------------------------------------- content ---

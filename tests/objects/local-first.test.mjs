@@ -8,7 +8,7 @@
 // storage: in-memory D1 shim + blob store double only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stack, mkFolder, mkText, mkBinary, uploadForm, agentPrincipal, OTHER } from './files-harness.mjs';
+import { stack, mkFolder, mkText, mkBinary, uploadForm, agentPrincipal, OTHER, attestRow } from './files-harness.mjs';
 import { runFilesGc } from '../../worker/objects/files-gc.ts';
 
 function bytes(n, seed) {
@@ -20,11 +20,16 @@ function bytes(n, seed) {
 const count = (db, table, where = '', ...args) =>
   Number(db.raw.prepare(`SELECT COUNT(*) AS c FROM ${table} ${where}`).get(...args).c);
 
-/** Expire a temp file through the real GC sweep (accelerated TTL, no waiting). */
-async function expireViaGc(db, env, fileId, opts = {}) {
+/**
+ * Expire a temp file through the real GC sweep (accelerated TTL, no waiting).
+ * Only an attested (durable) temp file is expiry-eligible, so attest first, then
+ * pull its expires_at into the past and run the sweep.
+ */
+async function expireViaGc(s, fileId, opts = {}) {
+  await attestRow(s.call, s.db, fileId);
   const past = new Date(Date.now() - 5000).toISOString();
-  db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?').run(past, fileId);
-  return runFilesGc(db, env, { now: new Date().toISOString(), ...opts });
+  s.db.raw.prepare('UPDATE obj_objects SET expires_at = ? WHERE id = ?').run(past, fileId);
+  return runFilesGc(s.db, s.env, { now: new Date().toISOString(), ...opts });
 }
 
 test('expiry keeps metadata + stable id: GET /files/:id, listings, revisions and Inbox refs show expired', async () => {
@@ -43,7 +48,7 @@ test('expiry keeps metadata + stable id: GET /files/:id, listings, revisions and
   assert.equal(item.refs[0].state, 'ok');
   assert.equal(item.refs[0].content_available, true);
 
-  const summary = await expireViaGc(s.db, s.env, pdf.file.id);
+  const summary = await expireViaGc(s, pdf.file.id);
   assert.equal(summary.files_expired, 1);
   assert.equal(summary.blobs_deleted, 1);
 
@@ -113,7 +118,7 @@ test('POST /files/:id/rehydrate restores the same file id (new version, fresh ex
     body: { type: 'message', title: 'Sprint complete', body: 'Report ready', refs: [{ kind: 'file', id: pdf.file.id, label: 'View report' }] },
   })).json.item;
 
-  await expireViaGc(s.db, s.env, pdf.file.id);
+  await expireViaGc(s, pdf.file.id);
   assert.equal((await s.call(`/files/${pdf.file.id}/content`)).status, 410);
   assert.equal(count(s.db, 'obj_file_blobs'), 0);
 
@@ -135,8 +140,9 @@ test('POST /files/:id/rehydrate restores the same file id (new version, fresh ex
   assert.equal(res.json.version.version, 2, 'version N+1');
   assert.equal(res.json.version.size, 240);
   assert.equal(res.json.version.base_version_id, pdf.file.current_version_id);
-  const expiryMs = Date.parse(res.json.file.expires_at) - Date.now();
-  assert.ok(expiryMs > 3500 * 1000 && expiryMs <= 3605 * 1000, `fresh expiry = now + TTL (got ${expiryMs} ms)`);
+  // The new version is unattested: no expiry until a bridge attests the new bytes.
+  assert.equal(res.json.file.durable, false);
+  assert.equal(res.json.file.expires_at, null);
 
   // Availability is back under the same id; bytes are the new ones; one blob stored.
   const content = await s.call(`/files/${pdf.file.id}/content`);
@@ -186,7 +192,7 @@ test('re-uploading the same bytes to an expired file is a real rehydration, not 
   const folder = await mkFolder(s.call, 'Reports');
   const original = bytes(150, 5);
   const pdf = await mkBinary(s.call, folder.id, 'same.pdf', original, 'application/pdf');
-  await expireViaGc(s.db, s.env, pdf.file.id);
+  await expireViaGc(s, pdf.file.id);
 
   const res = await s.call(`/files/${pdf.file.id}/content?base_version_id=${pdf.file.current_version_id}`, {
     method: 'PUT',
@@ -211,7 +217,7 @@ test('PUT /files/:id/content (base_version_id) on an expired file is the documen
     method: 'POST',
     body: { type: 'message', title: 'Ready', body: 'x', refs: [{ kind: 'file', id: pdf.file.id }] },
   })).json.item;
-  await expireViaGc(s.db, s.env, pdf.file.id);
+  await expireViaGc(s, pdf.file.id);
 
   const replacement = bytes(90, 7);
   const res = await s.call(`/files/${pdf.file.id}/content?base_version_id=${pdf.file.current_version_id}`, {
@@ -228,7 +234,7 @@ test('PUT /files/:id/content (base_version_id) on an expired file is the documen
   assert.equal((await s.call(`/inbox/${item.id}`)).json.item.refs[0].state, 'ok');
 
   // A stale base_version_id on an expired file still conflicts (precondition unchanged).
-  await expireViaGc(s.db, s.env, pdf.file.id);
+  await expireViaGc(s, pdf.file.id);
   const stale = await s.call(`/files/${pdf.file.id}/content?base_version_id=${pdf.file.current_version_id}`, {
     method: 'PUT',
     body: bytes(91, 8),
@@ -255,7 +261,7 @@ test('rehydrate authorization and validation: workspace-scoped, write scope requ
   assert.equal(text.status, 409);
   assert.equal(text.json.error, 'not_expired');
 
-  await expireViaGc(s.db, s.env, pdf.file.id);
+  await expireViaGc(s, pdf.file.id);
 
   // Read-only agent scope cannot rehydrate (write scope required).
   const ro = await s.call(`/files/${pdf.file.id}/rehydrate`, {

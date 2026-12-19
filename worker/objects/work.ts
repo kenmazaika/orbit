@@ -879,7 +879,7 @@ export async function createWork(db: Db, principal: Principal, input: any, ctx: 
   if (message || genesis) {
     await appendMessage(db, principal, session, {
       role: genesis && !message ? 'system' : 'user',
-      text: message || `Started from: ${genesis?.title || genesis?.ref || 'source'}`,
+      text: message || String(genesis?.start_text || '').trim() || `Started from: ${genesis?.title || genesis?.ref || 'source'}`,
       kind: 'genesis',
     });
   }
@@ -2527,6 +2527,17 @@ function interactionLine(instruction: string) {
   return instruction ? instruction : '';
 }
 
+// O2: a session moved from the Inbox carries the item's own words in its first
+// message, not only the model-facing source snapshot. The genesis note names the
+// item and includes its summary and body so a human reading the conversation (and
+// the agent reading the transcript) sees what the session is about.
+function inboxGenesisNote(item: any) {
+  const head = `Started from: [${item.orbit_id || item.id}] ${item.title || 'Inbox item'}`;
+  const summary = clean(item.summary || '', 1000).trim();
+  const body = clean(item.body || '', 4000).trim();
+  return [head, summary, body].filter(Boolean).join('\n\n');
+}
+
 function inboxWorkingAgreement(mode: 'guided' | 'explore' | 'execute'): string[] {
   if (mode === 'execute') {
     return [
@@ -2661,6 +2672,7 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
       type: 'inbox', ref: item.orbit_id, title: item.title,
       url: absoluteLink(input.baseUrl || '', '/inbox/'),
       snapshot: context, summary: item.summary || item.title,
+      start_text: inboxGenesisNote(item),
     },
     // Mode is part of the key: a retry of the same choice finds its own session;
     // the item's work_id short-circuit above is the primary guard.

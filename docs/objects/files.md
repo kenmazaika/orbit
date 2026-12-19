@@ -201,6 +201,9 @@ between a file and an artifact (`obj_artifact_files`).
   versions, its blob and every other artifact are untouched.
 - `DELETE /files/:id`: a human may soft-delete a referenced file (the attachment
   shows `file_deleted: true`); an agent gets `409 {error:'file_in_use', artifacts}`.
+  The row is intentionally kept, not left dangling: `POST /files/:id/restore` makes
+  the same attachment resolve again (regression: `tests/objects/repairs-b-delete-restore.test.mjs`).
+  To remove an attachment without deleting the file, use `DELETE /artifacts/:id/files/:fileId`.
 - Legacy `DELETE /images/:id` on a back-filled asset detaches the relationship and
   leaves the `obj_assets` row in place (published URLs keep resolving).
 

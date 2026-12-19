@@ -66,6 +66,13 @@ export default function FolderDetail() {
 
   const uploader = useUploader(id, refresh);
   const openFile = React.useCallback((file: FileRec) => {
+    // Local-first (ARCHITECTURE §6): an expired file keeps its metadata and id but
+    // has no bytes — open the read-only viewer's expired state instead of a broken
+    // image/PDF request.
+    if (file.retention_state === 'expired' || file.content_available === false) {
+      nav(`/files/${encodeURIComponent(file.id)}/view`);
+      return;
+    }
     if (isImage(file)) {
       const at = images.findIndex((f) => f.id === file.id);
       setPreview(at >= 0 ? at : 0);

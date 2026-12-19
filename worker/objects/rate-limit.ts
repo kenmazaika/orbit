@@ -32,6 +32,7 @@ export type RateLimitResult =
 export function isUploadRequest(method: string, route: string): boolean {
   const m = String(method || '').toUpperCase();
   if (route === '/files' && m === 'POST') return true;
+  if (m === 'POST' && /^\/files\/[^/]+\/rehydrate$/.test(route)) return true;
   return m === 'PUT' && /^\/files\/[^/]+\/content$/.test(route);
 }
 

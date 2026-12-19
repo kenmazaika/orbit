@@ -8,7 +8,7 @@
 import {
   listFolderContents, createFolder, getFolder, patchFolder, deleteFolder,
   folderTree, createTextFile, createBinaryFile, getFile, fileView, patchFile, deleteFile,
-  updateTextFile, replaceBinaryFile, getFileContent, listFileRevisions,
+  updateTextFile, replaceBinaryFile, rehydrateFile, getFileContent, listFileRevisions,
   getFileRevision, searchFiles, resolveRef, recentFiles, zipEntries, limitsFrom,
   isFilesError, type FilesError,
 } from './files.ts';
@@ -117,7 +117,9 @@ export async function handleFilesApi(
   if (folderOne) {
     const id = decodeURIComponent(folderOne[1]);
     if (method === 'GET') {
-      const result = await getFolder(db, principal, id);
+      const result = await getFolder(db, principal, id, {
+        hideExpired: params.get('hide_expired') === '1' || params.get('hide_expired') === 'true',
+      });
       return isFilesError(result) ? failResponse(result) : jsonResponse(result);
     }
     if (method === 'PATCH') {
@@ -172,6 +174,7 @@ export async function handleFilesApi(
       limit: Number(params.get('limit') || 50),
       offset: Number(params.get('offset') || 0),
       sort: params.get('sort') || 'manual',
+      hideExpired: params.get('hide_expired') === '1' || params.get('hide_expired') === 'true',
     });
     return isFilesError(result) ? failResponse(result) : jsonResponse(result);
   }
@@ -216,6 +219,45 @@ export async function handleFilesApi(
   const fileRestore = route.match(/^\/files\/([^/]+)\/restore$/);
   if (fileRestore && method === 'POST') {
     return err('restore_removed', 410, { detail: 'deleted_files_cannot_be_restored' });
+  }
+  // Explicit rehydration (ARCHITECTURE §6, D14): reattach a fresh binary to an
+  // expired file's existing metadata/id so old Inbox references work again.
+  // Multipart (`file` part, same shape as PUT /content) or raw bytes. Only valid
+  // while the file reads as expired, else 409 not_expired.
+  const fileRehydrate = route.match(/^\/files\/([^/]+)\/rehydrate$/);
+  if (fileRehydrate && method === 'POST') {
+    const id = decodeURIComponent(fileRehydrate[1]);
+    let bytes: Uint8Array;
+    let mime: string | null;
+    const ctype = (request.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('multipart/form-data')) {
+      let form: FormData;
+      try {
+        form = await request.formData();
+      } catch {
+        return err('bad_request', 400, { detail: 'invalid multipart body' });
+      }
+      const part: any = form.get('file');
+      if (!part || typeof part === 'string' || typeof part.arrayBuffer !== 'function') {
+        return err('bad_request', 400, { detail: 'file part required' });
+      }
+      bytes = new Uint8Array(await part.arrayBuffer());
+      mime = part.type || null;
+    } else {
+      bytes = new Uint8Array(await request.arrayBuffer());
+      mime = request.headers.get('content-type');
+    }
+    if (!bytes.length) return err('empty_file', 400);
+    const link = await workLinkTarget(db, principal, params.get('work_session_id') ?? request.headers.get('x-orbit-work-session'));
+    if (link && !link.ok) return err(link.error, link.status, link.extra);
+    const result = await rehydrateFile(db, principal, env, id, {
+      bytes, mime,
+      ifMatchHash: request.headers.get('if-match') || undefined,
+      source: params.get('source') || 'edit',
+    });
+    if (isFilesError(result)) return failResponse(result);
+    const linkedWork = link && link.ok && await linkFileToWork(db, principal, link.id, result.file, env) ? link.ref : null;
+    return jsonResponse(linkedWork ? { ...result, work_session_id: linkedWork } : result);
   }
   const fileContent = route.match(/^\/files\/([^/]+)\/content$/);
   if (fileContent) {

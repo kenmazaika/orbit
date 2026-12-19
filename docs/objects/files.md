@@ -75,9 +75,9 @@ same-origin CSRF rule.
 
 | Method | Path | Notes |
 |---|---|---|
-| `GET` | `/files?folder_id=<id\|root>&limit=&offset=&sort=name\|updated\|manual` | one level; folders + files paginated together |
+| `GET` | `/files?folder_id=<id\|root>&limit=&offset=&sort=name\|updated\|manual` | one level; folders + files paginated together; expired files stay listed (`retention_state:'expired'`) unless `?hide_expired=1` |
 | `POST` | `/folders` | `{name, parent_id?}` → `201 {folder}`; `409 name_taken`, `404 parent_not_found` |
-| `GET` | `/folders/:id` | `{folder, path, folders, files, artifact}` |
+| `GET` | `/folders/:id` | `{folder, path, folders, files, artifact}`; `?hide_expired=1` drops expired files |
 | `PATCH` | `/folders/:id` | `{name?, parent_id?, position?}`; `409 cycle` |
 | `DELETE` | `/folders/:id?recursive=1` | immediate delete of the subtree; non-empty without recursive → `409 not_empty`; unreferenced blobs freed promptly |
 | `POST` | `/folders/:id/restore` | **removed** — `410 {error:'restore_removed'}` (no 30-day window) |
@@ -90,8 +90,9 @@ same-origin CSRF rule.
 |---|---|---|
 | `POST` | `/files` | JSON `{folder_id?, filename, content, mime?}` for text kinds, or `multipart/form-data` with `file` + `folder_id` (+ optional `filename`) for any bytes. Supports `Idempotency-Key` (24 h) |
 | `GET` | `/files/:id` | `{file}` — includes `retention_class`, `expires_at`, `retention_state`, `content_available` |
-| `GET` | `/files/:id/content?version=<fver>&download=1` | bytes; `ETag: "<sha256>"`, `If-None-Match` → `304`; inline only for safe kinds; `nosniff` |
-| `PUT` | `/files/:id/content` | binary replace; requires `If-Match: "<hash>"` or `?base_version_id=` |
+| `GET` | `/files/:id/content?version=<fver>&download=1` | bytes; `ETag: "<sha256>"`, `If-None-Match` → `304`; inline only for safe kinds; `nosniff`. Expired file → `410 {error:'file_expired', state:'expired', file_id, expires_at, can_reupload:true, file:{id, filename, size, mime, retention_class, expires_at}}` |
+| `PUT` | `/files/:id/content` | binary replace; requires `If-Match: "<hash>"` or `?base_version_id=`. On an expired file this is the explicit re-upload (emits `file.rehydrated`) |
+| `POST` | `/files/:id/rehydrate` | explicit rehydration: multipart `file` (or raw bytes) reattaches a binary to an **expired** file's id — version N+1, fresh temp expiry, `{file, version, duplicate:false, rehydrated:true}`; `409 not_expired` if available; `404` unknown/deleted/foreign; write scope required. See `local-first.md` |
 | `PUT` | `/files/:id/markdown` | `{content, base_version_id}` or `If-Match`; `428` missing precondition, `409 conflict` with current state, `413`, `415` |
 | `PATCH` | `/files/:id` | `{filename?, folder_id?, position?}` |
 | `DELETE` | `/files/:id` | immediate logical delete; unreferenced blob freed promptly; agent + live attachment → `409 file_in_use` |

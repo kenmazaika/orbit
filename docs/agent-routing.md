@@ -42,4 +42,7 @@ Reads resolve each ref into a `RefView` with live `state` (`ok|deleted|expired|m
 `available`, metadata and an internal `route` — no public or signed links exist.
 `GET /api/v1/files/:id/content` is the read-only preview (`inline` for safe types,
 `?download=1` for attachment); a deleted file answers `404 {state:'deleted'}`, an
-expired file `410 {error:'file_expired'}`. Details: `docs/objects/inbox-refs.md`.
+expired file `410 {error:'file_expired', ..., can_reupload:true}`. An expired file keeps
+its metadata, id and ref — `orbit files rehydrate <file-id> <local-path>` (or
+`POST /api/v1/files/:id/rehydrate`) puts the local copy back so the same ref resolves
+`ok` again (`docs/objects/local-first.md`). Details: `docs/objects/inbox-refs.md`.

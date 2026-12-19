@@ -92,6 +92,12 @@ function UnavailableState({ state, filename, fileId, backTo, backLabel }: {
         <span className="fv-state-mark" aria-hidden="true">!</span>
         <h1 className="fv-filename">{filename || 'File unavailable'}</h1>
         <p className="fv-state-msg">{stateMessage(state)}</p>
+        {state === 'expired' && (
+          <p className="fv-note">
+            Re-upload the local copy with your agent: <code>orbit files rehydrate {fileId} &lt;local-path&gt;</code>
+            {' '}— the same file link works again once it is back.
+          </p>
+        )}
         <div className="fv-state-meta">
           <CopyId id={fileId} kind="file" />
         </div>

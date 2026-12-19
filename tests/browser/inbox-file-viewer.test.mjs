@@ -410,11 +410,15 @@ test('deleted, expired and missing files render graceful states with a way back 
     msg: (document.querySelector('.fv-state-msg')?.textContent || '').trim(),
     back: document.querySelector('.fv-state-back')?.getAttribute('href') || '',
     copyId: Boolean(document.querySelector('.fv-state-card .copyid')),
+    hint: (document.querySelector('.fv-state-card .fv-note')?.textContent || '').trim(),
     download: document.querySelectorAll('.fv-wrap a[download], .fv-download').length,
   }));
   assert.equal(expired.msg, 'This file has expired from Orbit. Ask your agent to upload it again.');
   assert.equal(expired.back, `/inbox?item=${seed.expiredItem.object_id}`);
   assert.equal(expired.copyId, true, 'the file id can be copied to ask the agent to re-upload');
+  // Local-first (G11): the expired card names the explicit re-upload command + file id.
+  assert.match(expired.hint, /orbit files rehydrate /);
+  assert.ok(expired.hint.includes(seed.expiredFile.id), 'hint names the stable file id');
   assert.equal(expired.download, 0);
   await noOverflow(page, 'expired state at 390');
   await shot(page, 'viewer-expired-390.png');

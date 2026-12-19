@@ -74,7 +74,10 @@ route, now also graceful for gone files; no public or signed URLs):
   (`x-content-type-options: nosniff`, `cache-control: private…`);
 - `?download=1` forces `content-disposition: attachment`;
 - deleted file → `404 {error:'not_found', state:'deleted', detail:'file_deleted', file_id}`;
-- expired file → `410 {error:'file_expired', state:'expired', file_id, expires_at}`;
+- expired file → `410 {error:'file_expired', state:'expired', file_id, expires_at, can_reupload:true, file:{id, filename, size, mime, retention_class, expires_at}}`
+  (metadata + stable id stay; re-uploading the local copy to the same id —
+  `POST /files/:id/rehydrate` — makes the same ref resolve `ok` again; see
+  [`local-first.md`](./local-first.md));
 - every read is scoped by the caller's workspace: another workspace gets `404`.
 
 ## CLI

@@ -57,8 +57,12 @@ Expiry (lazy on read + the GC sweep):
 
 The metadata row, versions and any inline text stay. `GET /files/:id` returns 200
 with `retention_state:'expired'`, `content_available:false`; `GET /files/:id/content`
-returns `410 {error:'file_expired', ...}` (re-upload / rehydrate is card G11).
-Expired temp files are listed (marked) so the user can see the file existed.
+returns `410 {error:'file_expired', state:'expired', file_id, expires_at,
+can_reupload:true, file:{id, filename, size, mime, retention_class, expires_at}}`.
+Expired temp files are listed (marked) so the user can see the file existed
+(`?hide_expired=1` hides them). Re-uploading the local copy to the same id
+(`POST /files/:id/rehydrate` or `PUT /files/:id/content` with `base_version_id`)
+restores availability — see [`local-first.md`](./local-first.md).
 
 Defensive re-check: if a due `temp` file is found attached to a live artifact, pinned
 by a manifest, authored or referenced by a live Work session during the sweep, GC
@@ -174,8 +178,11 @@ again").
 `content_available`. The Files index (`react/src/pages/Files.tsx`) and folder detail
 (`react/src/pages/FolderDetail.tsx`) show a small chip on `temp` files only:
 "Expires <date>" (or "Expires soon" within 24 h, "Expired — re-upload to restore"
-once past). Authored / artifact / pinned / legacy files show nothing. The read-only
-viewer's expired state and rehydration are card G11.
+once past). Authored / artifact / pinned / legacy files show nothing. Expired files
+stay listed (metadata + stable id survive) unless `?hide_expired=1`; opening one
+shows the read-only viewer's expired card with the explicit `orbit files rehydrate`
+command. The full local-first contract (expired state, explicit re-upload, future
+auto-rehydration design) is [`local-first.md`](./local-first.md).
 
 ## Tests
 

@@ -16,6 +16,25 @@ export const EMAIL_TEST_DOMAINS: readonly string[] = [
   'example.test', 'example.com', 'example.invalid', 'example.org',
 ];
 
+// Ken's own plus-addressed mailbox aliases on the owner domain are test
+// identities created by sprint/onboarding harnesses (`ken+onb-…`, `ken+act…`,
+// `ken+e2e…`). This is deliberately narrower than a domain rule: `ken@` and
+// any other mailbox on the domain are untouched, and only the owner of that
+// mailbox can create a `ken+…` alias.
+export const OWNER_ALIAS_DOMAIN = 'lumenthreadlabs.com';
+export const OWNER_ALIAS_PREFIX = 'ken+';
+
+// Explicit non-owner, non-external classes in `obj_account_classes` that mean
+// "not a real user". Unknown values fall through to the heuristics.
+export const TEST_CLASSES: readonly string[] = [
+  'test', 'synthetic', 'cleanroom', 'clean-room', 'qa', 'fixture',
+  'dummy', 'probe', 'smoke', 'e2e',
+];
+
+export function isTestClass(cls: string): boolean {
+  return TEST_CLASSES.includes(String(cls || '').toLowerCase());
+}
+
 const TEST_TOKEN = '(test|probe|e2e|fixture|dummy|synthetic|cleanroom|clean-room|qa)';
 const TEST_RE = new RegExp(`(^|[._+-])${TEST_TOKEN}([._+-]|$)`, 'i');
 // Slugs/ids: same tokens as separators (`-`, `_`, `.`, `+`).
@@ -40,8 +59,10 @@ export function emailDomain(email: string): string {
 export function isTestEmail(email: string): boolean {
   const lower = String(email || '').toLowerCase();
   if (!lower) return false;
-  if (EMAIL_TEST_DOMAINS.includes(emailDomain(lower))) return true;
   const local = emailLocalPart(lower);
+  const domain = emailDomain(lower);
+  if (EMAIL_TEST_DOMAINS.includes(domain)) return true;
+  if (domain === OWNER_ALIAS_DOMAIN && local.startsWith(OWNER_ALIAS_PREFIX)) return true;
   return TEST_RE.test(local) || TEST_RE.test(lower);
 }
 
@@ -127,7 +148,8 @@ export function emailClass(ctx: ClassificationContext, email: string): EmailClas
   const lower = String(email || '').toLowerCase();
   const explicit = ctx.explicit.email.get(lower);
   if (explicit === 'owner') return 'owner';
-  if (explicit === 'test' || explicit === 'synthetic') return 'test';
+  if (explicit === 'external') return 'external';
+  if (explicit && isTestClass(explicit)) return 'test';
   if (ctx.ownerEmails.has(lower)) return 'owner';
   if (isTestEmail(lower)) return 'test';
   return 'external';
@@ -138,7 +160,8 @@ export function userClass(ctx: ClassificationContext, user: { id?: string | null
   if (id) {
     const explicit = ctx.explicit.user.get(id);
     if (explicit === 'owner') return 'owner';
-    if (explicit === 'test' || explicit === 'synthetic') return 'test';
+    if (explicit === 'external') return 'external';
+    if (explicit && isTestClass(explicit)) return 'test';
   }
   return emailClass(ctx, String(user?.email || ''));
 }
@@ -175,14 +198,21 @@ export function workspaceClass(
   const id = String(ws?.id || '');
   const explicit = ctx.explicit.workspace.get(id);
   if (explicit === 'owner') return 'owner';
-  if (explicit === 'test') return 'test';
+  if (explicit === 'external') return 'external';
   if (explicit === 'synthetic') return 'synthetic';
+  if (explicit === 'test' || (explicit && isTestClass(explicit))) return 'test';
   if (settingsSynthetic(ws?.settings_json)) return 'synthetic';
   if (isTestIdentifier(id) || isTestIdentifier(String(ws?.slug || ''))) return 'synthetic';
   if (ctx.ownerWorkspaces.has(id.toLowerCase())) return 'owner';
   if (members.length === 1) {
     const only = members[0];
     if (userClass(ctx, { id: only.user_id, email: only.email }) === 'owner') return 'owner';
+  }
+  // A workspace whose members are all test-class identities is a synthetic/test
+  // workspace even when its slug is innocuous (e.g. onboarding harness workspaces).
+  if (members.length > 0
+    && members.every((m) => userClass(ctx, { id: m.user_id, email: m.email }) === 'test')) {
+    return 'synthetic';
   }
   return 'external';
 }

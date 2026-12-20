@@ -27,13 +27,18 @@ breaking shape change bumps the version.
 Implemented in `worker/objects/admin-classify.ts`. Sources are checked in order:
 
 1. `obj_account_classes` explicit rows (`subject_type` `email` | `user` | `workspace`).
+   An explicit row is authoritative: `owner`, `external`, `synthetic`/`test`, or one
+   of the test-class aliases `cleanroom`, `clean-room`, `qa`, `fixture`, `dummy`,
+   `probe`, `smoke`, `e2e` (all treated as excluded test classes).
 2. `ORBIT_ADMIN_OWNER_EMAILS` / `ORBIT_ADMIN_OWNER_WORKSPACES` env (comma lists).
 3. Heuristics:
    - test email: domain in `example.test`, `example.com`, `example.invalid`,
-     `example.org`, or local part carrying a `test|probe|e2e|fixture|dummy|synthetic|cleanroom|clean-room|qa`
-     token separated by `._+-`.
-   - synthetic workspace: `settings_json.synthetic === true` or the workspace
-     id/slug carries the same token.
+     `example.org`; local part carrying a `test|probe|e2e|fixture|dummy|synthetic|cleanroom|clean-room|qa`
+     token separated by `._+-`; or Ken's own plus-addressed mailbox aliases
+     (`ken+…@lumenthreadlabs.com`). The alias rule is deliberately narrower than a
+     domain rule: `ken@` and any other mailbox on the domain are untouched.
+   - synthetic workspace: `settings_json.synthetic === true`; the workspace
+     id/slug carries the same token; or every member's email classifies as test.
    - owner workspace: single-member workspace whose only member's email
      classifies as owner.
 4. Otherwise `external`.

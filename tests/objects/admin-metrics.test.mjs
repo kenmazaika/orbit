@@ -213,9 +213,38 @@ test('email and identifier classification follows the documented rules', () => {
   assert.equal(isTestEmail('cleanroom-2@ext.com'), true);
   assert.equal(isTestEmail('qa@ext.com'), true);
   assert.equal(isTestEmail('kent@ext.com'), false, 'substring inside a word is not the token');
+  assert.equal(isTestEmail('ken+onb-smoke-0baa1a33@lumenthreadlabs.com'), true, 'owner plus-alias is a test identity');
+  assert.equal(isTestEmail('ken+acta1331@lumenthreadlabs.com'), true);
+  assert.equal(isTestEmail('ken@lumenthreadlabs.com'), false, 'the owner mailbox itself is not a plus-alias');
+  assert.equal(isTestEmail('other@lumenthreadlabs.com'), false, 'domain alone is never a test signal');
+  assert.equal(isTestEmail('ken+real@otherdomain.com'), false, 'alias rule is scoped to the owner domain');
   assert.equal(isTestIdentifier('test-ws'), true);
   assert.equal(isTestIdentifier('ws_ext1'), false);
   assert.deepEqual(parseCsv(' A@x.com, b@y.com ,'), ['a@x.com', 'b@y.com']);
+});
+
+test('explicit external and cleanroom rows are authoritative; test-only-member workspaces are synthetic', async () => {
+  const { db } = await seedFixture(Date.now());
+  const now = iso(Date.now());
+  db.raw.prepare(`INSERT INTO obj_account_classes (subject_type, subject_key, class, reason, updated_by, updated_at) VALUES
+    ('email', 'cy@ext.net', 'external', 'manual', 't', ?),
+    ('email', 'test.user@example.com', 'cleanroom', 'manual', 't', ?),
+    ('workspace', 'ws_ext1', 'external', 'manual', 't', ?)`).run(now, now, now);
+  const ctx = await loadClassification(db, {});
+  // Explicit external overrides the local-part heuristic; explicit cleanroom is a test class.
+  assert.equal(emailClass(ctx, 'cy@ext.net'), 'external');
+  assert.equal(emailClass(ctx, 'test.user@example.com'), 'test');
+  // Explicit external workspace stays external even with no owner member.
+  assert.equal(workspaceClass(ctx, { id: 'ws_ext1', slug: 'extone' }, []), 'external');
+  // A workspace whose members are all test-class identities is synthetic, not external.
+  assert.equal(workspaceClass(ctx, { id: 'ws_synth2', slug: 'personal-1' }, [
+    { user_id: 'u_x', email: 'ken+onb-deadbeef@lumenthreadlabs.com' },
+  ]), 'synthetic');
+  // A mixed workspace (owner + test member) is not classified synthetic by inference.
+  assert.equal(workspaceClass(ctx, { id: 'ws_mixed', slug: 'team' }, [
+    { user_id: 'u_a', email: 'ann@ext.com' },
+    { user_id: 'u_t', email: 'ken+act1234@lumenthreadlabs.com' },
+  ]), 'external');
 });
 
 test('explicit obj_account_classes rows override heuristics; owner env wins over external', async () => {

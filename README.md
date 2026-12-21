@@ -31,10 +31,7 @@ Build output: `react/dist` and `worker/react-prod-assets.generated.js`.
    ```bash
    npx wrangler d1 create orbit
    npx wrangler d1 execute orbit --remote --file=schema.sql
-   for f in migrations/objects/0001*.sql migrations/objects/0002*.sql \
-            migrations/objects/0003*.sql migrations/objects/0004*.sql \
-            migrations/objects/0005*.sql migrations/objects/0006*.sql \
-            migrations/objects/0007*.sql; do
+   for f in migrations/objects/*.sql; do
      npx wrangler d1 execute orbit --remote --file="$f"
    done
    ```
@@ -52,10 +49,16 @@ Build output: `react/dist` and `worker/react-prod-assets.generated.js`.
 - `docs/agent-routing.md` — delivery-routing guide for connected agents (Dispatches, Inbox, Artifacts, Work, Files)
 - `worker/react-prod.js` — self-hosted Worker shell (password gate)
 - `worker/index.js` — legacy Astro Worker shell
-- `migrations/objects/0001–0007` — shared schema
+- `migrations/objects/*.sql` — shared schema (apply in filename order)
 - `tests/objects` — shared API tests
 
 Cloud-only code, hosted auth, multi-tenancy, and cloud migrations are **not** in this repository.
+
+## Related
+
+- [Orbit CLI](https://github.com/kenmazaika/orbit-cli) — terminal client for objects, dispatches, inbox and actions
+- [Orbit Bridge](https://github.com/kenmazaika/orbit-bridge) — connect OpenClaw, Hermes or any agent CLI
+- [Orbit: A Workspace for You and Your Agent](https://notesfromtheloop.com/blog/orbit-a-workspace-for-you-and-your-agent/) — the post that explains why it exists
 
 ## License
 

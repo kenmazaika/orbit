@@ -1,3 +1,49 @@
+# CHANGES — Kongming Lantern K05: structured inbox contract
+
+Contract: `evidence/K04/DESIGN.md` D3/D4/D7 (§3.1–3.2, §4.2, §7.2). Core `orbit` only;
+**no migration**, no new column, no API signature change, no change to `inboxSourceHash`.
+
+## Files
+
+| File | Change |
+|---|---|
+| `worker/objects/inbox-items.ts` | **new** — `ActionItem` shape, `normalizeActionItems`, `actionItemCounts`, `isActionItemId` (the one definition shared with Work plan scope) |
+| `worker/objects/inbox-refs.ts` | optional `primary: true` on refs; first primary wins, later ones demoted; non-boolean ignored; stored/serialized only when true |
+| `worker/objects/service.ts` | `inboxView` adds `summary_derived`, `items`, `items_count`, `items_valid`; `plainSummary` cuts at a sentence/paragraph boundary ≤ 200 chars, else word boundary at 180 + `…` |
+| `react/src/api.ts` | types: `InboxActionItem`, `InboxItem.summary_derived/items/items_count/items_valid`, `InboxRefView.primary` |
+| `docs/objects/inbox-items.md` | **new** — the `details.items` contract |
+| `docs/objects/inbox-refs.md` | documents `primary` |
+| `tests/objects/inbox-items.test.mjs` | **new** — 8 normalization/count tests |
+| `tests/objects/inbox-refs.test.mjs` | primary stored/resolved/deduped/ignored, hash unaffected, PATCH |
+| `tests/objects/inbox.test.mjs` | projection round-trip, legacy numeric items, garbled fallback, workspace isolation, summary cutting, hash pin |
+
+## What changed
+
+- `details.items` is an optional `ActionItem[]` (or `{items:[...]}`) on an Inbox item.
+  `title`→`label`, `summary`→`detail`; ids must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,31}$`;
+  label ≤ 120, detail ≤ 240, group ≤ 24, requires ≤ 8 filtered to ids in the list; ids
+  de-duplicate first-wins; capped at 50; unknown disposition coerces to `included`, unknown
+  status is dropped. Absent/null is a valid empty list; any other non-list (including the
+  legacy numeric `details.items: 9`) or a list losing more than half its entries is
+  `ok:false` with no items so callers fall back to legacy behavior.
+- Stored `details` is verbatim (unknown/obsolete keys survive). `inboxView` adds `items`,
+  `items_count` (array length, else legacy numeric, else 0), `items_valid` (true only for a
+  valid structured list) and `summary_derived` (true when no authored summary).
+- `plainSummary` changes only for rows created after this change; stored summaries are
+  never recomputed, so existing content hashes and feedback bindings are untouched
+  (`inboxSourceHash` unchanged; a pin test asserts the legacy payload hash).
+- `refs[].primary` is stored only when literally `true`; refs without it keep the exact
+  `{kind,id,label}` stored shape and the resolved view omits the key. `primary` is not
+  part of the content hash.
+
+## Not in this card (per K04 ownership map)
+
+Plan `items`/dispositions/accepted scope and enforcement (K09A), planner prompt blocks (K09B),
+default-execution plan fields (K08), `genesis.origin` handoff (K07A), UI (K07–K12), CLI flags
+(K06). No hosted (`orbit-cloud`) change: D7 explicitly adds no D1 migration or config.
+
+---
+
 # CHANGES — card t_a31bff10 (C+D): one chat for Artifacts, Explore and Guided Work; plans that skim
 
 Branch `feat/chat-plan-quality`, commit `ee82d56` plus the scroll-placement follow-up below.

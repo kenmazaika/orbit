@@ -19,10 +19,15 @@ On `orbit.inbox` / `orbit.decision` objects, `obj_objects.data_json.refs`:
 - `label`: optional; control characters stripped, whitespace collapsed, trimmed,
   bounded to 120 chars. Absent → snapshotted from the target's title/filename at
   creation so it stays displayable after the target is gone.
+- `primary`: optional boolean. `true` marks the one reference that speaks for the
+  item (the sprint index, the packet); the first ref claiming it wins and later
+  ones are demoted. Stored only when literally `true` — any other value (including
+  `"yes"` or `1`) is ignored rather than rejected, and refs without it keep the
+  exact `{kind,id,label}` shape. `primary` is not part of the content hash.
 - Maximum 10 refs per item; duplicate `(kind, id)` collapse to the first; the
-  serialized array is capped at 4000 bytes. Only kind + id + label is stored —
-  never a URL, R2 key or share link. `data_json.links` (external URLs) is
-  unchanged.
+  serialized array is capped at 4000 bytes. Only kind + id + label (+ primary when
+  set) is stored — never a URL, R2 key or share link. `data_json.links` (external
+  URLs) is unchanged.
 
 ## Write paths
 
@@ -47,6 +52,7 @@ On `orbit.inbox` / `orbit.decision` objects, `obj_objects.data_json.refs`:
 | field | file | folder / artifact / work |
 |---|---|---|
 | `kind`, `id`, `label` | stored ref | stored ref |
+| `primary` | `true` only on the primary ref (absent otherwise) | same |
 | `state` | `ok` `deleted` `expired` `missing` | `ok` `deleted` `missing` |
 | `available` | `state === 'ok' && content_available` | `state === 'ok'` |
 | `title` | filename (missing: stored label) | object title (missing: stored label) |

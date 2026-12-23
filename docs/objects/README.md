@@ -7,6 +7,8 @@ Files (folders, files, versions, blobs, ZIP): [`files.md`](./files.md).
 Retention, expiry, GC: [`retention.md`](./retention.md).
 Local-first availability (expired metadata, explicit re-upload): [`local-first.md`](./local-first.md).
 Work input snapshots (start Work from a folder, frozen manifest): [`work-inputs.md`](./work-inputs.md).
+Inbox internal references (`refs`, `primary`, preview): [`inbox-refs.md`](./inbox-refs.md).
+Inbox action items (structured `details.items`, derived summaries): [`inbox-items.md`](./inbox-items.md).
 
 ## Baseline before migration
 

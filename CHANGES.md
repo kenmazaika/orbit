@@ -1,3 +1,17 @@
+# CHANGES — Kongming Lantern K13: canonical agent guidance mirror
+
+Docs only. `docs/agent-routing.md` now mirrors the canonical routing block of the `orbit`
+skill shipped from `orbit-bridge` (`skills/orbit/SKILL.md`, version 2.0.0) verbatim, between
+`<!-- orbit-routing:start -->` and `<!-- orbit-routing:end -->` markers. The surface table is the
+K04 D8.1 contract: Files / Inbox / Work / Artifacts / Feed / Agent storage, with the
+"one result, one home" rule and the Inbox single-completion-notice rule. Long worked delivery
+examples live in the skill's `references/scenarios.md`, not here.
+
+`orbit-cloud/scripts/check-bridge-parity.mjs` compares this file's block with the skill's; a
+mirror edited on its own fails the check. No worker, API, UI, migration or test change.
+
+---
+
 # CHANGES — Kongming Lantern K05: structured inbox contract
 
 Contract: `evidence/K04/DESIGN.md` D3/D4/D7 (§3.1–3.2, §4.2, §7.2). Core `orbit` only;

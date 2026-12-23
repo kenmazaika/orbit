@@ -596,6 +596,34 @@ function resolvePlanItems(session: any, plan: any, priorData: any): { items: Act
       if (!items_source || items_source === 'plan') items_source = priorData?.items_source === 'inbox' ? 'inbox' : items_source;
     }
   }
+  // A restated item that omits a field does not erase it (K17-O1, K17-D1): the gate
+  // (condition / requires), the group and the detail from the prior revision — or,
+  // for a first revision, from the Inbox source items — stay unless this revision
+  // states its own. A restated item that quietly lost its condition came back
+  // unholdable (accept refused with conditional_requires_condition), and one that
+  // lost its group lost the batch's readable grouping. This is the same rule the
+  // omitted-item carry-over above already applies.
+  {
+    const carry = new Map<string, ActionItem>();
+    const sourceItems = Array.isArray(session?.data?.source_items) ? session.data.source_items : [];
+    if (sourceItems.length) {
+      const seededSource = normalizeActionItems(sourceItems);
+      for (const s of seededSource.items) carry.set(s.id, s);
+    }
+    for (const p of priorItems) carry.set(p.id, p); // the latest revision wins
+    if (carry.size) {
+      items = items.map((item) => {
+        const prev = carry.get(item.id);
+        if (!prev) return item;
+        const out: ActionItem = { ...item };
+        if (!out.group && prev.group) out.group = prev.group;
+        if (!out.detail && prev.detail) out.detail = prev.detail;
+        if (!out.condition && prev.condition) out.condition = prev.condition;
+        if (!(out.requires && out.requires.length) && prev.requires && prev.requires.length) out.requires = [...prev.requires];
+        return out;
+      });
+    }
+  }
   items = items.map((item) => {
     const out: ActionItem = { ...item };
     let disposition = out.disposition || 'included';

@@ -39,13 +39,19 @@
 .ib-metarow .ib-meta { margin-right: 0; }
 .ib-metarow .copyid-wrap { margin-left: auto; }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 759px) {
   /* A quiet label, but a real touch target: 44x44 (WCAG 2.5.5 / iOS HIG) without
    * changing how the control looks at rest. Negative margin keeps the extra height
-   * from pushing a listing row apart. */
+   * from pushing a listing row apart. Keyed on the viewport as well as the input
+   * device: a phone-width viewport is a touch surface even when the browser does
+   * not report a coarse pointer (K18-D1 — that gap left COPY ID at 74x24). */
   .copyid { min-height: 44px; min-width: 44px; padding: 0 8px; justify-content: center; margin-block: -8px; }
 }
+@media (max-width: 759px) {
+  /* 9px mono uppercase was the smallest label on any phone surface (K18-D1). */
+  .copyid, .copyid-text { font-size: .75rem; }
+}
 @media (max-width: 430px) {
-  .copyid-text { font-size: .56rem; }
+  .copyid-text { font-size: .75rem; }
   .work-item-row { gap: 8px; }
 }

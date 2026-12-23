@@ -310,6 +310,51 @@ test('wide comparison and dense research tables scroll in their own region with 
   }
 });
 
+test('a table that overflows shows a scroll hint; a table that fits shows none (K18-D3)', { skip }, async () => {
+  const page = await newPage(390, 844);
+  try {
+    await openDoc(page, seeded.files['wide-comparison.md'].id);
+    const hint = await page.evaluate(() => {
+      const wrap = document.querySelector('.fv-prose .md-table-wrap');
+      const pill = wrap?.querySelector('.md-table-hint');
+      const scroller = wrap?.querySelector('.md-table-scroll');
+      const cs = pill ? getComputedStyle(pill) : null;
+      return {
+        hasWrap: Boolean(wrap),
+        classes: wrap ? wrap.className : '',
+        hintText: pill?.textContent.trim() || null,
+        display: cs?.display || null,
+        canScroll: scroller ? scroller.scrollWidth > scroller.clientWidth + 1 : false,
+      };
+    });
+    assert.equal(hint.hasWrap, true, 'the table sits in a .md-table-wrap');
+    assert.equal(hint.canScroll, true, 'the wide table overflows at 390px');
+    assert.match(hint.classes, /is-scrollable/);
+    assert.notEqual(hint.display, 'none', 'the hint is shown while more table is to the right');
+    assert.match(hint.hintText || '', /Scroll/i);
+
+    // After scrolling to the right edge the hint goes away.
+    const atEnd = await page.evaluate(async () => {
+      const wrap = document.querySelector('.fv-prose .md-table-wrap');
+      const scroller = wrap.querySelector('.md-table-scroll');
+      scroller.scrollLeft = scroller.scrollWidth;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return { classes: wrap.className, display: getComputedStyle(wrap.querySelector('.md-table-hint')).display };
+    });
+    assert.match(atEnd.classes, /at-end/);
+    assert.equal(atEnd.display, 'none', 'the hint disappears once the reader reaches the end');
+
+    // A table that fits gets no hint at all.
+    await openDoc(page, seeded.files['simple-2col.md'].id);
+    const fits = await page.evaluate(() => {
+      const wrap = document.querySelector('.fv-prose .md-table-wrap');
+      return { classes: wrap.className, display: getComputedStyle(wrap.querySelector('.md-table-hint')).display };
+    });
+    assert.doesNotMatch(fits.classes, /is-scrollable/);
+    assert.equal(fits.display, 'none', 'a table that fits shows no scroll hint');
+  } finally { await page.close(); }
+});
+
 test('long URLs wrap inside their cell and long identifiers / inline code stay whole', { skip }, async () => {
   const page = await newPage(390, 844);
   try {

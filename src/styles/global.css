@@ -301,6 +301,31 @@ a { color: inherit; text-decoration: none; }
   background-attachment: local, local, scroll, scroll;
 }
 .md-table-scroll:focus-visible { outline: 2px solid var(--purple, #6D35C5); outline-offset: 2px; border-radius: 3px; }
+/* K18-D3: a hint that the table continues to the right. Hidden until the wrapper
+   is marked `is-scrollable` by syncTableHints (lib.tsx) — a table that fits shows
+   nothing — and hidden again at the end, so it never claims more to read when
+   there is none. The edge shadows above already fade at the boundary; the pill is
+   the explicit cue the reader can act on. */
+.md-table-wrap { position: relative; max-width: 100%; }
+.md-table-hint {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  pointer-events: none;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: #4a4352;
+  background: rgba(255, 255, 255, .94);
+  border: 1px solid rgba(30, 20, 50, .14);
+  border-radius: 999px;
+  padding: 2px 8px;
+  box-shadow: 0 1px 4px rgba(30, 20, 50, .10);
+}
+.md-table-wrap.is-scrollable:not(.at-end) .md-table-hint { display: inline-block; }
 .md-table-scroll table {
   display: table;
   /* Fill the reading column when the columns' minimum widths fit; a table with
@@ -333,6 +358,7 @@ a { color: inherit; text-decoration: none; }
 @media print {
   .md-table-scroll { overflow: visible; background: none; }
   .md-table-scroll table { width: 100%; }
+  .md-table-hint { display: none !important; }
 }
 
 .article-foot { margin-top: 34px; padding-top: 16px; border-top: 1px solid var(--rule); }

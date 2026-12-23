@@ -633,3 +633,81 @@ test('a Work session opens on its title and keeps the composer in the thread col
     await page.close();
   }
 });
+
+// K18-D1 / K18-D2 — phone widths: every header/work-list/COPY ID control is a
+// 44px target with a >=12px label, and the Work header no longer clips the
+// session title to a fragment on the narrowest phones (it defers to the body H1).
+test('phone-width Work and Inbox controls meet the 44px target and 12px label (K18-D1, K18-D2)', { skip }, async () => {
+  const meta = await fetch(`${base}/__matrix`).then((r) => r.json());
+  const workId = meta.workId || meta.seeded?.workId;
+  assert.ok(workId, 'the fixture has no work session');
+  for (const width of [375, 390]) {
+    const page = await mobilePage(width, 844);
+    try {
+      await open(page, `/work/${workId}`);
+      await page.waitForSelector('.work-top', { timeout: 10000 });
+      const header = await page.evaluate(() => {
+        const m = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { w: Math.round(r.width), h: Math.round(r.height), font: parseFloat(getComputedStyle(el).fontSize) };
+        };
+        const title = document.querySelector('.work-head-title');
+        return {
+          mode: m('.work-page .work-mode-btn'),
+          state: m('.work-page .work-state'),
+          stop: m('.work-page .work-stop'),
+          overflow: m('.work-page .work-overflow-btn'),
+          titleDisplay: title ? getComputedStyle(title).display : null,
+          bodyTitle: Boolean(document.querySelector('.work-title')),
+          pageOverflow: Math.max(document.scrollingElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
+        };
+      });
+      for (const [name, ctl] of [['mode button', header.mode], ['Stop', header.stop], ['session menu', header.overflow]]) {
+        assert.ok(ctl, `${width}px: no ${name} in the Work header`);
+        assert.ok(ctl.h >= 44, `${width}px: ${name} is ${ctl.h}px tall, under the 44px target`);
+      }
+      assert.ok(header.mode.font >= 12, `${width}px: mode label is ${header.mode.font}px`);
+      assert.ok(header.stop.font >= 12, `${width}px: Stop label is ${header.stop.font}px`);
+      assert.ok(header.state.font >= 12, `${width}px: state label is ${header.state.font}px`);
+      assert.ok(header.pageOverflow <= 2, `${width}px: Work session overflows sideways by ${header.pageOverflow}px`);
+      // K18-D2: no dead title fragment in the header; the body H1 carries the title.
+      assert.equal(header.titleDisplay, 'none', `${width}px: the header still shows a truncated title`);
+      assert.equal(header.bodyTitle, true, `${width}px: the body title is missing`);
+
+      // Work list controls: Guided/Explore toggle and the workflow select.
+      await open(page, '/work');
+      const list = await page.evaluate(() => {
+        const m = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { h: Math.round(r.height), font: parseFloat(getComputedStyle(el).fontSize) };
+        };
+        return { modeBtn: m('.work-controls .work-mode-pick button'), wf: m('select.work-wf-pick') };
+      });
+      assert.ok(list.modeBtn, 'no Guided/Explore toggle rendered');
+      assert.ok(list.modeBtn.h >= 44, `${width}px: Guided/Explore button is ${list.modeBtn.h}px tall`);
+      assert.ok(list.modeBtn.font >= 12, `${width}px: Guided/Explore label is ${list.modeBtn.font}px`);
+      if (list.wf) {
+        assert.ok(list.wf.h >= 44, `${width}px: workflow select is ${list.wf.h}px tall`);
+        assert.ok(list.wf.font >= 16, `${width}px: workflow select is ${list.wf.font}px (iOS zooms under 16px)`);
+      }
+
+      // Inbox COPY ID: 44px target, legible label on a phone-width viewport.
+      await open(page, '/inbox');
+      const copy = await page.evaluate(() => {
+        const el = document.querySelector('.ib-item .copyid') || document.querySelector('.copyid');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { h: Math.round(r.height), w: Math.round(r.width), font: parseFloat(getComputedStyle(el).fontSize) };
+      });
+      assert.ok(copy, 'no COPY ID control rendered in Inbox');
+      assert.ok(copy.h >= 44 && copy.w >= 44, `${width}px: COPY ID is ${copy.w}x${copy.h}, under 44x44`);
+      assert.ok(copy.font >= 12, `${width}px: COPY ID label is ${copy.font}px`);
+    } finally {
+      await page.close();
+    }
+  }
+});

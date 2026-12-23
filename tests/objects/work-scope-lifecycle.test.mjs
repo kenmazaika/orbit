@@ -167,6 +167,36 @@ test('a later revision that omits an item preserves it with its prior dispositio
   assert.equal(kept.status, 'skipped');
 });
 
+test('a restated plan item keeps the gate, group and detail it does not restate (K17-O1, K17-D1)', async () => {
+  const source = batch2.items.map((i) => ({ ...i, ...(i.id === 'B2-10' ? { condition: 'eligibility confirms a dataset' } : {}) }));
+  const { db, id } = await guidedWithSource(source);
+
+  // Revision 1 carries no items of its own: they seed from the Inbox source, gate and group included.
+  await proposePlan(db, id, { goal: 'Batch 2 external distribution', steps: STEPS });
+  let plan = (await getWork(db, user, id)).currentPlan;
+  assert.equal(plan.items.find((i) => i.id === 'B2-10').condition, 'eligibility confirms a dataset');
+  assert.equal(plan.items.find((i) => i.id === 'B2-01').group, 'A');
+
+  // Revision 2 restates every item with only id + label: no group, no condition, no detail.
+  await runTurn(db, id, {
+    state: 'awaiting_direction',
+    plan: { goal: 'Batch 2 external distribution', steps: STEPS, items: batch2.items.map((i) => ({ id: i.id, label: i.title })) },
+  });
+  plan = (await getWork(db, user, id)).currentPlan;
+  const held = plan.items.find((i) => i.id === 'B2-10');
+  assert.equal(held.condition, 'eligibility confirms a dataset', 'the gate survived the restatement');
+  assert.equal(held.group, 'D', 'the group survived the restatement');
+  assert.equal(held.detail, batch2.items.find((i) => i.id === 'B2-10').detail, 'the detail survived the restatement');
+  assert.equal(plan.items.find((i) => i.id === 'B2-01').group, 'A', 'every restated item keeps its group');
+
+  // The preserved gate still lets the person hold the item at acceptance.
+  const res = await accept(db, id, { dispositions: { 'B2-10': 'conditional' } });
+  assert.equal(res.ok, true, `accept with the preserved gate: ${JSON.stringify(res)}`);
+  const accepted = (await getWork(db, user, id)).currentPlan.acceptedScope.items.find((i) => i.id === 'B2-10');
+  assert.equal(accepted.disposition, 'conditional');
+  assert.equal(accepted.condition, 'eligibility confirms a dataset');
+});
+
 // ---- acceptance: dispositions, stored scope, errors, idempotency ----------
 
 test('accepting with Skip 8 / Hold 2 stores a 7/1/1 scope and passes it to dispatch', async () => {

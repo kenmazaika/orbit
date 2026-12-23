@@ -7,6 +7,7 @@ import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import Dock from '../components/Dock';
 import { MastheadNav } from '../components/PrimaryNav';
 import { CopyId, copyText } from '../copy-id';
+import { countLabel, groupLabelFor } from '../action-items.js';
 import { ChatList, ChatTurn, ChatNote, ChatComposer, ChatStatus } from '../chat-ui';
 
 type WorkMode = 'guided' | 'explore';
@@ -724,15 +725,20 @@ function itemStatusWord(status?: string, disposition?: string): string {
   if (status === 'done') return 'Done';
   if (status === 'failed') return 'Failed';
   if (status === 'active') return 'Now';
-  if (status === 'skipped') return 'Skipped';
+  // K17-D2: an excluded item reported `skipped` already reads "Skipped" from its
+  // disposition — the read-only scope row shows that word once, not twice.
+  if (status === 'skipped') return disposition === 'excluded' ? '' : 'Skipped';
   if (disposition === 'conditional') return 'Not run yet';
   if (status === 'not_run') return 'Not run';
   return '';
 }
 
-function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks }: {
+function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks, groups }: {
   plan: WorkPlan; onAccept: (dispositions?: Record<string, string>) => void; onChange: () => void; busy: boolean; canAccept: boolean; workState: string;
   picks?: PlanPick;
+  /** Group names from the originating Inbox item (`details.groups`), so plan rows
+   *  read "Newsletter submissions" rather than the raw group letter (K17-D1). */
+  groups?: unknown;
 }) {
   const [showAll, setShowAll] = React.useState(false);
   // Local disposition picks (K09B §3.5): never silently persisted; only a changed
@@ -806,7 +812,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
       <div className="plan-scope-head">
         <span className="plan-scope-label">{canEditItems || !['accepted', 'applied'].includes(String(plan.status)) ? "What you're approving" : 'Approved scope'}</span>
         <span className="plan-scope-counts" data-plan="scope-counts">
-          {liveCounts.total} items · {liveCounts.included} included · {liveCounts.excluded} skipped · {liveCounts.conditional} conditional
+          {countLabel(liveCounts.total)} · {liveCounts.included} included · {liveCounts.excluded} skipped · {liveCounts.conditional} conditional
           {liveCounts.blocked ? ` · ${liveCounts.blocked} blocked` : ''}
         </span>
       </div>
@@ -818,13 +824,17 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
             ? `Runs after ${it.requires.join(', ')}`
             : (it.condition ? `Only if ${it.condition}` : '');
           const statusWord = canEditItems ? '' : itemStatusWord(it.status, st);
+          const stateWord = canEditItems ? '' : itemStateWord(st);
+          const showStatusWord = Boolean(statusWord) && statusWord !== stateWord;
+          const groupName = groupLabelFor(groups, it.group);
           return <li key={it.id} className={`plan-item is-${st}`} data-item-id={it.id} data-disposition={st}>
             <div className="plan-item-main">
               <span className="plan-item-id">{it.id}</span>
               <span className="plan-item-label">{it.label}</span>
+              {groupName && <span className="plan-item-group">{groupName}</span>}
               {it.detail && <p className="plan-item-detail">{it.detail}</p>}
               {gate && <p className="plan-item-gate">{gate}</p>}
-              {statusWord && <span className={`plan-item-status st-${it.status || 'pending'}`}>{statusWord}</span>}
+              {showStatusWord && <span className={`plan-item-status st-${it.status || 'pending'}`}>{statusWord}</span>}
             </div>
             {canEditItems ? <div className="plan-item-control" role="group" aria-label={`Disposition for ${it.label}`}>
               <button type="button" className={st === 'included' ? 'on' : ''} aria-pressed={st === 'included'} disabled={busy}
@@ -834,7 +844,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
               <button type="button" className={st === 'conditional' ? 'on' : ''} aria-pressed={st === 'conditional'} disabled={busy || !holdable}
                 title={holdable ? undefined : 'Add a condition to hold this item'}
                 onClick={() => setItemPick((p) => ({ ...p, [it.id]: 'conditional' }))}>Hold</button>
-            </div> : <span className="plan-item-state">{itemStateWord(st)}</span>}
+            </div> : <span className="plan-item-state">{stateWord}</span>}
           </li>;
         })}
       </ul>
@@ -1395,6 +1405,9 @@ export default function WorkThread() {
   const w = s.work;
   // Structured origin (new sessions) or a legacy genesis note (older sessions).
   const origin = w.genesis?.origin || null;
+  // Group names travel with the origin (`details.groups`); the plan card joins
+  // them to each item's group id so a batch reads by name, not by letter (K17-D1).
+  const planGroups = origin?.details && typeof origin.details === 'object' ? (origin.details as any).groups : undefined;
   const legacyInboxRef = !origin && w.genesis && w.genesis.type === 'inbox' ? (w.genesis.ref || '') : '';
   const originTo = origin?.inbox_ref
     ? `/inbox?item=${encodeURIComponent(origin.inbox_ref)}`
@@ -1481,7 +1494,7 @@ export default function WorkThread() {
         <option value="">Default</option>
         {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
       </select>}
-      <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
+      <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`} title={workStateLabel(w)}>{workStateLabel(w)}</span>
       {running && <span className="work-live"><i />{elapsed}s</span>}
       {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
       <div className="work-menu-wrap">
@@ -1575,9 +1588,9 @@ export default function WorkThread() {
                     ? <details className="wresult-wrap"><summary>Earlier result · {fmtDateTime(r.at)}</summary>{block}</details>
                     : block;
                 })()}
-          {m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} />}
+          {m.id === lastPlanMessage && s.currentPlan && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} groups={planGroups} />}
         </React.Fragment>)}
-        {s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} />}
+        {s.currentPlan && !lastPlanMessage && <PlanCard plan={s.currentPlan} onAccept={accept} onChange={changeApproach} busy={busy} canAccept={canAccept} workState={w.state} picks={canAccept ? planPicks : undefined} groups={planGroups} />}
         {openInteractions.map((i) => <InteractionCard key={i.id} item={i} busy={busy} onRespond={(o, t) => respond(i, o, t)} onCustom={() => answerInComposer(i)} />)}
         {running && <ChatTurn role="agent" className="activity" aria-live="polite">
           <span className="pulse" aria-hidden="true" />

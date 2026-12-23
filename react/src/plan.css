@@ -253,6 +253,9 @@
 .plan-item:first-child { border-top: 0; }
 .plan-item-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .plan-item-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .7rem; color: var(--muted, #6b655c); flex: 0 0 auto; }
+/* K17-D1: the readable group name from the originating Inbox item (details.groups). */
+.plan-item-group { flex: 0 0 auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .62rem;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #6b655c); white-space: nowrap; }
 .plan-item-label { font-size: .92rem; line-height: 1.35; color: var(--ink, #1d1b18); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .plan-item.is-excluded .plan-item-label { text-decoration: line-through; color: var(--muted, #6b655c); }
 .plan-item.is-conditional .plan-item-label { color: var(--ink, #1d1b18); }

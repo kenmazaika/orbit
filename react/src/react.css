@@ -412,9 +412,11 @@ body.artifact-body { overflow-x: clip; }
 @media (max-width: 620px) {
   .work-page .work-word { display: none; }
   .work-page .work-top-in { gap: 6px; padding: 8px 10px; }
-  .work-page .work-mode-btn { font-size: .52rem; padding: 3px 7px; }
-  .work-page .work-state { font-size: .52rem; padding: 3px 6px; }
-  .work-page .work-close, .work-page .work-stop { font-size: .52rem; padding: 3px 6px; }
+  /* K18-D1: the phone header labels were 8.3px; a control a thumb has to aim at
+     stays at 12px (.75rem) and a 44px target. */
+  .work-page .work-mode-btn { font-size: .75rem; padding: 0 10px; min-height: 44px; }
+  .work-page .work-state { font-size: .75rem; padding: 4px 8px; }
+  .work-page .work-close, .work-page .work-stop { font-size: .75rem; padding: 0 10px; min-height: 44px; }
 }
 
 
@@ -1100,13 +1102,27 @@ body.keyboard-open .work-mode-menu.is-sheet { bottom: 0; }
   .work-page .work-top-in { gap: 6px; padding: 3px 8px; }
   .work-page .work-head-title { font-size: .78rem; }
   .work-page .work-live { display: none; }
-  .work-page .work-mode-btn { font-size: .52rem; padding: 4px 7px; min-height: 40px; }
-  .work-page .work-state { font-size: .52rem; padding: 3px 6px; }
-  .work-page .work-stop { font-size: .52rem; padding: 0 7px; min-height: 44px; display: inline-flex; align-items: center; }
+  /* K18-D1: 44px targets, 12px labels — the same rule as the 620px block, kept
+     here so the touch breakpoint and the label size cannot drift apart. */
+  .work-page .work-mode-btn { font-size: .75rem; padding: 0 10px; min-height: 44px; display: inline-flex; align-items: center; box-sizing: border-box; }
+  .work-page .work-state { font-size: .75rem; padding: 4px 8px; }
+  .work-page .work-stop { font-size: .75rem; padding: 0 10px; min-height: 44px; display: inline-flex; align-items: center; }
   .origincard { padding: 12px 13px 8px; }
   .origin-explain { font-size: .92rem; }
   .origin-primary { min-height: 44px; }
   .origin-more summary, .origin-original summary { min-height: 44px; font-size: .84rem; }
+}
+/* K18-D2: on a phone the header row (back, mode, state, Stop, menu) leaves the
+   session title about nine characters, which reads as a fragment. The full title
+   is the body's H1 directly below, so on the narrowest phones the header drops
+   the title and keeps its controls — a spacer keeps them right-aligned. */
+@media (max-width: 560px) {
+  .work-page .work-head-title { display: none; }
+  .work-page .work-mode { margin-left: auto; }
+  /* The longest state label ("Authorization needed") is wider than the row left
+     at 375px; it shrinks and ellipsizes instead of pushing the header sideways.
+     The full label is the pill's title attribute. */
+  .work-page .work-state { flex: 0 1 auto; min-width: 0; max-width: 42vw; overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* The overflow/mode menus render inside the sticky header's stacking context;

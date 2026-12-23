@@ -133,9 +133,10 @@ before(async () => {
   // Oldest first: the Inbox lists newest first, so the four main cases are on top.
   for (const [group, name] of [
     ['legacy', 'long_note_no_refs'], ['legacy', 'dead_ref_only'], ['legacy', 'large_link_set'],
-    ['legacy', 'empty_message'], ['legacy', 'long_title'],
-    ['cases', 'batch_legacy'], ['cases', 'batch_decision'], ['cases', 'single_decision'],
-    ['cases', 'sprint_completion_derived'], ['cases', 'short_update'], ['cases', 'sprint_completion'],
+    ['legacy', 'empty_message'], ['legacy', 'long_title'], ['cases', 'fyi_links'],
+    ['cases', 'batch_legacy'], ['cases', 'batch_single_item'], ['cases', 'batch_decision'],
+    ['cases', 'single_decision'], ['cases', 'sprint_completion_derived'], ['cases', 'short_update'],
+    ['cases', 'sprint_completion'],
   ]) {
     const made = await api('/inbox', { method: 'POST', body: bind(FIX[group][name]) });
     items[name] = made.item;
@@ -209,6 +210,16 @@ async function readItem(page, name) {
       compacts: compact.map((a) => ({ text: a.textContent.replace(/\s+/g, ' ').trim(), rect: rect(a) })),
       moreSummary: more?.querySelector('summary')?.textContent.trim() || null,
       moreOpen: Boolean(more?.open),
+      // K17-D4: a message's details.links stay reachable behind one disclosure.
+      fyiLinks: (() => {
+        const det = article.querySelector('.ib-fyi-links');
+        if (!det) return null;
+        return {
+          summary: det.querySelector('summary')?.textContent.trim() || null,
+          count: det.querySelectorAll('a').length,
+          hrefs: [...det.querySelectorAll('a')].map((a) => a.getAttribute('href')),
+        };
+      })(),
       noteToggle: toggle ? { text: toggle.textContent.trim(), expanded: toggle.getAttribute('aria-expanded') } : null,
       noteBodyOpen: Boolean(article.querySelector('.ib-fullnote .ib-fyi-body')),
       refs: [...article.querySelectorAll('.ib-ref')].map((li) => ({
@@ -338,10 +349,25 @@ test('default view answers what happened / whether action is needed / next actio
     assert.equal(batchOpen.summary, 'Review the 12 items');
     assert.equal(batchOpen.rows.length, 12, 'all twelve decisions are listed read-only');
     assert.equal(batchOpen.rows[0].id, 'B2-01');
-    assert.equal(batchOpen.rows[0].group, 'A');
+    // K17-D1: the group reads by name from details.groups, not the raw letter.
+    assert.equal(batchOpen.rows[0].group, 'Newsletter submissions');
+    assert.ok(batchOpen.rows.every((r) => !/^[A-E]$/.test(r.group || '')), 'no bare group letters are rendered');
     assert.ok(batchOpen.rows[0].detail.length > 10, 'each row carries its one-line detail');
     assert.equal(batchOpen.controls, 0, 'the Inbox list is read-only; scope is chosen in Work');
     await page.screenshot({ path: join(OUT, 'after-390-batch-items.png') });
+
+    // K17-D3: a one-item batch is grammatical everywhere ("1 item", not "1 items").
+    const singleItemBatch = await readItem(page, 'batch_single_item');
+    assert.equal(singleItemBatch.batch, '1 item', 'a one-item batch says "1 item"');
+    assert.equal(/\b1 items\b/.test(singleItemBatch.text), false, 'no "1 items" anywhere on the card');
+
+    // K17-D4: a message's details.links are reachable behind one quiet disclosure.
+    const linksMsg = await readItem(page, 'fyi_links');
+    assert.ok(linksMsg.fyiLinks, 'a message with details.links renders the Links disclosure');
+    assert.equal(linksMsg.fyiLinks.summary, 'Links (12)', 'the disclosure names the count');
+    assert.equal(linksMsg.fyiLinks.count, 12, 'all twelve links are present');
+    assert.equal(linksMsg.fyiLinks.hrefs[0], 'https://example.com/reading/1', 'links keep their target URL');
+    assert.equal(linksMsg.moreOpen, false, 'the collection is collapsed, not dominating the card');
 
     // Legacy numeric batch (Batch 1): count + optional, no item array.
     const legacyBatch = await readItem(page, 'batch_legacy');

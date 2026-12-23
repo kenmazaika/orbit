@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, InboxItem, InboxOutcomeName, InboxRefView, InboxWorkOption } from '../api';
 import { plainText } from '../plain-text.js';
+import { countLabel, groupLabelFor } from '../action-items.js';
 import { FeedbackControl } from '../feedback';
 import { targetFromInboxItem } from '../feedback-model.js';
 import { EvaluationView } from '../evaluation-ui';
@@ -109,17 +110,17 @@ function batchLine(item: InboxItem): string {
           ? i.disposition : 'included';
         c[disp] += 1;
       }
-      const parts = [`${total} items`, `${c.included} included`, `${c.excluded} skipped`, `${c.conditional} conditional`];
+      const parts = [countLabel(total), `${c.included} included`, `${c.excluded} skipped`, `${c.conditional} conditional`];
       if (c.blocked) parts.push(`${c.blocked} blocked`);
       return parts.join(' · ');
     }
     const groups = new Set(items.map((i) => i.group).filter(Boolean) as string[]);
-    const parts = [`${total} items`];
+    const parts = [countLabel(total)];
     if (groups.size > 1) parts.push(`${groups.size} groups`);
     if (optional) parts.push(`${optional} optional`);
     return parts.join(' · ');
   }
-  const parts = [`${total} items`];
+  const parts = [countLabel(total)];
   const groups = typeof d.groups === 'number' ? d.groups : 0;
   if (groups > 1) parts.push(`${groups} groups`);
   if (optional) parts.push(`${optional} optional`);
@@ -321,21 +322,24 @@ function InboxRefs({ item, between }: { item: InboxItem; between?: React.ReactNo
 function BatchItems({ item }: { item: InboxItem }) {
   const items = item.items || [];
   const total = Number(item.items_count ?? items.length) || 0;
+  const groups = (item.details || {}).groups;
   if (!items.length) {
     if (!total) return null;
-    return <section><h4>Items</h4><p className="ib-batch-note">{total} items are listed in the linked packet.</p></section>;
+    return <section><h4>Items</h4><p className="ib-batch-note">{countLabel(total)} {total === 1 ? 'is' : 'are'} listed in the linked packet.</p></section>;
   }
   return (
     <details className="ib-items">
-      <summary>Review the {items.length} items</summary>
+      <summary>Review the {countLabel(items.length)}</summary>
       <ul className="ib-item-list">
         {items.map((it) => {
           const state = itemStateText(it);
+          // K17-D1: the readable group name beside the item, from details.groups.
+          const group = groupLabelFor(groups, it.group);
           return (
             <li key={it.id} className="ib-batch-item" data-item-id={it.id}>
               <span className="ib-batch-main">
                 <span className="ib-batch-label">{it.label}</span>
-                {it.group ? <span className="ib-batch-group">{it.group}</span> : null}
+                {group ? <span className="ib-batch-group">{group}</span> : null}
               </span>
               {it.detail ? <span className="ib-batch-detail">{it.detail}</span> : null}
               {state ? <span className="ib-batch-state">{state}</span> : null}
@@ -651,6 +655,10 @@ export default function Inbox() {
     const unread = item.status === 'pending' && !item.submitted_at;
     const d = item.details || {};
     const refs = item.refs || [];
+    // K17-D4: a message can carry a link collection in details.links (the same
+    // field a decision renders under Details). It stays reachable here too, behind
+    // one quiet disclosure so an FYI never turns into a wall of links.
+    const links: { label?: string; url?: string }[] = Array.isArray(d.links) ? (d.links as any[]).filter((l: any) => l && l.url) : [];
     const full = plain(item.body);
     const lead = plain(item.summary);
     const authored = Boolean(lead) && item.summary_derived === false;
@@ -708,6 +716,20 @@ export default function Inbox() {
         {authored || (collapsed && derived) ? <p className="ib-fyi-summary">{plain(item.summary)}</p> : null}
         {shortBody ? <p className="ib-fyi-body">{shortBody}</p> : null}
         {refs.length ? <InboxRefs item={item} between={noteToggle} /> : noteToggle}
+        {links.length ? (
+          <details className="ib-ref-more ib-fyi-links">
+            <summary>Links ({links.length})</summary>
+            <ul className="ib-ref-list ib-ref-list--more">
+              {links.map((l, i) => (
+                <li key={i} className="ib-ref-row">
+                  <a className="ib-ref-link ib-ref-supporting" href={l.url} target="_blank" rel="noopener noreferrer">
+                    <span className="ib-ref-label">{l.label || l.url}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
         {renderMenu(item)}
         {err[k] ? <p className="ib-error">{err[k]}</p> : null}
       </article>

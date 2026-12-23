@@ -54,7 +54,10 @@ export function stripDuplicateTitle(markdown: string, title?: string | null): st
   return body.slice(first[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
 }
 
-const TABLE_SCROLL_OPEN = '<div class="md-table-scroll" role="region" aria-label="Scrollable table" tabindex="0">';
+const TABLE_SCROLL_OPEN =
+  '<div class="md-table-wrap"><div class="md-table-scroll" role="region" aria-label="Scrollable table" tabindex="0">';
+const TABLE_SCROLL_CLOSE =
+  '</div><span class="md-table-hint" aria-hidden="true">Scroll to see more →</span></div>';
 
 /**
  * Give every rendered table its own horizontal scroll region (K11, DESIGN D5).
@@ -63,17 +66,53 @@ const TABLE_SCROLL_OPEN = '<div class="md-table-scroll" role="region" aria-label
  * and the wrapper carries no user content. `marked` emits flat GFM tables (it
  * cannot nest them) and DOMPurify escapes any literal `<table>` in text, so the
  * first `</table>` closes the table that was just opened.
+ *
+ * The outer `.md-table-wrap` carries the scroll hint (K18-D3): the scroller alone
+ * clips a wide table at its edge with no cue that it continues. The hint is hidden
+ * by CSS until `syncTableHints` marks the wrapper overflow — a table that fits gets
+ * no hint, and the hint disappears once the reader reaches the end.
  */
 export function wrapTables(html: string): string {
-  return String(html || '').replace(/<table\b[^>]*>[\s\S]*?<\/table>/g, (table) => `${TABLE_SCROLL_OPEN}${table}</div>`);
+  return String(html || '').replace(/<table\b[^>]*>[\s\S]*?<\/table>/g, (table) => `${TABLE_SCROLL_OPEN}${table}${TABLE_SCROLL_CLOSE}`);
+}
+
+/** Mark each table wrapper with whether it overflows and whether the reader has
+ *  reached the right edge; runs on render, resize and scroll. */
+export function syncTableHints(root: HTMLElement | null) {
+  if (!root) return;
+  root.querySelectorAll<HTMLElement>('.md-table-wrap').forEach((wrap) => {
+    const scroller = wrap.querySelector<HTMLElement>('.md-table-scroll');
+    if (!scroller) return;
+    const update = () => {
+      const overflow = scroller.scrollWidth - scroller.clientWidth;
+      wrap.classList.toggle('is-scrollable', overflow > 2);
+      wrap.classList.toggle('at-end', overflow > 2 && scroller.scrollLeft >= overflow - 2);
+    };
+    if (scroller.dataset.hintBound !== '1') {
+      scroller.dataset.hintBound = '1';
+      scroller.addEventListener('scroll', update, { passive: true });
+    }
+    update();
+  });
 }
 
 export function Markdown({ body, className = 'prose' }: { body: string; className?: string }) {
+  const ref = React.useRef<HTMLDivElement>(null);
   const html = React.useMemo(() => {
     const raw = marked.parse(normalizeContent(body).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')) as string;
     return wrapTables(sanitize(raw));
   }, [body]);
-  return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
+  React.useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const sync = () => syncTableHints(root);
+    sync();
+    window.addEventListener('resize', sync);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    if (ro) ro.observe(root);
+    return () => { window.removeEventListener('resize', sync); ro?.disconnect(); };
+  }, [html]);
+  return <div ref={ref} className={className} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /**

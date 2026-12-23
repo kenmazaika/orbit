@@ -430,11 +430,18 @@ select.work-wf-select { height: 32px; box-sizing: border-box; padding: 0 26px 0 
   .artifact-page select.work-wf-pick,
   .artifact-page select.work-wf-select,
   .artifact-page .sheet select { font-size: 16px; }
+  /* K18-D1: the Work list and session workflow pickers are focused controls too
+     (11.5px before this) — 16px stops iOS zooming the page on tap. */
+  select.work-wf-pick, select.work-wf-select { font-size: 16px; }
 }
 @media (max-width: 759px) {
   .work-controls .work-mode-pick { height: 44px; }
   .work-controls .work-mode-pick button { height: 38px; }
   .work-new-row .primary { min-height: 44px; }
+  /* K18-D1: the list controls were 9.9px labels in a 32px select. */
+  .work-controls .work-mode-pick button { font-size: .75rem; }
+  .work-wf-label { font-size: .75rem; }
+  select.work-wf-pick, select.work-wf-select { height: 44px; }
 }
 
 /* Touch widths, including tablet: the Work mode switch and start button. */

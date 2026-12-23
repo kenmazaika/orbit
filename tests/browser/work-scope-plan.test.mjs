@@ -152,6 +152,7 @@ async function readScope(page) {
       id: li.getAttribute('data-item-id'),
       disposition: li.getAttribute('data-disposition'),
       label: li.querySelector('.plan-item-label')?.textContent.trim(),
+      group: li.querySelector('.plan-item-group')?.textContent.trim() || null,
       gate: li.querySelector('.plan-item-gate')?.textContent.trim() || null,
       status: li.querySelector('.plan-item-status')?.textContent.trim() || null,
       stateText: li.querySelector('.plan-item-state')?.textContent.trim() || null,
@@ -282,6 +283,8 @@ test('Batch 1 plan: counts reflect the scope, controls work, approval posts only
       const skipped = scope.rows.find((r) => r.id === 'B1-08');
       assert.equal(skipped.disposition, 'excluded');
       assert.equal(skipped.stateText, 'Skipped');
+      // K17-D2: one status label per item — the disposition already says "Skipped".
+      assert.equal(skipped.status, null, 'the status word does not repeat the disposition');
       const held = scope.rows.find((r) => r.id === 'B1-02');
       assert.equal(held.disposition, 'conditional');
       assert.equal(held.stateText, 'Conditional');
@@ -333,6 +336,86 @@ test('a single-action plan shows no checklist and posts no dispositions', { skip
     await settle(page);
     assert.equal(acceptBodies.length, 1);
     assert.equal('dispositions' in acceptBodies[0], false, 'no dispositions sent for a plan without items');
+  } finally {
+    await page.close();
+  }
+});
+
+/* ───────────────────────── K17/K18 regressions: batch groups, dup status ──── */
+
+test('a Batch 2 plan moved from Inbox reads by group name and keeps a restated gate (K17-D1, K17-O1)', { skip }, async () => {
+  const BATCH2 = JSON.parse(readFileSync(join(ROOT, 'tests/objects/fixtures/k09-batch2-items.json'), 'utf8'));
+  const made = await api('/inbox', {
+    method: 'POST',
+    body: {
+      type: 'decision',
+      title: 'Batch 2 — external distribution: approve 12 items?',
+      summary: 'Twelve proposed external distribution actions in five groups.',
+      label: 'Decision',
+      body: 'Twelve proposed actions across five groups. Nothing is sent until you answer.',
+      choices: ['Approve all 12', 'Approve some — name groups/numbers', 'Skip Batch 2'],
+      instruction: "Reply 'approve all', or name the groups or item numbers to skip",
+      details: {
+        kind: 'approval-batch',
+        batch: 'Batch 2 — External Distribution',
+        groups: BATCH2.groups,
+        items: BATCH2.items.map((i) => ({
+          id: i.id, label: i.title, detail: i.detail, group: i.group,
+          ...(i.id === 'B2-10' ? { condition: 'eligibility confirms a dataset' } : {}),
+        })),
+      },
+    },
+  });
+  assert.ok(made.item?.object_id, JSON.stringify(made));
+  const moved = await api(`/inbox/${encodeURIComponent(made.item.object_id)}/outcome`, {
+    method: 'POST', body: { outcome: 'work', mode: 'guided' },
+  });
+  const id = moved.workId;
+  assert.ok(id, `moved to Work: ${JSON.stringify(moved)}`);
+
+  const before = await api(`/work/${id}`);
+  const actionId = before?.activeAction?.id;
+  assert.ok(actionId, 'a plan action is queued');
+  const claim = await api(`/agent/actions/${actionId}/claim`, { method: 'POST', agent: true, body: { worker: 'browser-test' } });
+  assert.equal(claim.ok, true, JSON.stringify(claim));
+  // The agent restates every item with only id + label (no group, no gate, no detail)
+  // and excludes B2-12, exactly the restatement K17 found lost the gate.
+  const res = await api(`/work/${id}/agent-result`, {
+    method: 'POST', agent: true,
+    body: {
+      actionId, token: claim.token, reply: 'Here is the plan.', state: 'awaiting_direction',
+      plan: {
+        goal: 'Submit the approved external distribution items.',
+        rationale: 'Twelve items in five groups; direct outreach is grouped together.',
+        steps: STEPS,
+        items: BATCH2.items.map((i) => (i.id === 'B2-12'
+          ? { id: i.id, label: i.title, disposition: 'excluded' }
+          : { id: i.id, label: i.title })),
+      },
+    },
+  });
+  assert.equal(res.ok, true, JSON.stringify(res));
+
+  const page = await pageAt(390, 844);
+  try {
+    await open(page, `/work/${id}`);
+    await page.waitForSelector('.plan-scope', { timeout: 10000 });
+    const scope = await readScope(page);
+    assert.equal(scope.rows.length, 12);
+    // K17-D1: group names, not group letters — from the originating Inbox item's details.groups.
+    assert.equal(scope.rows[0].id, 'B2-01');
+    assert.equal(scope.rows[0].group, 'Newsletter submissions');
+    assert.equal(scope.rows.find((r) => r.id === 'B2-06').group, 'Community shares');
+    assert.equal(scope.rows.find((r) => r.id === 'B2-11').group, 'Direct outreach');
+    assert.ok(scope.rows.every((r) => !/^[A-E]$/.test(r.group || '')), 'no bare group letters in the plan card');
+    // K17-O1: the restated B2-10 kept the gate it did not repeat, so Hold is available.
+    const held = scope.rows.find((r) => r.id === 'B2-10');
+    assert.match(held.gate || '', /Only if eligibility confirms a dataset/);
+    assert.equal(held.buttons.find((b) => b.text === 'Hold').disabled, false);
+    assert.ok(scope.scrollW <= scope.clientW, 'no horizontal overflow at 390px');
+    await page.evaluate(() => document.querySelector('.plan-scope')?.scrollIntoView({ block: 'start' }));
+    await new Promise((r) => setTimeout(r, 150));
+    await page.screenshot({ path: join(OUT, 'after-390-390-batch2-groups.png') });
   } finally {
     await page.close();
   }

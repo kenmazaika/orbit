@@ -1,0 +1,14 @@
+{
+  "batch": "Batch 1 — Internal Plumbing (sanitized K09 fixture)",
+  "items": [
+    { "id": "B1-01", "title": "Measurement settings: mark signup events and add domains", "detail": "Three settings in the analytics property: key events, domain list, internal traffic filter." },
+    { "id": "B1-02", "title": "Fix the broken unsubscribe link in both course automations", "detail": "Re-insert the native unsubscribe footer in all 12 automation emails and verify one test send.", "condition": "fresh deliverability test passes" },
+    { "id": "B1-03", "title": "Standardize email CTAs and remove stale utm_source values", "detail": "Replace the legacy source tag and make the CTA wording consistent across templates." },
+    { "id": "B1-04", "title": "Fix the footer link in the welcome sequence", "detail": "The archive link in email 1 returns a 404; point it at the live archive." },
+    { "id": "B1-05", "title": "Add the archive page to the sitemap", "detail": "One missing URL entry in the sitemap generator config." },
+    { "id": "B1-06", "title": "Correct canonical tags on three duplicate pages", "detail": "Three legacy pages declare themselves canonical instead of the primary URL." },
+    { "id": "B1-07", "title": "Update the newsletter signup confirmation redirect", "detail": "Point the post-confirm redirect at the current welcome page." },
+    { "id": "B1-08", "title": "Refresh old testimonial screenshots", "detail": "Optional cosmetic refresh; nothing functional depends on it.", "optional": true },
+    { "id": "B1-09", "title": "Clean up unused analytics filters", "detail": "Remove four filters that match zero traffic and confuse the export." }
+  ]
+}

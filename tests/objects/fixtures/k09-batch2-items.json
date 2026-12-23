@@ -1,0 +1,24 @@
+{
+  "batch": "Batch 2 — External distribution (sanitized K09 fixture)",
+  "groups": [
+    { "id": "A", "name": "Newsletter submissions" },
+    { "id": "B", "name": "Community shares" },
+    { "id": "C", "name": "Directories" },
+    { "id": "D", "name": "Digest pitches" },
+    { "id": "E", "name": "Direct outreach" }
+  ],
+  "items": [
+    { "id": "B2-01", "group": "A", "title": "Submit the loop article to Weekly AI Digest", "detail": "Submission form, one-page pitch, links to the published piece." },
+    { "id": "B2-02", "group": "A", "title": "Pitch a guest note to The Practical Builder", "detail": "150-word pitch referencing their recent agent-reliability issue." },
+    { "id": "B2-03", "group": "A", "title": "Submit the tooling roundup to Ops Brief", "detail": "Editorial submission; they accept seasonal roundups only." },
+    { "id": "B2-04", "group": "B", "title": "Share the field note in the Agents Slack community", "detail": "One post in #show-your-work with a short summary, not a link dump." },
+    { "id": "B2-05", "group": "B", "title": "Post the teardown in the Builder forum", "detail": "Long-form post; include the evidence table." },
+    { "id": "B2-06", "group": "B", "title": "Answer the long-horizon thread on Stack Exchange", "detail": "One answer referencing the sprint findings with two concrete examples." },
+    { "id": "B2-07", "group": "C", "title": "Add the publication to the AI newsletters directory", "detail": "Directory listing with description and cadence." },
+    { "id": "B2-08", "group": "C", "title": "Submit to the engineering blogs index", "detail": "Requires an RSS feed and a one-line description." },
+    { "id": "B2-09", "group": "D", "title": "Pitch a summary slot to the Monday agent digest", "detail": "Send the 3-link summary; they credit the source." },
+    { "id": "B2-10", "group": "D", "title": "Submit to the research recap newsletter", "detail": "Only accepts posts with a DOI or open dataset; check eligibility first." },
+    { "id": "B2-11", "group": "E", "title": "Email the podcast host about a guest episode", "detail": "Personal note, two sentence bio, one episode idea." },
+    { "id": "B2-12", "group": "E", "title": "Reach out to the conference program chair", "detail": "Only if a speaker slot is open; the CFP closes next month." }
+  ]
+}

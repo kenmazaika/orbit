@@ -14,7 +14,11 @@ import { resolveRef, isFilesError, getFile } from './files.ts';
 import { buildWorkInputs, describeWorkInputs, workInputsView, type WorkInputs } from './work-inputs.ts';
 import { recomputeFileRetention, reclassifyWorkSessionFiles, tempTtlFrom } from './files-retention.ts';
 import { WORK_MODE_LABELS, inboxContextExtras, traceInboxWorkCompletion } from './inbox-routing.ts';
-import { normalizeActionItems } from './inbox-items.ts';
+import { normalizeActionItems, actionItemCounts, type ActionItem } from './inbox-items.ts';
+import {
+  applyDispositions, defaultStatusFor, mergeItemProgress, scopeChanged, scopeHash, validateDispositions,
+  validateItemResults, scopeHashInput, type ItemLedger,
+} from './work-scope.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -167,6 +171,8 @@ function sessionView(row: any, awaitingReview = false) {
     feedbackPending: Boolean(d.feedback_pending),
     result: d.result || null,
     results: Array.isArray(d.results) ? d.results : [],
+    // Per-item execution ledger (K09A): {[itemId]: {status, note?, at, actionId}}.
+    itemResults: d.item_results && typeof d.item_results === 'object' && !Array.isArray(d.item_results) ? d.item_results : {},
     // D3b: schedules the bridge observed the agent change during an unapproved
     // plan turn. Shown beside the plan so the divergence is never silent.
     planSideEffects: d.plan_side_effects || null,
@@ -280,7 +286,8 @@ function planRestates(accepted: any, incoming: any) {
 
 /** Fold the progress a restating turn reports into the accepted revision. Only
  *  forward movement is adopted: a turn that repeats `pending` cannot un-finish a
- *  step the accepted plan already shows as active or done. */
+ *  step the accepted plan already shows as active or done. Items progress the
+ *  same way (K09A): dispositions and prerequisites stay as approved. */
 function applyPlanProgress(accepted: any, incoming: any) {
   const incomingSteps = planStepsOf(incoming);
   const steps = planStepsOf(accepted).map((s: any, i: number) => {
@@ -294,6 +301,12 @@ function applyPlanProgress(accepted: any, incoming: any) {
     return next;
   });
   const out: any = { ...accepted, steps };
+  const acceptedItems = Array.isArray(accepted?.items) ? accepted.items : [];
+  const incomingRaw = incoming && Array.isArray(incoming.items) ? incoming.items : null;
+  if (acceptedItems.length && incomingRaw) {
+    const normalized = normalizeActionItems(incomingRaw);
+    if (normalized.ok) out.items = mergeItemProgress(acceptedItems, normalized.items);
+  }
   if (incoming?.goal) out.goal = clean(String(incoming.goal), 2000);
   if (incoming?.rationale) out.rationale = clean(String(incoming.rationale), 4000);
   return out;
@@ -464,14 +477,23 @@ function planView(row: any, mode = 'guided') {
   const d = parse(row.data_json, {});
   const skill = d.skill || null;
   const deliverTo = normalizeDeliverTo(d.deliver_to);
+  const items: ActionItem[] = Array.isArray(d.items) ? d.items : [];
+  const counts = actionItemCounts(items);
+  const status = d.status || 'proposed';
   return {
     id: row.external_id || row.id,
     objectId: row.id,
     revision: Number(d.revision || 1),
     goal: d.goal || '',
     rationale: d.rationale || '',
-    status: d.status || 'proposed',
+    status,
     steps: Array.isArray(d.steps) ? d.steps : [],
+    // Structured scope (K09A, DESIGN §3.2). Empty for legacy plans; nothing in
+    // the UI renders a checklist unless items are present.
+    items,
+    counts,
+    source: d.items_source || 'plan',
+    ...(status === 'accepted' && d.accepted_scope ? { acceptedScope: d.accepted_scope } : {}),
     skill,
     deliverTo,
     // Derived, never stored (DESIGN D2 §2.1): an ordinary guided plan that
@@ -529,6 +551,44 @@ async function planSelections(db: Db, principal: Principal, session: any, plan: 
   return { skill, deliver_to };
 }
 
+/** Normalize the item list a proposed plan carries (K09A, DESIGN §3.4):
+ *  explicit `plan.items` first, else the structured source items, keeping any
+ *  item the prior revision had that this one omits (never silently dropped).
+ *  Conditional items without a condition or prerequisite are coerced to included. */
+function resolvePlanItems(session: any, plan: any, priorData: any): { items: ActionItem[]; items_source: 'plan' | 'inbox' } {
+  const normalized = normalizeActionItems(plan?.items);
+  let items: ActionItem[] = normalized.ok ? normalized.items : [];
+  let items_source: 'plan' | 'inbox' = 'plan';
+  if (!items.length) {
+    const sourceItems = Array.isArray(session?.data?.source_items) ? session.data.source_items : [];
+    if (sourceItems.length) {
+      const seeded = normalizeActionItems(sourceItems);
+      if (seeded.ok && seeded.items.length) { items = seeded.items; items_source = 'inbox'; }
+    }
+  }
+  const priorItems: ActionItem[] = Array.isArray(priorData?.items) ? priorData.items : [];
+  if (priorItems.length) {
+    const seen = new Set(items.map((i) => i.id));
+    for (const prev of priorItems) {
+      if (seen.has(prev.id)) continue;
+      items.push({ ...prev });
+      seen.add(prev.id);
+    }
+    if (!normalized.ok || !normalized.items.length) {
+      if (!items_source || items_source === 'plan') items_source = priorData?.items_source === 'inbox' ? 'inbox' : items_source;
+    }
+  }
+  items = items.map((item) => {
+    const out: ActionItem = { ...item };
+    let disposition = out.disposition || 'included';
+    if (disposition === 'conditional' && !out.condition && !(out.requires && out.requires.length)) disposition = 'included';
+    out.disposition = disposition;
+    if (!out.status) out.status = defaultStatusFor(disposition);
+    return out;
+  });
+  return { items, items_source };
+}
+
 async function saveProposedPlan(db: Db, principal: Principal, session: any, row: any, plan: any, opts: { status?: string } = {}) {
   const priorPlans = await planRows(db, principal, row.id);
   const revision = priorPlans.length ? Number(parse(priorPlans[priorPlans.length - 1].data_json, {}).revision || priorPlans.length) + 1 : 1;
@@ -538,6 +598,8 @@ async function saveProposedPlan(db: Db, principal: Principal, session: any, row:
       nowIso(), priorPlans[priorPlans.length - 1].id);
   }
   const selections = await planSelections(db, principal, session, plan);
+  const priorData = priorPlans.length ? parse(priorPlans[priorPlans.length - 1].data_json, {}) : null;
+  const scope = resolvePlanItems(session, plan, priorData);
   const pid = uuid();
   const at = nowIso();
   const steps = Array.isArray(plan.steps) ? plan.steps.slice(0, 20).map((s: any, i: number) => ({
@@ -555,6 +617,8 @@ async function saveProposedPlan(db: Db, principal: Principal, session: any, row:
       JSON.stringify({
         session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000),
         steps, status: opts.status || 'proposed',
+        // Additive scope keys: legacy plans with no items keep their old shape.
+        ...(scope.items.length ? { items: scope.items, items_source: scope.items_source } : {}),
         skill: selections.skill, deliver_to: selections.deliver_to,
       }),
       at, at, principal.id),
@@ -1319,6 +1383,34 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
   }
   const acceptedDeliverTo = normalizeDeliverTo(accepted.deliver_to);
 
+  // Structured scope (K09A, DESIGN §3.6): the human's explicit dispositions are
+  // validated against the plan's own item ids; when none are sent the plan's
+  // proposed dispositions stand. An approval that leaves nothing to run is
+  // refused rather than silently treated as done.
+  const hasItems = Array.isArray(accepted.items) && accepted.items.length > 0;
+  const acceptedItems: ActionItem[] = hasItems ? accepted.items.map((i: any) => ({ ...i })) : [];
+  if (input && input.dispositions !== undefined && input.dispositions !== null) {
+    if (!hasItems) return { error: 'invalid_disposition' as const };
+    const validated = validateDispositions(acceptedItems, input.dispositions);
+    if (!validated.ok) return validated;
+    accepted.items = applyDispositions(acceptedItems, validated.dispositions);
+  } else if (hasItems) {
+    const counts = actionItemCounts(acceptedItems);
+    if (counts.included + counts.conditional === 0) return { error: 'empty_scope' as const };
+  }
+  let acceptedScope: any = null;
+  if (hasItems) {
+    const scopeItems: ActionItem[] = accepted.items;
+    const counts = actionItemCounts(scopeItems);
+    acceptedScope = {
+      plan_id: plan.external_id || plan.id,
+      items: scopeItems,
+      counts,
+      hash: await scopeHash(scopeItems),
+    };
+    accepted.accepted_scope = acceptedScope;
+  }
+
   // Accepting a revision retires the acceptance it replaces. A cover revision is
   // proposed while the accepted plan is still running (13e), so the old acceptance
   // is only spent here — by a human choosing the replacement, never by the turn
@@ -1343,6 +1435,11 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
     reason: 'plan_accepted', planId: plan.external_id || plan.id,
     skill: acceptedSkill, deliver_to: acceptedDeliverTo,
   };
+  if (acceptedScope) {
+    // Belt-and-braces for dispatch: the approved scope travels on the action
+    // itself as well as on the plan the prompt reads.
+    actionInput.scope = { items: acceptedScope.items, counts: acceptedScope.counts, hash: acceptedScope.hash };
+  }
   if (isExplorePlan) {
     Object.assign(actionInput, {
       draft: true,
@@ -1971,7 +2068,18 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
   const latestPlanRow = priorPlans.length ? priorPlans[priorPlans.length - 1] : null;
   const latestPlanData = latestPlanRow ? parse(latestPlanRow.data_json, {}) : null;
   const acceptedInProgress = Boolean(latestPlanData && planInProgress(latestPlanData));
-  const planUpdatesAccepted = Boolean(acceptedInProgress && plan && planRestates(latestPlanData, plan));
+  // Structured scope (K09A, DESIGN §3.4): a turn during an accepted plan may
+  // restate it, report progress, or propose a materially different scope. Any
+  // change to included/conditional ids, dispositions or prerequisites is a new
+  // decision and is never folded into the acceptance silently.
+  const incomingScopeItems: ActionItem[] = plan && Array.isArray(plan.items)
+    ? (normalizeActionItems(plan.items).ok ? normalizeActionItems(plan.items).items : [])
+    : [];
+  const planScopeChange = acceptedInProgress && plan
+    ? scopeChanged(Array.isArray(latestPlanData!.items) ? latestPlanData!.items : [], incomingScopeItems)
+    : { changed: false, added: [] as string[], removed: [] as string[], changedIds: [] as string[] };
+  const scopeRevises = Boolean(acceptedInProgress && plan && planScopeChange.changed);
+  const planUpdatesAccepted = Boolean(acceptedInProgress && plan && !scopeRevises && planRestates(latestPlanData, plan));
   const planRevisesAccepted = Boolean(acceptedInProgress && plan && !planUpdatesAccepted);
   // A plan in this turn is a NEW revision (created below with status 'proposed').
   // Its arrival is an approval gate, never evidence that work happened: the agent
@@ -2005,19 +2113,24 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       // An accepted revision is never replaced by the turn that executes it. Progress
       // folds into it in place; a genuinely different plan becomes the next revision
       // with the accepted one left accepted until a human approves the replacement.
-      const merged = applyPlanProgress(latestPlanData, plan);
-      await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
-        JSON.stringify(merged), nowIso(), latestPlanRow!.id);
-      planId = latestPlanRow!.external_id || latestPlanRow!.id;
-      await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
-        VALUES (?, ?, ?, 'work.plan_progress', ?, ?, ?)`,
-        uuid(), principal.workspaceId, row.id, principal.id,
-        JSON.stringify({
-          action_id: actionId || null,
-          plan_id: planId,
-          revision: Number(latestPlanData?.revision || 1),
-          revision_proposed: planRevisesAccepted,
-        }), nowIso());
+      // A material scope change is different again: the accepted scope is not
+      // extended by a running turn, no progress is folded in, and the new scope is
+      // proposed for a fresh human decision (K09A, DESIGN §3.4).
+      if (!scopeRevises) {
+        const merged = applyPlanProgress(latestPlanData, plan);
+        await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+          JSON.stringify(merged), nowIso(), latestPlanRow!.id);
+        planId = latestPlanRow!.external_id || latestPlanRow!.id;
+        await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+          VALUES (?, ?, ?, 'work.plan_progress', ?, ?, ?)`,
+          uuid(), principal.workspaceId, row.id, principal.id,
+          JSON.stringify({
+            action_id: actionId || null,
+            plan_id: planId,
+            revision: Number(latestPlanData?.revision || 1),
+            revision_proposed: planRevisesAccepted,
+          }), nowIso());
+      }
       if (planRevisesAccepted) {
         const at = nowIso();
         const pid = uuid();
@@ -2029,6 +2142,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
           status: ['pending', 'active', 'done', 'blocked'].includes(String(s.status)) ? String(s.status) : 'pending',
         }));
         const planSel = await planSelections(db, principal, session, plan);
+        const scope = resolvePlanItems(session, plan, latestPlanData);
         await batch(db, [
           stmt(db,
             `INSERT INTO obj_objects (id, workspace_id, kind, external_id, title, status, data_json, created_at, updated_at, created_by)
@@ -2037,6 +2151,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
             clean(plan.goal || row.title, 160),
             JSON.stringify({
               session_id: row.id, revision, goal: clean(plan.goal || '', 2000), rationale: clean(plan.rationale || '', 4000), steps, status: 'proposed',
+              ...(scope.items.length ? { items: scope.items, items_source: scope.items_source } : {}),
               skill: planSel.skill, deliver_to: planSel.deliver_to,
             }),
             at, at, principal.id),
@@ -2046,6 +2161,23 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
             VALUES (?, ?, ?, ?, 'supersedes', '{}', ?)`, uuid(), principal.workspaceId, pid, latestPlanRow!.id, at),
         ]);
         planId = pid;
+        if (scopeRevises) {
+          await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+            VALUES (?, ?, ?, 'work.scope_change', ?, ?, ?)`,
+            uuid(), principal.workspaceId, row.id, principal.id,
+            JSON.stringify({
+              action_id: actionId || null,
+              from: latestPlanRow!.external_id || latestPlanRow!.id,
+              to: pid,
+              added: planScopeChange.added,
+              removed: planScopeChange.removed,
+              changed: planScopeChange.changedIds,
+            }), at);
+          await appendMessage(db, principal, session, {
+            role: 'system', kind: 'plan',
+            text: 'Scope changed — review needed before this runs.',
+          });
+        }
       }
     } else {
       planId = await saveProposedPlan(db, principal, session, row, plan, {
@@ -2153,7 +2285,7 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
 
   let resultWithheld = false;
   if (result) {
-    const resultRow = {
+    const resultRow: any = {
       actionId: actionId || null,
       summary: clean(result.summary || '', 6000),
       links: Array.isArray(result.links) ? result.links.slice(0, 20) : [],
@@ -2177,6 +2309,72 @@ export async function applyAgentResult(db: Db, principal: Principal, id: string,
       const prior = Array.isArray((session as any)?.data?.results) ? (session as any).data.results : [];
       patch.results = [...prior, resultRow].slice(-50);
       patch.result = resultRow; // backward-compatible latest
+    }
+    // Structured per-item results against the approved scope (K09A, DESIGN §3.6).
+    // Only a human-accepted scope is enforced; a turn that proposed a plan (or a
+    // material scope revision) has no authority to report items done.
+    const rawItemResults = Array.isArray((result as any).items) ? (result as any).items : null;
+    if (rawItemResults && !resultWithheld && !scopeRevises) {
+      const allPlans = await planRows(db, principal, row.id);
+      const acceptedRow = [...allPlans].reverse().find((p: any) => String(parse(p.data_json, {}).status || '') === 'accepted') || null;
+      const ad = acceptedRow ? parse(acceptedRow.data_json, {}) : null;
+      const scopeItems: ActionItem[] = ad?.accepted_scope?.items || (Array.isArray(ad?.items) ? ad.items : []);
+      if (acceptedRow && ad && scopeItems.length) {
+        const priorLedger: ItemLedger = session.data.item_results && typeof session.data.item_results === 'object' && !Array.isArray(session.data.item_results)
+          ? session.data.item_results : {};
+        const validated = validateItemResults(rawItemResults, scopeItems, priorLedger);
+        const at = nowIso();
+        const ledger: ItemLedger = validated.ledger;
+        for (const entry of validated.accepted) {
+          ledger[entry.id] = {
+            ...(ledger[entry.id] || {}),
+            status: entry.status,
+            ...(entry.note ? { note: entry.note } : {}),
+            at,
+            actionId: actionId || null,
+          };
+        }
+        const touched = validated.accepted.length > 0
+          || validated.violations.some((v) => v.reason === 'excluded_executed' || v.reason === 'blocked_executed');
+        if (touched) {
+          const nextItems = scopeItems.map((item) => {
+            const rowLedger = ledger[item.id];
+            if (!rowLedger) return item;
+            const out: ActionItem = { ...item };
+            if (rowLedger.status === 'violation') {
+              out.status_note = 'Reported as done although it was out of scope';
+              return out;
+            }
+            if (item.status === 'done') return out; // done is sticky
+            if (['done', 'failed', 'skipped'].includes(rowLedger.status)) out.status = rowLedger.status as any;
+            if (rowLedger.note) out.status_note = rowLedger.note;
+            return out;
+          });
+          const nextData: any = { ...ad, items: nextItems };
+          if (ad.accepted_scope) nextData.accepted_scope = { ...ad.accepted_scope, items: nextItems };
+          await run(db, 'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ?',
+            JSON.stringify(nextData), at, acceptedRow.id);
+        }
+        let violationNoted = false;
+        for (const v of validated.violations) {
+          await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+            VALUES (?, ?, ?, 'work.scope_violation', ?, ?, ?)`,
+            uuid(), principal.workspaceId, row.id, principal.id,
+            JSON.stringify({
+              id: v.id, reason: v.reason, ...(v.missing ? { missing: v.missing } : {}),
+              action_id: actionId || null, plan_id: ad.accepted_scope?.plan_id || acceptedRow.external_id || acceptedRow.id,
+            }), at);
+          if ((v.reason === 'excluded_executed' || v.reason === 'blocked_executed') && !violationNoted) {
+            violationNoted = true;
+            await appendMessage(db, principal, session, {
+              role: 'system', kind: 'scope_violation',
+              text: 'Agent reported an excluded item as done — flagged for review.',
+            });
+          }
+        }
+        patch.item_results = ledger;
+        resultRow.items = validated.accepted.map((e) => ({ id: e.id, status: e.status, ...(e.note ? { note: e.note } : {}) }));
+      }
     }
     // A plan is evidence of a decision, never of execution. Nothing in this turn
     // advances it: only `acceptWorkPlan` (a signed-in human) sets `accepted`, and
@@ -2572,7 +2770,9 @@ export async function handleWorkApi(
     const result = await acceptWorkPlan(db, principal, decodeURIComponent(accept[1]), body);
     if ('error' in result) {
       const code = String((result as any).error);
-      const status = code === 'not_found' ? 404 : (code === 'invalid_workflow' || code === 'invalid_destination' ? 400 : 409);
+      const status = code === 'not_found' ? 404
+        : (code === 'invalid_workflow' || code === 'invalid_destination' || code === 'invalid_disposition'
+          || code === 'conditional_requires_condition' || code === 'empty_scope' ? 400 : 409);
       return bad(code, status, result);
     }
     return ok(result);

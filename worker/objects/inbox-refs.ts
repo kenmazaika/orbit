@@ -14,8 +14,11 @@ import { fileRefTarget } from './files.ts';
 export type RefKind = 'file' | 'folder' | 'artifact' | 'work';
 export const INBOX_REF_KINDS: readonly RefKind[] = ['file', 'folder', 'artifact', 'work'];
 
-export type RefInput = { kind: RefKind; id: string; label?: string };
-export type StoredRef = { kind: RefKind; id: string; label: string };
+// `primary` marks the one reference that speaks for the item (the sprint index,
+// the packet); at most one is honoured and the rest are supporting links. It is
+// stored only when literally `true` so existing ref rows keep their exact shape.
+export type RefInput = { kind: RefKind; id: string; label?: string; primary?: true };
+export type StoredRef = { kind: RefKind; id: string; label: string; primary?: true };
 
 export const MAX_INBOX_REFS = 10;
 export const MAX_INBOX_REF_ID = 64;
@@ -59,7 +62,7 @@ export function validateRefsInput(raw: unknown):
   | ({ ok: false } & InboxRefError) {
   if (!Array.isArray(raw)) return { ok: false, error: 'bad_request', status: 422, detail: 'refs must be an array' };
   const out: RefInput[] = [];
-  const seen = new Set<string>();
+  let primaryTaken = false;
   for (let index = 0; index < raw.length; index++) {
     const entry: any = raw[index];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -81,9 +84,17 @@ export function validateRefsInput(raw: unknown):
       if (clean) label = clean;
     }
     const key = `${kind}:${id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ kind: kind as RefKind, id, ...(label ? { label } : {}) });
+    // Non-boolean `primary` is ignored rather than rejected (old payloads and
+    // sloppy agents stay valid); the first ref to claim it wins, later ones demote.
+    const primary = entry.primary === true && !primaryTaken;
+    const dup = out.findIndex((r) => `${r.kind}:${r.id}` === key);
+    if (dup >= 0) {
+      if (primary && !out[dup].primary) { out[dup].primary = true; primaryTaken = true; }
+      continue;
+    }
+    const ref: RefInput = { kind: kind as RefKind, id, ...(label ? { label } : {}) };
+    if (primary) { ref.primary = true; primaryTaken = true; }
+    out.push(ref);
   }
   if (out.length > MAX_INBOX_REFS) {
     return { ok: false, error: 'too_many_refs', status: 422, max: MAX_INBOX_REFS };
@@ -140,7 +151,7 @@ export async function prepareInboxRefs(db: Db, principal: Principal, raw: unknow
     const target = await refTarget(db, principal, ref.kind, ref.id);
     if (!target) return { ok: false, error: 'invalid_ref', status: 422, index };
     const label = ref.label || sanitizeLabel(String(target.row.title || '')) || ref.id;
-    refs.push({ kind: ref.kind, id: ref.id, label });
+    refs.push({ kind: ref.kind, id: ref.id, label, ...(ref.primary ? { primary: true as const } : {}) });
   }
   const serialized = JSON.stringify(refs);
   if (new TextEncoder().encode(serialized).length > MAX_INBOX_REFS_BYTES) {
@@ -164,7 +175,7 @@ export async function resolveInboxRefs(db: Db, principal: Principal, itemId: str
     const id = String(entry.id || '');
     if (!INBOX_REF_KINDS.includes(kind) || !id) continue;
     const label = sanitizeLabel(String(entry.label || '')) || id;
-    const base = { kind, id, label };
+    const base = { kind, id, label, ...(entry.primary === true ? { primary: true } : {}) };
     const target = await refTarget(db, principal, kind, id);
     if (!target) {
       out.push({ ...base, state: 'missing', available: false, title: label, route: null });

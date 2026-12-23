@@ -335,3 +335,98 @@ test('shape validation: kinds, prefixes, dedupe, count limit, labels, patch/clea
   assert.equal(locked.status, 409);
   assert.equal(locked.json.error, 'already_submitted');
 });
+
+test('a ref may be primary: stored only when true, first wins, legacy refs keep their exact shape', async () => {
+  const s = await stack();
+  const folder = await mkFolder(s.call, 'Sprints');
+  const index = await mkText(s.call, folder.id, '00-START-HERE.md', '# Sprint\nindex\n');
+  const pdf = await mkPdf(s.call, folder.id, 'report.pdf');
+
+  const made = await s.call('/inbox', {
+    method: 'POST',
+    body: {
+      type: 'message',
+      title: 'Sprint complete',
+      body: 'The sprint package is ready.',
+      details: {
+        kind: 'sprint-completion',
+        items: [
+          { id: 'B1-01', title: 'Analytics', summary: 'Three settings' },
+          { id: 'B1-02', label: 'Email plumbing' },
+        ],
+      },
+      refs: [
+        { kind: 'file', id: index.file.id, label: 'Open 00-START-HERE.md', primary: true },
+        // A second primary is demoted, not rejected.
+        { kind: 'file', id: pdf.id, primary: true },
+        // Non-boolean `primary` is ignored rather than an error.
+        { kind: 'folder', id: folder.id, primary: 'yes' },
+      ],
+    },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  const item = made.json.item;
+
+  // Stored shape: primary only on the first, and only when literally true.
+  const row = s.db.raw.prepare('SELECT data_json FROM obj_objects WHERE id = ?').get(item.object_id);
+  const stored = JSON.parse(row.data_json);
+  assert.equal(stored.refs[0].primary, true);
+  assert.deepEqual(stored.refs[1], { kind: 'file', id: pdf.id, label: 'report.pdf' });
+  assert.deepEqual(stored.refs[2], { kind: 'folder', id: folder.id, label: 'Sprints' });
+  assert.equal(stored.details.kind, 'sprint-completion');
+  assert.equal(stored.details.items[0].title, 'Analytics');
+
+  // Resolved view: primary present on that entry only, absent from the others.
+  assert.equal(item.refs[0].primary, true);
+  assert.equal('primary' in item.refs[1], false);
+  assert.equal('primary' in item.refs[2], false);
+  const shown = await s.call(`/inbox/${item.id}`);
+  assert.equal(shown.json.item.refs[0].primary, true);
+  assert.equal('primary' in shown.json.item.refs[1], false);
+  // A ref that became unavailable keeps its primary flag (the UI decides visibility).
+  await s.call(`/files/${pdf.id}`, { method: 'DELETE' });
+  const afterDelete = await s.call(`/inbox/${item.id}`);
+  assert.equal('primary' in afterDelete.json.item.refs[1], false);
+
+  // Projection: normalized items + counts alongside the structured details.
+  assert.deepEqual(item.items, [
+    { id: 'B1-01', label: 'Analytics', detail: 'Three settings' },
+    { id: 'B1-02', label: 'Email plumbing' },
+  ]);
+  assert.equal(item.items_count, 2);
+  assert.equal(item.items_valid, true);
+  assert.equal(item.summary_derived, true);
+
+  // `primary` does not change the content hash: an equivalent ref without it
+  // hashes identically, so feedback stays bound to the content the person saw.
+  const plain = await s.call('/inbox', {
+    method: 'POST',
+    body: {
+      type: 'message',
+      title: 'Sprint complete',
+      body: 'The sprint package is ready.',
+      details: stored.details,
+      refs: [{ kind: 'file', id: index.file.id, label: 'Open 00-START-HERE.md' }],
+    },
+  });
+  const primary = await s.call('/inbox', {
+    method: 'POST',
+    body: {
+      type: 'message',
+      title: 'Sprint complete',
+      body: 'The sprint package is ready.',
+      details: stored.details,
+      refs: [{ kind: 'file', id: index.file.id, label: 'Open 00-START-HERE.md', primary: true }],
+    },
+  });
+  assert.equal(plain.json.item.content_hash, primary.json.item.content_hash);
+
+  // PATCH refs replaces primary too: [] clears it, re-posted refs carry it.
+  const repatched = await s.call(`/inbox/${item.id}`, {
+    method: 'PATCH', body: { refs: [{ kind: 'folder', id: folder.id, primary: true }] },
+  });
+  assert.equal(repatched.status, 200, JSON.stringify(repatched.json));
+  assert.equal(repatched.json.item.refs[0].primary, true);
+  const cleared = await s.call(`/inbox/${item.id}`, { method: 'PATCH', body: { refs: [] } });
+  assert.deepEqual(cleared.json.item.refs, []);
+});

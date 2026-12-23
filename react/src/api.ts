@@ -55,6 +55,21 @@ export type ArtifactRow = {
 };
 export type InboxOutcomeName = 'read' | 'work' | 'execute';
 export type InboxOutcomeChoice = { outcome: InboxOutcomeName; label: string; short: string };
+
+/** One structured action item on an Inbox item (DESIGN §3.1, D3). Stable `id`
+ *  inside the item; `disposition`/`condition`/`status` are plan-only and appear
+ *  only when the server provided them. */
+export type InboxActionItem = {
+  id: string;
+  label: string;
+  detail?: string;
+  group?: string;
+  requires?: string[];
+  disposition?: 'included' | 'excluded' | 'conditional' | 'blocked';
+  condition?: string;
+  status?: 'pending' | 'active' | 'done' | 'failed' | 'skipped' | 'not_run';
+  status_note?: string;
+};
 export type InboxExecution = {
   id: string; outcome: string; status: string; attempt: number; max_attempts: number;
   error?: string | null; result?: any; policy?: any; action_id?: string | null;
@@ -63,7 +78,17 @@ export type InboxExecution = {
 };
 export type InboxItem = {
   id: string; orbit_id: string; object_id?: string; type: 'message' | 'decision'; title: string; body: string;
-  summary?: string; choices: any[]; actions: any[]; instruction?: string | null;
+  summary?: string;
+  /** True when `summary` was derived from the body (no authored summary), so the
+   *  UI renders one body source instead of repeating the lead. */
+  summary_derived?: boolean;
+  /** Normalized `details.items` (empty when the item carries none). */
+  items?: InboxActionItem[];
+  /** Structured items when present, else a legacy numeric `details.items`, else 0. */
+  items_count?: number;
+  /** True when `details.items` was a valid structured list. */
+  items_valid?: boolean;
+  choices: any[]; actions: any[]; instruction?: string | null;
   actionable?: boolean;
   selections?: any[]; selected_instruction?: string; status: string; folder?: string; outbox?: boolean;
   created_at?: string; submitted_at?: string | null; processed_at?: string | null;
@@ -105,6 +130,8 @@ export type InboxRefView = {
   content_available?: boolean;
   /** On-demand retrieval (C04/C06): a durable file in the cloud that retrieves on open. */
   retrieval?: 'on_demand' | null;
+  /** The one reference that speaks for the item; absent on supporting refs. */
+  primary?: boolean;
   route: string | null;
 };
 export type ContentNote = {

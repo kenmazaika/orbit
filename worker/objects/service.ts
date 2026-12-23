@@ -25,6 +25,7 @@ import {
 } from './files-artifacts.ts';
 import { freezeWorkInputs } from './work-inputs.ts';
 import { prepareInboxRefs, resolveInboxRefs } from './inbox-refs.ts';
+import { normalizeActionItems } from './inbox-items.ts';
 
 export type Principal = { kind: 'user' | 'agent'; id: string; workspaceId: string; scopes: string[] };
 
@@ -951,14 +952,43 @@ async function getInboxObject(db: Db, principal: Principal, id: string) {
   return row ? hydrate(row) : null;
 }
 
-function plainSummary(text: string): string {
+// Summary text shown on cards. New rows cut at a logical boundary instead of a
+// hard character count: the first sentence/paragraph when it fits in 200 chars,
+// otherwise a word boundary at 180 chars plus an ellipsis. Never mid-word. Stored
+// summaries were computed when the row was written and are never recomputed, so
+// existing items and their mounted feedback keep the text they were shown.
+const SUMMARY_SENTENCE_LIMIT = 200;
+const SUMMARY_WORD_LIMIT = 180;
+
+function flattenSummary(text: string): string {
   return String(text || '')
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, path, label) => label || String(path).split('/').pop() || path)
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[*_`#>]/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 180);
+    .trim();
+}
+
+function plainSummary(text: string): string {
+  const raw = String(text || '');
+  if (!raw.trim()) return '';
+  const whole = flattenSummary(raw);
+  if (whole.length <= SUMMARY_SENTENCE_LIMIT) return whole;
+  // A paragraph break inside the first 200 characters is the strongest logical cut.
+  const firstParaRaw = raw.split(/\n\s*\n/)[0];
+  if (firstParaRaw !== raw) {
+    const firstPara = flattenSummary(firstParaRaw);
+    if (firstPara && firstPara.length <= SUMMARY_SENTENCE_LIMIT) return firstPara;
+  }
+  // Otherwise the first complete sentence inside the 200-character window.
+  const head = whole.slice(0, SUMMARY_SENTENCE_LIMIT);
+  const sentence = head.match(/^([\s\S]*?[.!?])(?=\s|$)/);
+  if (sentence && sentence[1].trim().length >= 16) return sentence[1].trim();
+  // No sentence or paragraph boundary: cut on a word boundary at 180 + ellipsis.
+  let cut = whole.slice(0, SUMMARY_WORD_LIMIT);
+  const space = cut.lastIndexOf(' ');
+  if (space > 0) cut = cut.slice(0, space);
+  return cut.replace(/[\s,;:.-]+$/, '').trim() + '…';
 }
 
 /**
@@ -1008,12 +1038,31 @@ export function inboxView(object: any, execution: any = null, refs: any[] = []) 
     : outcomesFor({ actionable, declaredOutcome: declared, executionProposal: proposal, knownOutcome: known });
   const currentOutcome = known || (outbox ? 'read' : null);
   const exec = executionView(execution);
+  // Structured action items (DESIGN §3.2): optional `details.items`. The stored
+  // JSON is kept verbatim (unknown/obsolete keys survive); the projection carries
+  // the normalized list, its count and whether the source was a valid list. A
+  // legacy numeric `details.items: 9` keeps its count with no rows.
+  const rawItems = d.details && typeof d.details === 'object' ? (d.details as any).items : undefined;
+  const normalized = normalizeActionItems(rawItems);
+  const items = normalized.ok ? normalized.items : [];
+  const itemsListed = Array.isArray(rawItems)
+    || Boolean(rawItems && typeof rawItems === 'object' && Array.isArray((rawItems as any).items));
+  const itemsValid = itemsListed && normalized.ok;
+  const legacyItemCount = typeof rawItems === 'number' && Number.isFinite(rawItems) && rawItems >= 0
+    ? Math.floor(rawItems) : 0;
+  const authoredSummary = String(d.summary || '').trim();
   return {
     id: object.id,
     orbit_id: object.externalId || object.id,
     object_id: object.id,
     type: actionable ? 'decision' : 'message',
-    summary: d.summary || plainSummary(d.body),
+    summary: authoredSummary || plainSummary(d.body),
+    // True when the lead shown is a derivation of the body (no authored summary),
+    // so the UI renders one body source instead of summary + body twice.
+    summary_derived: !authoredSummary,
+    items,
+    items_count: itemsValid ? items.length : legacyItemCount,
+    items_valid: itemsValid,
     actionable,
     kind: d.kind || (object.kind === KINDS.decision ? 'decision' : 'message'),
     folder: d.folder || (outbox ? 'outbox' : 'active'),

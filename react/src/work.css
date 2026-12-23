@@ -337,7 +337,9 @@ body.artifact-body{overflow-x:hidden}
 .artifact-page{overflow-x:clip;max-width:100%}
 .artifact-page main,.artifact-page #article{min-width:0;max-width:100%}
 .artifact-page #article img,.artifact-page #article video{max-width:100%;height:auto}
-.artifact-page #article table{display:block;overflow-x:auto;max-width:100%}
+/* K11: tables scroll in the shared Markdown wrapper (.md-table-scroll), so the
+   table keeps content sizing instead of collapsing to the column width. */
+.artifact-page #article table{display:table;max-width:100%}
 .artifact-page #article pre{max-width:100%}
 
 /* Hard stop for horizontal scroll on the artifact page (mobile Safari) */

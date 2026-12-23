@@ -54,10 +54,24 @@ export function stripDuplicateTitle(markdown: string, title?: string | null): st
   return body.slice(first[0].length).replace(/^(?:[ \t]*\r?\n)+/, '');
 }
 
+const TABLE_SCROLL_OPEN = '<div class="md-table-scroll" role="region" aria-label="Scrollable table" tabindex="0">';
+
+/**
+ * Give every rendered table its own horizontal scroll region (K11, DESIGN D5).
+ *
+ * Runs on the already-sanitized HTML, so the DOMPurify allowlist is untouched
+ * and the wrapper carries no user content. `marked` emits flat GFM tables (it
+ * cannot nest them) and DOMPurify escapes any literal `<table>` in text, so the
+ * first `</table>` closes the table that was just opened.
+ */
+export function wrapTables(html: string): string {
+  return String(html || '').replace(/<table\b[^>]*>[\s\S]*?<\/table>/g, (table) => `${TABLE_SCROLL_OPEN}${table}</div>`);
+}
+
 export function Markdown({ body, className = 'prose' }: { body: string; className?: string }) {
   const html = React.useMemo(() => {
     const raw = marked.parse(normalizeContent(body).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')) as string;
-    return sanitize(raw);
+    return wrapTables(sanitize(raw));
   }, [body]);
   return <div className={className} dangerouslySetInnerHTML={{ __html: html }} />;
 }

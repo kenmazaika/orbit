@@ -377,8 +377,10 @@ body.artifact-body { overflow-x: clip; }
 .artifact-page .mhead figcaption,
 .artifact-page .nav a { overflow-wrap: anywhere; }
 
-/* Any wide markdown element scrolls inside itself, never the page. */
-.artifact-page article table { display: block; max-width: 100%; overflow-x: auto; }
+/* Any wide markdown element scrolls inside itself, never the page. K11: tables
+   scroll in the .md-table-scroll wrapper the shared Markdown component adds, so
+   the table keeps content sizing (display:table, not block). */
+.artifact-page article table { display: table; max-width: 100%; }
 .artifact-page article pre { max-width: 100%; }
 
 /* ------------------------------------------------------- Work modes --- */

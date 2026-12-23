@@ -267,9 +267,73 @@ a { color: inherit; text-decoration: none; }
 .prose pre code { background: none; border: 0; padding: 0; font-size: .95em; }
 .prose img { max-width: 100%; height: auto; border-radius: 4px; }
 .prose hr { border: 0; border-top: 1px solid var(--rule); margin: 2em 0; }
-.prose table { width: 100%; border-collapse: collapse; font-size: .9rem; margin: 0 0 1.3em; display: block; overflow-x: auto; }
-.prose th, .prose td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
-.prose th { font-weight: 600; border-bottom-color: var(--text-2); }
+/* ── responsive Markdown tables (K11 / DESIGN D5) ──────────────────────────
+   Every rendered <table> is wrapped in .md-table-scroll by lib.tsx (Markdown),
+   so one shared rule set covers the Files viewer, Work, Artifacts and Feed.
+   The table fills the reading column when its columns fit and scrolls inside
+   that region when they do not: columns keep a readable minimum, prose and
+   URLs wrap inside their cell, and the document never widens past the
+   viewport. Typography is left alone — the table
+   text is never shrunk to fit. Do not put display:block on the table: it
+   defeats content sizing and squeezes every column into the container.
+   --md-table-bg (default white) is the surface behind the table, used by the
+   scroll-shadow; surfaces with another background override it. */
+.md-table-scroll {
+  position: relative;
+  max-width: 100%;
+  margin: 0 0 1.3em;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  background-color: var(--md-table-bg, #fff);
+  /* Edge shadows appear only while there is more table to scroll toward: the
+     two surface fades are `local` (travel with the content) and the two
+     shadows are `scroll` (stay pinned to the edges). */
+  background-image:
+    linear-gradient(to right, var(--md-table-bg, #fff) 30%, rgba(255, 255, 255, 0)),
+    linear-gradient(to left, var(--md-table-bg, #fff) 30%, rgba(255, 255, 255, 0)),
+    radial-gradient(farthest-side at 0 50%, rgba(30, 20, 50, .16), transparent),
+    radial-gradient(farthest-side at 100% 50%, rgba(30, 20, 50, .16), transparent);
+  background-position: left center, right center, left center, right center;
+  background-repeat: no-repeat;
+  background-size: 34px 100%, 34px 100%, 12px 100%, 12px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+.md-table-scroll:focus-visible { outline: 2px solid var(--purple, #6D35C5); outline-offset: 2px; border-radius: 3px; }
+.md-table-scroll table {
+  display: table;
+  /* Fill the reading column when the columns' minimum widths fit; a table with
+     more columns than fit keeps its minimums and overflows into the scroll
+     region instead of compressing its columns. */
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .9rem;
+  margin: 0;
+}
+.prose th, .prose td,
+.md-table-scroll th, .md-table-scroll td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+  min-width: 7.5rem;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+/* A cell holding a link (usually a long URL) gets a wider floor so the URL
+   wraps into a readable column instead of a one-word-per-line strip. */
+.prose td:has(a), .md-table-scroll td:has(a) { min-width: 13rem; }
+.prose th, .md-table-scroll th { font-weight: 600; border-bottom-color: var(--text-2); white-space: normal; }
+/* Identifiers and code tokens stay on one line: the column is at least as wide
+   as the token, and the table scrolls rather than breaking it. */
+.prose td code, .prose th code,
+.md-table-scroll td code, .md-table-scroll th code { white-space: nowrap; overflow-wrap: normal; }
+.prose td a, .md-table-scroll td a { overflow-wrap: anywhere; }
+@media print {
+  .md-table-scroll { overflow: visible; background: none; }
+  .md-table-scroll table { width: 100%; }
+}
 
 .article-foot { margin-top: 34px; padding-top: 16px; border-top: 1px solid var(--rule); }
 .save-btn {

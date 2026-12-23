@@ -35,6 +35,17 @@
 .bubble code { background: rgba(0,0,0,.055); padding: .1em .32em; border-radius: 5px; font-size: .86em; }
 .bubble table { width: 100%; border-collapse: collapse; margin: .5em 0; font-size: 14px; }
 .bubble th, .bubble td { border-bottom: 1px solid #e6e1db; padding: 6px 4px; text-align: left; }
+/* K11: a wide table inside a message scrolls in its own region (the wrapper the
+   shared Markdown component adds) instead of squeezing columns or widening the
+   thread. The surface colour behind the table feeds the edge shadow. */
+.bubble .md-table-scroll { margin: .5em 0; background-color: var(--md-table-bg, #fff); }
+.bubble.them .md-table-scroll { --md-table-bg: #F4F2EF; }
+.bubble.me .md-table-scroll { --md-table-bg: #EFE9FB; }
+.bubble.failed .md-table-scroll { --md-table-bg: #fdf0ee; }
+.bubble .md-table-scroll table { display: table; width: 100%; margin: 0; font-size: 14px; }
+.bubble th, .bubble .md-table-scroll th,
+.bubble td, .bubble .md-table-scroll td { vertical-align: top; min-width: 7.5rem; overflow-wrap: anywhere; word-break: normal; }
+.bubble .md-table-scroll th { white-space: normal; font-weight: 600; }
 .bubble blockquote p:last-child { margin-bottom: 0; }
 .bubble pre { overflow-x: auto; background: #fff; border: 1px solid #eceae7; border-radius: 10px; padding: 10px; }
 .bubble blockquote { margin: .4em 0; padding-left: .8em; border-left: 3px solid #e4ded8; color: #55504b; }

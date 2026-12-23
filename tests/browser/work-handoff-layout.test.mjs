@@ -178,11 +178,22 @@ test('K07 Work handoff card and mobile layout', { skip }, async (t) => {
       await page.evaluate(() => { const d = document.querySelector('.origin-original'); d.open = true; });
       await new Promise((r) => setTimeout(r, 150));
       await snap('work-origin-mobile-390-expanded');
-      const expanded = await page.evaluate(() => ({
-        body: document.querySelector('.origin-body-text')?.innerText || '',
-        nextSteps: [...document.querySelectorAll('.origin-original-body ol li')].map((e) => e.innerText),
-      }));
+      const expanded = await page.evaluate(() => {
+        const body = document.querySelector('.origin-body-text');
+        return {
+          body: body?.innerText || '',
+          rawMarkdown: /\*\*/.test(body?.innerText || '') || /^- \*\*/m.test(body?.innerText || ''),
+          strong: [...(body?.querySelectorAll('strong') || [])].map((e) => e.innerText),
+          bullets: [...(body?.querySelectorAll('li') || [])].map((e) => e.innerText),
+          left: body ? getComputedStyle(body).textAlign : null,
+          nextSteps: [...document.querySelectorAll('.origin-original-body ol li')].map((e) => e.innerText),
+        };
+      });
       assert.match(expanded.body, /Approve 9 low-risk internal fixes/, 'full original body is revealed');
+      assert.equal(expanded.rawMarkdown, false, 'the original body is rendered Markdown, not raw source');
+      assert.ok(expanded.strong.some((s) => s.includes('Approve 9 low-risk internal fixes')), 'bold lead is rendered');
+      assert.ok(expanded.bullets.length >= 1, 'the original list is rendered as list items');
+      assert.notEqual(expanded.left, 'center', 'original body is left-aligned');
       assert.deepEqual(expanded.nextSteps, ['Apply the approved fixes', 'Verify the site']);
     });
 

@@ -997,7 +997,18 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
 .origin-original-body b { font-weight: 600; color: #3d3746; }
 .origin-original-body ul, .origin-original-body ol { margin: 0 0 6px; padding-left: 1.15em; }
 .origin-original-body a { color: var(--violet); }
-.origin-body-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The original body is Markdown: rendered, never shown as raw source (DESIGN
+   D1 §1.2 anti-patterns, A2). Scoped down to the card's disclosure type. */
+.origin-body-text { overflow-wrap: anywhere; }
+.origin-original-body .prose { font-size: .84rem; line-height: 1.5; color: #4a4352; max-width: none; }
+.origin-original-body .prose > :first-child { margin-top: 0; }
+.origin-original-body .prose > :last-child { margin-bottom: 0; }
+.origin-original-body .prose p { font-size: .84rem; line-height: 1.5; margin: 0 0 .6em; }
+.origin-original-body .prose li { font-size: .84rem; line-height: 1.5; margin-bottom: .2em; }
+.origin-original-body .prose ul, .origin-original-body .prose ol { margin: 0 0 .6em; }
+.origin-original-body .prose h1, .origin-original-body .prose h2, .origin-original-body .prose h3,
+.origin-original-body .prose h4 { font-family: var(--sans); font-size: .88rem; margin: .6em 0 .3em; }
+.origin-original-body .prose code { font-size: .88em; overflow-wrap: anywhere; }
 
 /* Legacy sessions (genesis system message, no origin): a left-aligned
    disclosure, never the old centred grey block. */

@@ -606,7 +606,7 @@ function OriginCard({ origin, capturedAt }: { origin: GenesisOrigin; capturedAt?
     {hasOriginal && <details className="origin-original">
       <summary>Show original Inbox item</summary>
       <div className="origin-original-body">
-        {origin.body && <p className="origin-body-text">{origin.body}</p>}
+        {origin.body && <Markdown body={origin.body} className="prose origin-body-text" />}
         {det.why && <p><b>Why.</b> {String(det.why)}</p>}
         {det.goal && <p><b>Goal.</b> {String(det.goal)}</p>}
         {det.effort && <p><b>Effort.</b> {String(det.effort)}</p>}

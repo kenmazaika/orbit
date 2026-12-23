@@ -9,6 +9,7 @@ Local-first availability (expired metadata, explicit re-upload): [`local-first.m
 Work input snapshots (start Work from a folder, frozen manifest): [`work-inputs.md`](./work-inputs.md).
 Inbox internal references (`refs`, `primary`, preview): [`inbox-refs.md`](./inbox-refs.md).
 Inbox action items (structured `details.items`, derived summaries): [`inbox-items.md`](./inbox-items.md).
+Work plan scope (structured multi-item decisions, accepted scope, enforcement): [`work-scope.md`](./work-scope.md).
 
 ## Baseline before migration
 

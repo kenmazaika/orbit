@@ -90,8 +90,16 @@ function requireIds(raw: unknown): string[] {
  * — including the legacy numeric `details.items: 9` — is `ok:false` with no items,
  * and so is a list that loses more than half its entries to invalid rows, so the
  * caller can fall back to legacy behavior instead of trusting a garbled list.
+ *
+ * `opts.knownIds` names ids that live outside this list but still exist — a plan
+ * revision that restates only some items keeps the `requires` of an item kept from
+ * the prior revision (K15; DESIGN §3.4). Without it `requires` resolves inside the
+ * list only, which is the right rule for a single Inbox item list.
  */
-export function normalizeActionItems(raw: unknown): { ok: boolean; items: ActionItem[]; dropped: number } {
+export function normalizeActionItems(
+  raw: unknown,
+  opts: { knownIds?: Iterable<string> } = {},
+): { ok: boolean; items: ActionItem[]; dropped: number } {
   if (raw === undefined || raw === null) return { ok: true, items: [], dropped: 0 };
   let list: unknown;
   if (Array.isArray(raw)) list = raw;
@@ -139,8 +147,12 @@ export function normalizeActionItems(raw: unknown): { ok: boolean; items: Action
 
   const capped = out.slice(0, MAX_ACTION_ITEMS);
   const dropped = invalid + (out.length - capped.length);
-  // `requires` only resolves inside the same list; dangling ids are dropped.
+  // `requires` resolves inside the same list (plus any caller-named known ids);
+  // dangling ids are dropped.
   const ids = new Set(capped.map((item) => item.id));
+  for (const extra of opts.knownIds || []) {
+    if (typeof extra === 'string' && extra.trim()) ids.add(extra.trim());
+  }
   for (const item of capped) {
     if (!item.requires) continue;
     const kept = item.requires.filter((id) => ids.has(id));

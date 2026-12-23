@@ -275,3 +275,10 @@
   .plan-item-control { flex: 0 0 auto; }
   .plan-item-state { flex: 0 0 auto; padding-top: 2px; }
 }
+/* Phone: the Include / Skip / Hold control is a full-row tap target (K15;
+   DESIGN D3 §3.5 asked for a full-row target on mobile, not a 32 px stub). */
+@media (max-width: 719px) {
+  .plan-item { flex-direction: column; align-items: stretch; }
+  .plan-item-control { align-self: stretch; display: flex; }
+  .plan-item-control button { flex: 1 1 0; min-height: 44px; padding: 0 8px; }
+}

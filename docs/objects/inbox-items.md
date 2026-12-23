@@ -56,6 +56,13 @@ of failing a write. Cap overflow past 50 does not invalidate the list.
 blocked}` with an absent disposition counted as `included`. `isActionItemId`
 exposes the id grammar for validators (plan acceptance, CLI).
 
+`normalizeActionItems(raw, {knownIds})` takes an optional second argument naming
+ids that exist outside this list. A Work plan revision may restate only some
+items; the omitted ones are kept from the prior revision, so a `requires` that
+points at one of them stays a real prerequisite instead of being dropped (K15).
+Without `knownIds`, `requires` resolves inside the list only — the rule for a
+single Inbox item list.
+
 ## Projection (`GET /api/v1/inbox`, `GET /api/v1/inbox/:id`)
 
 `inboxView` adds four fields; every existing key is unchanged:

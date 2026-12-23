@@ -556,17 +556,35 @@ async function planSelections(db: Db, principal: Principal, session: any, plan: 
  *  item the prior revision had that this one omits (never silently dropped).
  *  Conditional items without a condition or prerequisite are coerced to included. */
 function resolvePlanItems(session: any, plan: any, priorData: any): { items: ActionItem[]; items_source: 'plan' | 'inbox' } {
-  const normalized = normalizeActionItems(plan?.items);
+  const priorItems: ActionItem[] = Array.isArray(priorData?.items) ? priorData.items : [];
+  // Ids an incoming list may depend on without restating them: the items this
+  // revision omits are kept from the prior revision below, so a `requires`
+  // pointing at one of them is still a real prerequisite (K15).
+  const knownIds = new Set<string>(priorItems.map((p) => String(p?.id || '')).filter(Boolean));
+  if (Array.isArray(plan?.items)) {
+    for (const entry of plan.items) {
+      const id = typeof (entry as any)?.id === 'string' ? (entry as any).id.trim() : '';
+      if (id) knownIds.add(id);
+    }
+  }
+  const normalized = normalizeActionItems(plan?.items, { knownIds });
   let items: ActionItem[] = normalized.ok ? normalized.items : [];
   let items_source: 'plan' | 'inbox' = 'plan';
   if (!items.length) {
     const sourceItems = Array.isArray(session?.data?.source_items) ? session.data.source_items : [];
     if (sourceItems.length) {
       const seeded = normalizeActionItems(sourceItems);
-      if (seeded.ok && seeded.items.length) { items = seeded.items; items_source = 'inbox'; }
+      if (seeded.ok && seeded.items.length) {
+        // Inbox items carry no plan state of their own (DESIGN §3.2/§3.4): the
+        // server decides disposition and status at seed time, while a proposed
+        // `condition` (the agent's "hold this until…") and `requires` travel with
+        // the item so Hold is available. An agent-authored disposition or status on
+        // an Inbox item can never pre-exclude or pre-complete a plan item.
+        items = seeded.items.map((seed) => ({ ...seed, disposition: 'included', status: 'pending' }));
+        items_source = 'inbox';
+      }
     }
   }
-  const priorItems: ActionItem[] = Array.isArray(priorData?.items) ? priorData.items : [];
   if (priorItems.length) {
     const seen = new Set(items.map((i) => i.id));
     for (const prev of priorItems) {
@@ -1566,6 +1584,10 @@ export async function closeWork(db: Db, principal: Principal, id: string, env: a
   await appendMessage(db, principal, session, { role: 'system', text: 'Closed.', kind: 'closed' });
   await run(db, `INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
     VALUES (?, ?, ?, 'work.closed', ?, '{}', ?)`, uuid(), principal.workspaceId, row.id, principal.id, nowIso());
+  // An Inbox-born session closed without a result says so on its Inbox item too
+  // (DESIGN §2.6): the disposition suffix becomes `(no result)`, never `(completed)`.
+  const settled = hydrate(await sessionRow(db, principal, row.id));
+  await traceInboxWorkCompletion(db, principal, settled, 'completed').catch(() => null);
   // The execution is over: files it pinned fall back to their own class (ARCHITECTURE §5.3).
   await reclassifyWorkSessionFiles(db, principal.workspaceId, session?.data, env);
   return { ok: true };

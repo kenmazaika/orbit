@@ -1521,10 +1521,28 @@ export default function WorkThread() {
     <div className="work-scroll" ref={scroller} onScroll={onScroll}>
       <main className="work-main">
         <h1 className="work-title">{w.title}</h1>
-        {origin ? <OriginCard origin={origin} capturedAt={w.genesis?.captured_at} /> : (originTo && <p className="work-meta">
-          <Link to={originTo}>Started from Inbox</Link>
-          {w.genesis?.captured_at ? ` · ${fmtDate(w.genesis.captured_at)}` : ''}
-        </p>)}
+        {origin ? <OriginCard origin={origin} capturedAt={w.genesis?.captured_at} /> : (() => {
+          // No structured origin: an Inbox move shows the deep link, and any other
+          // genesis (artifact, note, folder, blank) keeps the link back to its
+          // source that the pre-K07 meta line carried — never dropping it, and
+          // never labelling an artifact or note session as "Inbox".
+          const g: any = (w as any).genesis || null;
+          const gKind = String(g?.type || '');
+          const gText = g?.title || g?.ref || '';
+          if (!originTo && !g?.url && !gText) return null;
+          const kindLabel = gKind === 'artifact' ? 'Artifact' : gKind === 'folder' ? 'folder' : gKind === 'note' ? 'note' : 'source';
+          return (
+            <p className="work-meta">
+              {originTo
+                ? <Link to={originTo}>Started from Inbox</Link>
+                : <>
+                    <span>Started from {kindLabel}</span>
+                    {gText ? <>{' · '}{g?.url ? <a href={String(g.url)} target="_blank" rel="noreferrer">{gText}</a> : gText}</> : null}
+                  </>}
+              {g?.captured_at ? ` · ${fmtDate(g.captured_at)}` : ''}
+            </p>
+          );
+        })()}
         <InputsPanel id={id} inputs={s.inputs} outputs={s.outputs} busy={busy} onChanged={refresh} onNotice={setNotice} />
         {s.brief?.content && <BriefCard brief={s.brief} />}
         {explore && !s.currentPlan && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
@@ -1542,7 +1560,7 @@ export default function WorkThread() {
             : m.role === 'system' ? (
               m.kind === 'genesis' ? (
                 origin ? null /* rendered once as the OriginCard above */
-                  : <details className="origin-legacy"><summary>Original Inbox context</summary><Markdown body={m.text} /></details>
+                  : <details className="origin-legacy"><summary>{String((w as any).genesis?.type || '') === 'inbox' ? 'Original Inbox context' : 'Original context'}</summary><Markdown body={m.text} /></details>
               ) : m.kind === 'action_failed' ? <ChatNote className="note-warn">{m.text}</ChatNote>
                 : <ChatNote>{m.text}</ChatNote>
             )

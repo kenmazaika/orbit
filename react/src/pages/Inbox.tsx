@@ -447,10 +447,19 @@ export default function Inbox() {
 
   // Back-from-viewer navigation lands on /inbox?item=<inbox_id>. Bring that
   // item into view and mark it so the round trip is legible on a phone.
+  // `?item=` may carry either the object id (the element id) or an item's
+  // external/orbit id (what Work's "Started from Inbox" link sends, K15).
   const focusItem = params.get('item') || '';
+  const matchesFocus = (it: InboxItem, k: string) => Boolean(focusItem)
+    && (focusItem === (it.object_id || '') || focusItem === (it.orbit_id || '') || focusItem === k);
   React.useEffect(() => {
     if (!focusItem || q.isLoading) return;
-    const el = document.getElementById(`ib-${focusItem}`);
+    let el = document.getElementById(`ib-${focusItem}`);
+    if (!el) {
+      const list: InboxItem[] = [...(q.data?.active || []), ...(q.data?.outbox || [])];
+      const hit = list.find((it) => focusItem === (it.orbit_id || '') || focusItem === (it.id || ''));
+      if (hit) el = document.getElementById(`ib-${hit.object_id || keyOf(hit)}`);
+    }
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center' });
   }, [focusItem, q.isLoading, q.data]);
 
@@ -668,7 +677,7 @@ export default function Inbox() {
     const shortBody = !collapsed ? (authored ? rest : full) : '';
     return (
       <article
-        className={`ib-item ib-item--fyi${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
+        className={`ib-item ib-item--fyi${matchesFocus(item, k) ? ' ib-item--focus' : ''}`}
         id={`ib-${item.object_id || k}`}
         key={k}
       >
@@ -851,7 +860,7 @@ export default function Inbox() {
     const decides = !batch ? choiceLabels(item) : [];
     return (
       <article
-        className={`ib-item ib-item--action${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
+        className={`ib-item ib-item--action${matchesFocus(item, k) ? ' ib-item--focus' : ''}`}
         id={`ib-${item.object_id || k}`}
         key={k}
       >

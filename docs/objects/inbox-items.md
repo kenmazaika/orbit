@@ -77,6 +77,19 @@ single Inbox item list.
 Legacy shapes: `details.items: 9` (Batch 1) → `items: []`, `items_count: 9`,
 `items_valid: false`. No `details.items` → `[]`, `0`, `false`.
 
+## Readable group names and message links (K17-D1, K17-D4, K19)
+
+`details.groups` names the groups an item list refers to by `group` id. The
+Inbox and the Work plan card join the two through `react/src/action-items.js`
+(`groupLabelFor`), accepting the documented `[{id, name}]` shape as well as
+`[{id, label}]`, `{A: "…"}` and a plain list of names; an unknown id falls back
+to the id itself, and the legacy numeric `details.groups: 5` renders nothing.
+
+`details.links` (`[{label?, url}]`) on a message item renders behind one
+collapsed `Links (N)` disclosure in the Inbox, the same field a decision shows
+under Details. It stays optional and is not hashed differently from other
+`details`.
+
 ## Derived summaries
 
 `plainSummary` (the fallback when an item has no authored `summary`) cuts at a

@@ -1,3 +1,28 @@
+# CHANGES — Kongming Lantern K19: validation defect fixes (K17/K18)
+
+Fixes for the defects K17 (round 1) and K18 (round 2) reported. No migration, no new
+table, no API signature change; old Inbox items, old plans and the legacy numeric
+`details.items` / `details.groups` shapes behave as before.
+
+| Defect | What changed | Files (main) |
+|---|---|---|
+| K17-D1 | `details.groups` names are joined to each item's `group` id (`groupLabelFor`) in the Inbox batch list and in the Work plan card, which previously showed the bare letter or nothing. `planView`/origin carries `details.groups` through `genesis.origin`. | `react/src/action-items.js` (new), `react/src/pages/Inbox.tsx`, `react/src/pages/Work.tsx`, `react/src/plan.css` |
+| K17-D2 | An excluded item's read-only scope row prints `Skipped` once: the status word is suppressed when it repeats the disposition word. | `react/src/pages/Work.tsx` |
+| K17-D3 | Every batch count is grammatical: `countLabel` renders `1 item`, never `1 items`. | `react/src/action-items.js`, `react/src/pages/Inbox.tsx`, `react/src/pages/Work.tsx` |
+| K17-D4 | A message's `details.links` collection stays reachable behind one collapsed `Links (N)` disclosure (pre-existing gap; the field was only rendered on decisions). | `react/src/pages/Inbox.tsx` |
+| K17-O1 | A restated plan item that omits `condition`, `requires`, `group` or `detail` keeps the value from the prior revision (or the Inbox source on a first revision), instead of losing its gate. | `worker/objects/work.ts`, `docs/objects/work-scope.md` |
+| K18-D1 | Phone-width controls meet a 44 px target and 12 px label: Work header mode/Stop buttons, state pill, Guided/Explore toggle, Work workflow selects (16 px, 44 px), and Inbox `COPY ID` (keyed on a phone-width viewport as well as a coarse pointer). | `react/src/react.css`, `react/src/work.css`, `react/src/copy-id.css` |
+| K18-D2 | On phones ≤ 560 px the Work header drops the truncated title fragment and keeps its controls; the full title is the body H1. The state pill carries the full label as its `title`. | `react/src/react.css`, `react/src/pages/Work.tsx` |
+| K18-D3 | A wide Markdown table shows a `Scroll to see more →` hint while it overflows (`wrapTables` + `syncTableHints`); a table that fits shows none, and the hint hides once the reader reaches the right edge. | `react/src/lib.tsx`, `src/styles/global.css` |
+
+K18-D4 (delivered documents linking sibling files by relative path) is a guidance fix
+in `orbit-bridge` (`orbit` skill 2.1.0), not a core change. K18-D5 is a test-harness
+environment issue, no product change. Regression tests: `tests/browser/mobile-acceptance.test.mjs`,
+`tests/browser/markdown-tables.test.mjs`, `tests/browser/work-scope-plan.test.mjs`,
+`tests/browser/inbox-attention.test.mjs`, `tests/objects/work-scope-lifecycle.test.mjs`.
+
+---
+
 # CHANGES — Kongming Lantern K07–K12 + K15 integration review
 
 UI, handoff and integration work on the sprint branch, recorded here at integration (K15)

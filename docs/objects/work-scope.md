@@ -32,6 +32,10 @@ as it did before this contract existed (`legacy_variants.json` pins that).
 - An item present in the prior revision but omitted by the incoming revision is
   kept with its prior disposition; `requires` pointing at such an item stays
   intact (K15).
+- A restated item that omits a field does not erase it (K19): `condition`,
+  `requires`, `group` and `detail` carry over from the prior revision — or, on
+  a first revision, from the Inbox source items. A restatement that repeats only
+  `id` and `label` therefore keeps its gate and its grouping.
 - `planView` adds `items`, `counts` (`actionItemCounts`), `source` and, once
   accepted, `acceptedScope`.
 

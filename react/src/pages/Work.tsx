@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, filesApi } from '../api';
+import { api, filesApi, type InboxActionItem } from '../api';
 import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readManual, readDecision } from '../lib';
 import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
 import Dock from '../components/Dock';
@@ -59,9 +59,13 @@ type WorkMessage = { id: string; role: string; text: string; kind?: string; acti
 type WorkStep = { id?: string; title: string; detail?: string; status?: string };
 type DeliverTo = { kind: 'artifact' | 'session'; mode?: 'new' | 'existing' | 'session'; artifact_id?: string | null; title?: string | null };
 type WorkDestination = { kind: 'artifact' | 'session'; mode?: string; artifact_id?: string; title?: string; label: string };
+type WorkPlanCounts = { total: number; included: number; excluded: number; conditional: number; blocked: number };
+type WorkPlanScope = { plan_id?: string; items: InboxActionItem[]; counts: WorkPlanCounts; hash?: string };
 type WorkPlan = {
   id: string; revision: number; goal: string; rationale?: string; status: string; steps: WorkStep[];
   skill?: string | null; deliverTo?: DeliverTo | null; defaultAction?: boolean; createdAt?: string;
+  // Structured multi-item scope (K09A/K09B, DESIGN D3). Empty on legacy plans.
+  items?: InboxActionItem[]; counts?: WorkPlanCounts; source?: string; acceptedScope?: WorkPlanScope;
 };
 type WorkInteraction = {
   id: string; type: string; prompt: string; context?: string; state: string;
@@ -709,11 +713,48 @@ type PlanPick = {
   onPick: (patch: { skill?: string; deliver_to?: DeliverTo }) => void;
 };
 
+function itemStateWord(disposition: string): string {
+  if (disposition === 'excluded') return 'Skipped';
+  if (disposition === 'conditional') return 'Conditional';
+  if (disposition === 'blocked') return 'Blocked';
+  return 'Included';
+}
+
+function itemStatusWord(status?: string, disposition?: string): string {
+  if (status === 'done') return 'Done';
+  if (status === 'failed') return 'Failed';
+  if (status === 'active') return 'Now';
+  if (status === 'skipped') return 'Skipped';
+  if (disposition === 'conditional') return 'Not run yet';
+  if (status === 'not_run') return 'Not run';
+  return '';
+}
+
 function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks }: {
-  plan: WorkPlan; onAccept: () => void; onChange: () => void; busy: boolean; canAccept: boolean; workState: string;
+  plan: WorkPlan; onAccept: (dispositions?: Record<string, string>) => void; onChange: () => void; busy: boolean; canAccept: boolean; workState: string;
   picks?: PlanPick;
 }) {
   const [showAll, setShowAll] = React.useState(false);
+  // Local disposition picks (K09B §3.5): never silently persisted; only a changed
+  // id is sent with the explicit approval. Reset when the plan revision changes.
+  const [itemPick, setItemPick] = React.useState<Record<string, 'included' | 'excluded' | 'conditional'>>({});
+  React.useEffect(() => { setItemPick({}); }, [plan.id]);
+  const items = plan.items || [];
+  const showItems = items.length > 0;
+  const canEditItems = canAccept;
+  const stateOf = (it: InboxActionItem): 'included' | 'excluded' | 'conditional' | 'blocked' =>
+    (canEditItems && itemPick[it.id]) || (it.disposition as any) || 'included';
+  const liveCounts = { total: items.length, included: 0, excluded: 0, conditional: 0, blocked: 0 };
+  for (const it of items) liveCounts[stateOf(it)] += 1;
+  const changedDispositions = () => {
+    const out: Record<string, string> = {};
+    for (const it of items) {
+      const current = stateOf(it);
+      if (canEditItems && current !== ((it.disposition as any) || 'included')) out[it.id] = current;
+    }
+    return out;
+  };
+  const emptyPick = canEditItems && showItems && liveCounts.included + liveCounts.conditional === 0;
   const steps = plan.steps || [];
   const verdict = planVerdict(plan, canAccept, workState);
   const done = steps.filter((s) => s.status === 'done').length;
@@ -761,6 +802,57 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
       </p>)}
     </div>}
 
+    {showItems && <div className={`plan-scope${canEditItems ? '' : ' is-readonly'}`} data-plan={canEditItems ? 'scope' : 'approved-scope'}>
+      <div className="plan-scope-head">
+        <span className="plan-scope-label">{canEditItems || !['accepted', 'applied'].includes(String(plan.status)) ? "What you're approving" : 'Approved scope'}</span>
+        <span className="plan-scope-counts" data-plan="scope-counts">
+          {liveCounts.total} items · {liveCounts.included} included · {liveCounts.excluded} skipped · {liveCounts.conditional} conditional
+          {liveCounts.blocked ? ` · ${liveCounts.blocked} blocked` : ''}
+        </span>
+      </div>
+      <ul className="plan-items">
+        {items.map((it) => {
+          const st = stateOf(it);
+          const holdable = Boolean((it.requires && it.requires.length) || it.condition);
+          const gate = it.requires && it.requires.length
+            ? `Runs after ${it.requires.join(', ')}`
+            : (it.condition ? `Only if ${it.condition}` : '');
+          const statusWord = canEditItems ? '' : itemStatusWord(it.status, st);
+          return <li key={it.id} className={`plan-item is-${st}`} data-item-id={it.id} data-disposition={st}>
+            <div className="plan-item-main">
+              <span className="plan-item-id">{it.id}</span>
+              <span className="plan-item-label">{it.label}</span>
+              {it.detail && <p className="plan-item-detail">{it.detail}</p>}
+              {gate && <p className="plan-item-gate">{gate}</p>}
+              {statusWord && <span className={`plan-item-status st-${it.status || 'pending'}`}>{statusWord}</span>}
+            </div>
+            {canEditItems ? <div className="plan-item-control" role="group" aria-label={`Disposition for ${it.label}`}>
+              <button type="button" className={st === 'included' ? 'on' : ''} aria-pressed={st === 'included'} disabled={busy}
+                onClick={() => setItemPick((p) => ({ ...p, [it.id]: 'included' }))}>Include</button>
+              <button type="button" className={st === 'excluded' ? 'on' : ''} aria-pressed={st === 'excluded'} disabled={busy}
+                onClick={() => setItemPick((p) => ({ ...p, [it.id]: 'excluded' }))}>Skip</button>
+              <button type="button" className={st === 'conditional' ? 'on' : ''} aria-pressed={st === 'conditional'} disabled={busy || !holdable}
+                title={holdable ? undefined : 'Add a condition to hold this item'}
+                onClick={() => setItemPick((p) => ({ ...p, [it.id]: 'conditional' }))}>Hold</button>
+            </div> : <span className="plan-item-state">{itemStateWord(st)}</span>}
+          </li>;
+        })}
+      </ul>
+      {canEditItems && <p className="plan-scope-hint" data-plan="scope-hint">
+        {emptyPick
+          ? 'Nothing is included — keep at least one item to approve.'
+          : 'Only what is included here runs. Hold an item to gate it behind its condition.'}
+      </p>}
+      {!canEditItems && plan.acceptedScope?.counts && (
+        (plan.acceptedScope.counts.total !== liveCounts.total
+          || plan.acceptedScope.counts.included !== liveCounts.included
+          || plan.acceptedScope.counts.excluded !== liveCounts.excluded
+          || plan.acceptedScope.counts.conditional !== liveCounts.conditional)
+        && <p className="plan-scope-hint">Approved counts: {plan.acceptedScope.counts.included} included · {plan.acceptedScope.counts.excluded} skipped · {plan.acceptedScope.counts.conditional} conditional</p>
+      )}
+    </div>}
+
+    {showItems && <p className="plan-subhead">How it runs</p>}
     <ol className="plan-steps">
       {steps.map((s, i) => {
         const st = s.status || 'pending';
@@ -801,7 +893,7 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
         That workflow is no longer installed. Running with your agent's default capabilities.
       </p>}
       <div className="plan-approve-actions">
-        <button type="button" className="primary" onClick={onAccept} disabled={busy}>Approve &amp; start</button>
+        <button type="button" className="primary" onClick={() => onAccept(changedDispositions())} disabled={busy || emptyPick}>Approve &amp; start</button>
         <button type="button" className="ghost" onClick={onChange} disabled={busy}>Change approach</button>
       </div>
       <p className="plan-approve-what">
@@ -1212,7 +1304,7 @@ export default function WorkThread() {
       refresh();
     } catch (e: any) { setNotice(`Not sent: ${e.message}`); } finally { setBusy(false); }
   };
-  const accept = async () => {
+  const accept = async (dispositions?: Record<string, string>) => {
     if (busy || !s?.currentPlan) return;
     setBusy(true); setNotice('');
     try {
@@ -1224,12 +1316,25 @@ export default function WorkThread() {
       // default plan posts neither skill nor deliver_to (DESIGN D2 §2.3).
       if (pick.skill !== undefined) body.skill = pick.skill;
       if (pick.deliver_to !== undefined) body.deliver_to = pick.deliver_to;
+      // Structured approval scope (K09A §3.5): only the ids the person changed,
+      // never prose. An untouched item keeps the plan's proposed disposition.
+      if (dispositions && Object.keys(dispositions).length) body.dispositions = dispositions;
       await api(`/work/${encodeURIComponent(id)}/plan/accept`, {
         method: 'POST',
         body: JSON.stringify(body),
       });
       refresh();
-    } catch (e: any) { setNotice(`Could not accept: ${e.message}`); } finally { setBusy(false); }
+    } catch (e: any) {
+      const code = String(e.message || '');
+      const friendly = code === 'empty_scope'
+        ? 'Nothing is included — keep at least one item to approve.'
+        : code === 'conditional_requires_condition'
+          ? 'That item needs a condition before it can be held.'
+          : code === 'invalid_disposition'
+            ? 'That item change was not accepted — review the list and try again.'
+            : '';
+      setNotice(friendly ? `Could not accept: ${friendly}` : `Could not accept: ${e.message}`);
+    } finally { setBusy(false); }
   };
   const pickPlan = async (patch: { skill?: string; deliver_to?: DeliverTo }) => {
     if (!s?.currentPlan || busy) return;

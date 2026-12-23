@@ -237,3 +237,41 @@
   .work-page .work-stop { order: 8; }
   .work-page .work-menu-wrap { order: 9; margin-left: 0; }
 }
+
+/* K09B (DESIGN D3 §3.5): structured multi-item scope. The list of what the
+   person is approving is visually distinct from the implementation steps below
+   it; each row carries its stable id, a meaningful label, and (while proposed)
+   a compact Include / Skip / Hold control. After approval the same list renders
+   read-only with per-item status. */
+.plan-scope { margin: 10px 0 14px; border: 1px solid var(--line, #e6e3dd); border-radius: 10px; padding: 10px 12px; background: var(--paper, #fff); }
+.plan-scope.is-readonly { background: transparent; }
+.plan-scope-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 6px; }
+.plan-scope-label { font-size: .72rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted, #6b655c); }
+.plan-scope-counts { font-size: .8rem; color: var(--ink, #1d1b18); font-variant-numeric: tabular-nums; }
+.plan-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.plan-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line, #eeeae3); }
+.plan-item:first-child { border-top: 0; }
+.plan-item-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.plan-item-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .7rem; color: var(--muted, #6b655c); flex: 0 0 auto; }
+.plan-item-label { font-size: .92rem; line-height: 1.35; color: var(--ink, #1d1b18); flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.plan-item.is-excluded .plan-item-label { text-decoration: line-through; color: var(--muted, #6b655c); }
+.plan-item.is-conditional .plan-item-label { color: var(--ink, #1d1b18); }
+.plan-item-detail { flex: 1 1 100%; margin: 2px 0 0; font-size: .8rem; line-height: 1.4; color: var(--muted, #6b655c); }
+.plan-item-gate { flex: 1 1 100%; margin: 2px 0 0; font-size: .78rem; color: #7a5a12; }
+.plan-item-status { flex: 1 1 100%; font-size: .76rem; color: var(--muted, #6b655c); }
+.plan-item-status.st-done { color: #2f6b2f; }
+.plan-item-status.st-failed { color: #9c3a2a; }
+.plan-item-state { font-size: .76rem; color: var(--muted, #6b655c); white-space: nowrap; align-self: flex-start; }
+.plan-item-control { display: inline-flex; align-self: flex-start; border: 1px solid var(--line, #ddd8cf); border-radius: 8px; overflow: hidden; }
+.plan-item-control button { appearance: none; background: transparent; border: 0; border-left: 1px solid var(--line, #ddd8cf); padding: 0 10px; min-height: 32px; font-size: .78rem; color: var(--muted, #5c574f); cursor: pointer; }
+.plan-item-control button:first-child { border-left: 0; }
+.plan-item-control button.on { background: var(--ink, #1d1b18); color: #fff; }
+.plan-item-control button:disabled { opacity: .38; cursor: not-allowed; }
+.plan-scope-hint { margin: 6px 0 0; font-size: .76rem; color: var(--muted, #6b655c); }
+.plan-subhead { margin: 12px 0 4px; font-size: .72rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted, #6b655c); }
+@media (min-width: 720px) {
+  .plan-item { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .plan-item-main { flex: 1 1 auto; }
+  .plan-item-control { flex: 0 0 auto; }
+  .plan-item-state { flex: 0 0 auto; padding-top: 2px; }
+}

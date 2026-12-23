@@ -344,45 +344,73 @@ test('a second tap withdraws through the quiet control without deleting the hist
 test('Inbox keeps Move to Work / Mark as Read primary and feedback subordinate and collapsed', { skip }, async () => {
   const page = await newPage(390);
   await openAt(page, '/inbox');
-  const title = 'Staging passed';
+
+  // An FYI update is read-only: its row actions are quiet, it carries no rating
+  // control and no purple primary (K10 attention queue; 0553164 quiet ••• menu).
+  const fyi = await page.evaluate(() => {
+    const item = [...document.querySelectorAll('.ib-item')]
+      .find((el) => (el.querySelector('.ib-title')?.textContent || '').includes('Staging passed'));
+    if (!item) return null;
+    const box = (el) => el.getBoundingClientRect();
+    return {
+      isFyi: item.classList.contains('ib-item--fyi'),
+      feedback: Boolean(item.querySelector('.fb')),
+      chips: item.querySelectorAll('.fb-chip').length,
+      primaries: item.querySelectorAll('.ib-btn.primary').length,
+      read: [...item.querySelectorAll('.ib-read')].map((b) => ({
+        text: (b.textContent || '').trim(), height: box(b).height,
+      })),
+    };
+  });
+  assert.ok(fyi, 'the FYI item is in the queue');
+  assert.equal(fyi.isFyi, true);
+  assert.equal(fyi.feedback, false, 'an FYI update carries no rating control');
+  assert.equal(fyi.primaries, 0, 'an FYI update does not get a purple primary');
+  assert.equal(fyi.chips, 0, 'no grading pills in the Inbox');
+  assert.ok(fyi.read.some((b) => /mark as read/i.test(b.text)), 'Mark as read stays available on an FYI');
+  assert.ok(fyi.read.some((b) => /move to work/i.test(b.text)), 'Move to Work stays available on an FYI');
+  for (const b of fyi.read) assert.ok(b.height >= 44, `${b.text} is a full-size target (${b.height}px)`);
+
+  // An actionable item keeps its purple primary; feedback sits below it as an
+  // unfilled quiet control with reasons and notes collapsed.
+  const title = 'Approve the revised onboarding copy';
   const layout = await page.evaluate((title) => {
     const item = [...document.querySelectorAll('.ib-item')]
       .find((el) => (el.querySelector('.ib-title')?.textContent || '').includes(title));
-    const primary = [...item.querySelectorAll('.ib-btn')].find((b) => b.classList.contains('primary'));
-    const ghost = [...item.querySelectorAll('.ib-btn')].find((b) => /mark as read/i.test(b.textContent || ''));
-    const fb = item.querySelector('.fb');
-    const fbBtn = [...fb.querySelectorAll('.fb-q-btn')].find((b) => /not useful/i.test(b.textContent || ''));
+    if (!item) return null;
     const box = (el) => el.getBoundingClientRect();
+    const primary = item.querySelector('.ib-btn.primary');
+    const fb = item.querySelector('.fb');
+    const fbBtn = fb && [...fb.querySelectorAll('.fb-q-btn')].find((b) => /not useful/i.test(b.textContent || ''));
     return {
-      primaryHeight: box(primary).height,
-      ghostHeight: box(ghost).height,
-      primaryTop: box(primary).top,
-      feedbackTop: box(fb).top,
-      fbBtnHeight: box(fbBtn).height,
-      primaryBg: getComputedStyle(primary).backgroundColor,
-      quiet: fb.classList.contains('fb--quiet'),
+      primaryHeight: primary ? box(primary).height : null,
+      primaryTop: primary ? box(primary).top : null,
+      primaryBg: primary ? getComputedStyle(primary).backgroundColor : null,
+      quiet: fb ? fb.classList.contains('fb--quiet') : null,
+      feedbackTop: fb ? box(fb).top : null,
+      fbBtnHeight: fbBtn ? box(fbBtn).height : null,
+      fbBtnBg: fbBtn ? getComputedStyle(fbBtn).backgroundColor : null,
       pills: item.querySelectorAll('.fb-chip').length,
-      reasonCount: fb.querySelectorAll('.fb-reason').length,
-      noteVisible: Boolean(fb.querySelector('.fb-note')),
-      notUsefulPressed: fbBtn.getAttribute('aria-pressed'),
+      reasonCount: fb ? fb.querySelectorAll('.fb-reason').length : 0,
+      noteVisible: fb ? Boolean(fb.querySelector('.fb-note')) : null,
     };
   }, title);
-
-  assert.equal(layout.quiet, true);
+  assert.ok(layout, 'the actionable item is in the queue');
+  assert.equal(layout.quiet, true, 'feedback is the quiet variant');
   assert.equal(layout.pills, 0, 'no grading pills in the Inbox');
   assert.ok(layout.primaryHeight >= 44, `Move to Work is a full-size target (${layout.primaryHeight}px)`);
-  assert.ok(layout.primaryHeight > layout.fbBtnHeight, 'feedback is visibly smaller than the primary action');
+  assert.ok(layout.fbBtnHeight >= 44, `feedback keeps a full-size tap target (${layout.fbBtnHeight}px)`);
+  assert.equal(layout.fbBtnBg, 'rgba(0, 0, 0, 0)', 'feedback is an unfilled quiet control, not a pill');
   assert.ok(layout.primaryTop < layout.feedbackTop, 'the queue action comes first');
   assert.equal(layout.primaryBg, 'rgb(109, 53, 197)', 'Move to Work remains the purple primary');
   assert.equal(layout.reasonCount, 0, 'reason tags start collapsed');
   assert.equal(layout.noteVisible, false, 'the note starts collapsed');
-  assert.equal(layout.notUsefulPressed, 'true', 'an existing rating is visible');
 
-  await clickInRow(page, { list: '.ib-item', title, label: 'Detail' });
-  const opened = await rowState(page, { list: '.ib-item', title });
-  assert.ok(opened.reasonCount > 0, 'reasons open on demand');
-  assert.deepEqual(opened.pressedReasons, ['Too generic'], 'the stored reason reads back');
-  assert.deepEqual(opened.pressed, ['Not useful']);
+  await clickInRow(page, { list: '.ib-item', title, label: 'Add detail' });
+  const asked = await rowState(page, { list: '.ib-item', title });
+  assert.notEqual(asked.noteValue, null, 'the note opens on demand');
+  assert.equal(asked.reasonCount, 0, 'reasons wait for a verdict first');
+  assert.deepEqual(asked.pressed, [], 'opening the detail saves nothing by itself');
   await page.close();
 });
 

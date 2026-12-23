@@ -234,15 +234,19 @@ test('a long workflow name truncates instead of widening the phone page or pushi
     const page = await mobilePage(width);
     try {
       await open(page, `/work/${seeded.seeded.exploreWorkId}`);
-      const options = await page.$$eval('.work-wf-select option', (els) => els.map((o) => o.value));
+      // K07: the phone header is one row (title + mode + state + Stop + ⋯), so
+      // the Explore workflow picker lives in the ⋯ sheet.
+      await page.click('.work-overflow-btn');
+      await new Promise((r) => setTimeout(r, 200));
+      const options = await page.$$eval('.work-overflow-menu .work-wf-select option', (els) => els.map((o) => o.value));
       assert.ok(options.includes(LONG_WORKFLOW), 'the long workflow is in the seeded catalog');
-      await page.select('.work-wf-select', LONG_WORKFLOW);
+      await page.select('.work-overflow-menu .work-wf-select', LONG_WORKFLOW);
       await settle(page);
       const m = await page.evaluate(() => {
         const de = document.documentElement;
-        const sel = document.querySelector('.work-wf-select').getBoundingClientRect();
+        const sel = document.querySelector('.work-overflow-menu .work-wf-select').getBoundingClientRect();
         const btn = document.querySelector('.work-mode-btn').getBoundingClientRect();
-        const menuBtn = document.querySelector('.navmenu-btn').getBoundingClientRect();
+        const menuBtn = document.querySelector('.work-overflow-btn').getBoundingClientRect();
         return {
           scrollW: de.scrollWidth, clientW: de.clientWidth,
           sel: sel.toJSON(), btn: btn.toJSON(), menuBtn: menuBtn.toJSON(),
@@ -256,6 +260,8 @@ test('a long workflow name truncates instead of widening the phone page or pushi
       if (width === 390) {
         await page.screenshot({ path: join(OUT, 'after-390-long-workflow.png') });
       }
+      await page.keyboard.press('Escape');
+      await new Promise((r) => setTimeout(r, 150));
       // The mode menu still opens inside the viewport after the header reflowed.
       await page.click('.work-mode-btn');
       await new Promise((r) => setTimeout(r, 200));
@@ -268,24 +274,29 @@ test('a long workflow name truncates instead of widening the phone page or pushi
   }
 });
 
-test('the header navigation popover also stays inside the phone viewport', { skip }, async () => {
+test('the session menu sheet also stays inside the phone viewport', { skip }, async () => {
   const page = await mobilePage(390);
   try {
     await open(page, `/work/${seeded.seeded.exploreWorkId}`);
-    await page.click('.navmenu-btn');
+    await page.click('.work-overflow-btn');
     await new Promise((r) => setTimeout(r, 200));
     const panel = await page.evaluate(() => {
-      const p = document.querySelector('.navmenu-panel');
+      const p = document.querySelector('.work-overflow-menu');
       if (!p) return null;
       return {
         rect: p.getBoundingClientRect().toJSON(),
         vw: window.innerWidth, vh: window.innerHeight,
         scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth,
+        items: [...p.querySelectorAll('[role="menuitem"]')].map((e) => e.innerText.trim()),
       };
     });
-    assert.ok(panel, 'navigation panel opened');
-    assert.ok(rectInside(panel.rect, panel.vw, panel.vh), `nav panel inside viewport: ${JSON.stringify(panel.rect)}`);
-    assert.ok(panel.scrollW <= panel.clientW, 'nav panel does not widen the page');
+    assert.ok(panel, 'session menu opened');
+    assert.ok(rectInside(panel.rect, panel.vw, panel.vh), `session menu inside viewport: ${JSON.stringify(panel.rect)}`);
+    assert.ok(panel.scrollW <= panel.clientW, 'session menu does not widen the page');
+    // One overflow menu holds the session actions and the old nav destinations.
+    for (const label of ['Copy ID', 'Close session', 'Workflows', 'Saved', 'Settings', 'Lock Orbit']) {
+      assert.ok(panel.items.includes(label), `session menu is missing "${label}" (got ${JSON.stringify(panel.items)})`);
+    }
   } finally {
     await page.close();
   }

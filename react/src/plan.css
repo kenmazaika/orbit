@@ -215,3 +215,18 @@
   .work-page .navmenu { order: 7; margin-left: 0; }
   .work-page .work-actions { order: 8; margin-left: auto; }
 }
+
+/* K07 (DESIGN §1.4): the Work header is a single 48px row at every phone width.
+   The title is the only flexible item, so status/Stop/⋯ no longer wrap to a
+   second line — the old wrap rule above only existed because six wide controls
+   competed with the title. */
+@media (max-width: 520px) {
+  .work-page .work-top-in { flex-wrap: nowrap; row-gap: 0; }
+  .work-page .work-head-title { order: 2; flex: 1 1 0%; }
+  .work-page .work-mode { order: 4; }
+  .work-page .work-wf-select { order: 5; }
+  .work-page .work-live { order: 6; }
+  .work-page .work-state { order: 7; }
+  .work-page .work-stop { order: 8; }
+  .work-page .work-menu-wrap { order: 9; margin-left: 0; }
+}

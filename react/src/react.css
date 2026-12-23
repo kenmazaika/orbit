@@ -927,3 +927,187 @@ body.artifact-body { padding-bottom: calc(74px + env(safe-area-inset-bottom)) !i
   .wdraft-controls { align-items: stretch; }
   .wdraft-controls .primary { margin-left: 0; width: 100%; }
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   K07 — Work origin card + mobile Work layout (DESIGN D1 §1.2–1.4)
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/* ── The origin card ──────────────────────────────────────────────────── */
+.origincard {
+  border: 1px solid #ece5dd; border-radius: 14px; background: #fff;
+  padding: 14px 15px 10px; margin: 2px 0 18px;
+}
+.origin-explain {
+  margin: 0 0 10px; font-size: .95rem; line-height: 1.5; color: #2a2730;
+  max-width: 62ch; text-align: left; overflow-wrap: anywhere;
+}
+.origin-decide {
+  display: flex; gap: 10px; align-items: baseline; margin: 0 0 10px;
+  font-size: .86rem; line-height: 1.45; color: #3d3746; max-width: 62ch;
+}
+.origin-micro {
+  font-family: var(--mono); font-size: .54rem; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--violet); flex: 0 0 auto;
+}
+.origin-decide-text { min-width: 0; overflow-wrap: anywhere; }
+.origin-files { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; align-items: flex-start; }
+.origin-primary {
+  display: inline-flex; align-items: center; min-height: 40px; padding: 0 13px;
+  border-radius: 10px; border: 1px solid #d8ccef; background: #f7f3fe; color: var(--violet);
+  font-weight: 600; font-size: .84rem; text-decoration: none; max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.origin-primary:hover { background: #efe7fc; }
+.origin-primary.is-unavailable { color: var(--dim); background: #faf8f6; border-color: var(--line); }
+.origin-ref-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: .84rem; }
+.origin-ref-link { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.origin-ref-kind, .origin-ref-state {
+  font-family: var(--mono); font-size: .54rem; letter-spacing: .1em;
+  text-transform: uppercase; color: #8b8394;
+}
+.origin-more { width: 100%; }
+.origin-more summary {
+  cursor: pointer; list-style: none; display: inline-flex; align-items: center;
+  min-height: 32px; font-size: .8rem; color: var(--violet);
+}
+.origin-more summary::-webkit-details-marker { display: none; }
+.origin-more summary::before { content: '▸'; margin-right: 6px; font-size: .7rem; color: #8b8394; }
+.origin-more[open] summary::before { content: '▾'; }
+.origin-more ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.origin-ref-row {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 6px 0; border-top: 1px solid #f1ece8; font-size: .82rem;
+}
+.origin-ref-row.is-unavailable .origin-ref-link { color: var(--dim); text-decoration: none; }
+.origin-line { margin: 8px 0 0; font-size: .76rem; color: var(--dim); }
+.origin-line a { color: var(--violet); text-decoration: underline; text-underline-offset: 2px; }
+.origin-original { margin-top: 2px; }
+.origin-original summary {
+  cursor: pointer; list-style: none; display: inline-flex; align-items: center;
+  min-height: 32px; font-size: .78rem; color: var(--dim);
+}
+.origin-original summary::-webkit-details-marker { display: none; }
+.origin-original summary::before { content: '▸'; margin-right: 6px; font-size: .7rem; color: #8b8394; }
+.origin-original[open] summary::before { content: '▾'; }
+.origin-original-body {
+  border-left: 2px solid #ece5dd; padding: 2px 0 2px 12px; margin: 4px 0 6px;
+  font-size: .84rem; line-height: 1.5; color: #4a4352; text-align: left;
+}
+.origin-original-body p { margin: 0 0 6px; }
+.origin-original-body b { font-weight: 600; color: #3d3746; }
+.origin-original-body ul, .origin-original-body ol { margin: 0 0 6px; padding-left: 1.15em; }
+.origin-original-body a { color: var(--violet); }
+.origin-body-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Legacy sessions (genesis system message, no origin): a left-aligned
+   disclosure, never the old centred grey block. */
+.origin-legacy { margin: 0 0 16px; text-align: left; align-self: stretch; }
+.origin-legacy summary { cursor: pointer; font-size: .8rem; color: var(--dim); min-height: 32px; display: flex; align-items: center; }
+.origin-legacy .prose {
+  font-size: .86rem; line-height: 1.5; color: #4a4352;
+  border-left: 2px solid #ece5dd; padding-left: 12px; margin-top: 6px; text-align: left;
+}
+
+/* An action failure is state honesty, not a centred meta note. */
+.chat-note.note-warn {
+  align-self: stretch; text-align: left; color: #8a2f1f; background: #fdf0ee;
+  border: 1px solid #f0d5cf; border-radius: 9px; padding: 8px 10px; font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ── Mobile Work header: one row, icon-sized controls, truncated title ── */
+.work-top { padding-top: env(safe-area-inset-top, 0px); }
+.work-top-in { min-height: 48px; padding: 4px 12px; gap: 8px; align-items: center; }
+.work-back {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; flex: 0 0 auto; font-size: 1.15rem; border-radius: 10px;
+}
+.work-back:hover { background: #f7f3fe; }
+.work-head-title {
+  flex: 1 1 auto; min-width: 0; font-family: var(--sans); font-size: .84rem;
+  font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+.work-menu-wrap { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
+.work-overflow-btn {
+  all: unset; box-sizing: border-box; cursor: pointer; width: 44px; height: 44px;
+  display: grid; place-items: center; border-radius: 10px; color: #3d3746;
+  border: 1px solid var(--line); background: #fff;
+}
+.work-overflow-btn:hover { background: #f7f3fe; }
+.work-overflow-btn svg { width: 18px; height: 18px; }
+.work-overflow-btn:focus-visible, .work-stop:focus-visible, .work-mode-btn:focus-visible { outline: 2px solid var(--violet); outline-offset: 1px; }
+.work-mode-btn { min-height: 32px; box-sizing: border-box; }
+.work-stop { min-height: 32px; box-sizing: border-box; }
+.work-state { flex: 0 0 auto; white-space: nowrap; }
+
+/* One overflow menu: session actions and the old hamburger destinations. */
+.work-mode-menu .menu-link,
+.work-mode-menu .work-overflow-menu a {
+  display: block; box-sizing: border-box; width: 100%; padding: 9px 10px;
+  border-radius: 7px; cursor: pointer; font-family: var(--sans); font-size: .84rem;
+  color: var(--ink); text-decoration: none;
+}
+.work-mode-menu a:hover { background: #f7f3fe; }
+.work-mode-menu form { margin: 0; padding: 0; border: 0; }
+.work-mode-menu .menu-danger { color: var(--red); }
+.work-mode-menu .work-menu-sep { height: 1px; background: var(--line); margin: 5px 2px; }
+.work-mode-menu.is-sheet {
+  position: fixed; left: 0; right: 0; bottom: 0; top: auto !important;
+  width: 100% !important; max-width: 100% !important; max-height: 68vh; overflow-y: auto;
+  border-radius: 16px 16px 0 0; padding: 14px 10px calc(12px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -14px 44px rgba(23,22,25,.24); z-index: 86;
+}
+.work-mode-menu.is-sheet button, .work-mode-menu.is-sheet a.menu-link {
+  min-height: 44px; display: flex; align-items: center; padding: 0 12px; font-size: .92rem;
+}
+.work-menu-scrim { position: fixed; inset: 0; background: rgba(23,22,25,.3); z-index: 84; }
+.work-sheet-grab {
+  display: block; width: 36px; height: 4px; border-radius: 2px; background: #e2dbd6;
+  margin: 0 auto 8px;
+}
+
+/* ── Keyboard + composer behaviour ───────────────────────────────────── */
+.work-page { height: calc(100dvh - var(--dock, 64px)); }
+body.keyboard-open .work-page { height: var(--vvh, 100dvh); }
+body.keyboard-open .work-dock { display: none !important; }
+body.keyboard-open .work-jump,
+body.keyboard-open .work-notice,
+body.keyboard-open .work-mode-menu.is-sheet { bottom: 0; }
+
+/* Scroll-to-latest sits above the composer on the right (44px target). */
+.work-jump { width: 44px; height: 44px; right: 14px; bottom: calc(var(--dock, 64px) + 84px); }
+
+/* Desktop: title stays in the header, controls inline. */
+@media (min-width: 760px) {
+  .work-top-in { padding: 6px 16px; }
+  .work-head-title { font-size: .92rem; }
+}
+@media (max-width: 759px) {
+  .work-page .work-top-in { gap: 6px; padding: 3px 8px; }
+  .work-page .work-head-title { font-size: .78rem; }
+  .work-page .work-live { display: none; }
+  .work-page .work-mode-btn { font-size: .52rem; padding: 4px 7px; min-height: 40px; }
+  .work-page .work-state { font-size: .52rem; padding: 3px 6px; }
+  .work-page .work-stop { font-size: .52rem; padding: 0 7px; min-height: 44px; display: inline-flex; align-items: center; }
+  .origincard { padding: 12px 13px 8px; }
+  .origin-explain { font-size: .92rem; }
+  .origin-primary { min-height: 44px; }
+  .origin-more summary, .origin-original summary { min-height: 44px; font-size: .84rem; }
+}
+
+/* The overflow/mode menus render inside the sticky header's stacking context;
+   raise the header above the fixed Dock so an open bottom sheet is never
+   overlapped by it on phones. */
+.work-page .work-top { z-index: 70; }
+
+/* The Explore workflow picker lives in the header on desktop and in the ⋯
+   sheet on phones: by 390px the header row cannot hold title + mode + workflow
+   + state + Stop + menu without squeezing the title to nothing. */
+.work-wf-sheet, .work-sheet-wf { display: none; }
+@media (max-width: 759px) {
+  .work-wf-header { display: none !important; }
+  .work-sheet-wf { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 4px; }
+  .work-sheet-wf > span { font-family: var(--mono); font-size: .54rem; letter-spacing: .12em; text-transform: uppercase; color: #8b8394; }
+  .work-wf-sheet { display: block; width: 100%; max-width: 100%; min-height: 44px; box-sizing: border-box; margin: 0; }
+}

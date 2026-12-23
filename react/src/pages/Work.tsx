@@ -4,10 +4,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, filesApi } from '../api';
 import { Markdown, fmtDate, fmtDateTime, normalizeContent, plainSummary, readManual, readDecision } from '../lib';
 import { useWorkIndex, type WorkIndexRow, workStateLabel } from '../work-index';
-import NavMenu from '../components/NavMenu';
 import Dock from '../components/Dock';
 import { MastheadNav } from '../components/PrimaryNav';
-import { CopyId } from '../copy-id';
+import { CopyId, copyText } from '../copy-id';
 import { ChatList, ChatTurn, ChatNote, ChatComposer, ChatStatus } from '../chat-ui';
 
 type WorkMode = 'guided' | 'explore';
@@ -20,8 +19,26 @@ export function useWorkflowCatalog(type: 'explore' | 'artifact') {
   });
   return data?.workflows || [];
 }
+type OriginRef = {
+  kind: string; id: string; label: string; title?: string; state?: string; primary?: boolean;
+};
+type OriginItem = { id: string; label: string; detail?: string; group?: string; requires?: string[] };
+/** The structured origin of a Work session moved from Inbox (DESIGN D1 §1.1).
+ *  Additive: legacy sessions have no `origin` and render their genesis note as
+ *  an expandable disclosure instead. */
+type GenesisOrigin = {
+  inbox_ref?: string; inbox_url?: string; title?: string; summary?: string;
+  explanation?: string; expected?: string | null; state?: string; kind?: string | null;
+  mode?: string; unsaved_changes?: boolean; body?: string;
+  details?: Record<string, any> | null;
+  items?: OriginItem[]; items_count?: number; refs?: OriginRef[];
+};
 type WorkRow = WorkIndexRow & {
-  genesis?: { type?: string; ref?: string; title?: string; url?: string } | null;
+  genesis?: {
+    type?: string; ref?: string; title?: string; url?: string;
+    origin?: GenesisOrigin | null;
+    captured_at?: string | null;
+  } | null;
 };
 type WorkBrief = {
   id: string; revision: number; createdAt?: string;
@@ -38,7 +55,7 @@ type WorkBrief = {
     in_scope?: string[]; out_of_scope?: string[]; alternatives?: string[]; sources?: string[];
   };
 };
-type WorkMessage = { id: string; role: string; text: string; kind?: string; createdAt: string };
+type WorkMessage = { id: string; role: string; text: string; kind?: string; actionId?: string; createdAt: string };
 type WorkStep = { id?: string; title: string; detail?: string; status?: string };
 type DeliverTo = { kind: 'artifact' | 'session'; mode?: 'new' | 'existing' | 'session'; artifact_id?: string | null; title?: string | null };
 type WorkDestination = { kind: 'artifact' | 'session'; mode?: string; artifact_id?: string; title?: string; label: string };
@@ -427,6 +444,10 @@ function AnchoredMenu({ anchorRef, onClose, children, className = 'work-mode-men
 }) {
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = React.useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
+  // Phones get a bottom sheet instead of a popover anchored to a small chip
+  // (DESIGN §1.4): it can never clip, and the targets are full-width 44px rows.
+  const isSheet = () => typeof window !== 'undefined' && window.innerWidth <= 480;
+  const [sheet, setSheet] = React.useState<boolean>(isSheet);
 
   const place = React.useCallback(() => {
     const anchor = anchorRef.current;
@@ -454,8 +475,14 @@ function AnchoredMenu({ anchorRef, onClose, children, className = 'work-mode-men
   }, [anchorRef]);
 
   React.useLayoutEffect(() => {
+    const next = isSheet();
+    setSheet(next);
+    if (next) return;
     place();
-    const onResize = () => place();
+    const onResize = () => {
+      if (isSheet()) { setSheet(true); return; }
+      place();
+    };
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (menuRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
@@ -478,10 +505,117 @@ function AnchoredMenu({ anchorRef, onClose, children, className = 'work-mode-men
     };
   }, [place, onClose, anchorRef]);
 
+  React.useEffect(() => {
+    if (!sheet) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [sheet, onClose]);
+
+  if (sheet) {
+    return <>
+      <div className="work-menu-scrim" onClick={onClose} aria-hidden="true" />
+      <div ref={menuRef} className={`${className} is-sheet`} role="menu" aria-label={label}>
+        <span className="work-sheet-grab" aria-hidden="true" />
+        {children}
+      </div>
+    </>;
+  }
   return <div ref={menuRef} className={`${className} is-fixed`} role="menu" aria-label={label}
     style={pos ? { left: pos.left, top: pos.top, width: pos.width, maxWidth: `calc(100vw - 16px)`, maxHeight: pos.maxHeight, overflowY: 'auto' } : { visibility: 'hidden' }}>
     {children}
   </div>;
+}
+
+// A supporting-file reference resolves to the same internal route the Inbox
+// uses; unavailable/deleted targets stay plain text with a quiet state tag.
+function originRefHref(r: OriginRef): string | null {
+  if (r.state && r.state !== 'ok') return null;
+  if (r.kind === 'file') return `/files/${encodeURIComponent(r.id)}/view`;
+  if (r.kind === 'folder') return `/files/${encodeURIComponent(r.id)}`;
+  if (r.kind === 'artifact') return `/artifacts/${encodeURIComponent(r.id)}`;
+  if (r.kind === 'work') return `/work/${encodeURIComponent(r.id)}`;
+  return null;
+}
+const REF_KIND_LABEL: Record<string, string> = { file: 'File', folder: 'Folder', artifact: 'Artifact', work: 'Work' };
+
+function OriginRefRow({ r }: { r: OriginRef }) {
+  const href = originRefHref(r);
+  const kind = REF_KIND_LABEL[r.kind] || r.kind;
+  const unavailable = r.state && r.state !== 'ok';
+  return <li className={`origin-ref-row${unavailable ? ' is-unavailable' : ''}`}>
+    {href ? <Link className="origin-ref-link" to={href}>{r.label}</Link> : <span className="origin-ref-link">{r.label}</span>}
+    <span className="origin-ref-kind">{kind}</span>
+    {unavailable && <span className="origin-ref-state">{r.state}</span>}
+  </li>;
+}
+
+/**
+ * Where this work started: a small, readable origin card built from
+ * `genesis.origin` (DESIGN D1 §1.2). It replaces the old centred system note:
+ * concise explanation, what the person decides / expects, the primary
+ * supporting file, a subtle link back to the Inbox item and, closed by default,
+ * the full original item. The model-facing `genesis.snapshot` is never shown.
+ */
+function OriginCard({ origin, capturedAt }: { origin: GenesisOrigin; capturedAt?: string | null }) {
+  const refs = origin.refs || [];
+  const primary = refs.find((r) => r.primary === true && (!r.state || r.state === 'ok')) || null;
+  const visibleRefs = primary ? [primary] : refs.slice(0, 2);
+  const moreRefs = primary ? refs.filter((r) => r !== primary) : refs.slice(2);
+  const inboxRef = origin.inbox_ref || '';
+  const inboxTo = inboxRef ? `/inbox?item=${encodeURIComponent(inboxRef)}` : '';
+  const det = origin.details && typeof origin.details === 'object' ? origin.details : {};
+  const nextSteps: string[] = Array.isArray(det.next_steps)
+    ? det.next_steps.map(String).filter(Boolean)
+    : (det.next_steps ? String(det.next_steps).split('\n').map((s) => s.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean) : []);
+  const links: { label: string; url: string }[] = Array.isArray(det.links)
+    ? det.links.map((l: any) => ({ label: String(l?.label || l?.url || ''), url: String(l?.url || '') })).filter((l: any) => l.url)
+    : [];
+  const explain = origin.explanation || origin.summary || '';
+  const expectedLabel = origin.mode === 'execute' ? 'Expected outcome' : "You'll decide";
+  const when = capturedAt ? fmtDate(capturedAt) : '';
+  const hasOriginal = Boolean(origin.body || det.why || det.goal || det.effort || nextSteps.length || links.length || inboxTo);
+  return <section className="origincard" aria-label="Where this work started">
+    {explain && <p className="origin-explain">{explain}</p>}
+    {origin.expected && <p className="origin-decide">
+      <span className="origin-micro">{expectedLabel}</span>
+      <span className="origin-decide-text">{origin.expected}</span>
+    </p>}
+    {(visibleRefs.length > 0 || moreRefs.length > 0) && <div className="origin-files">
+      {primary ? (
+        originRefHref(primary)
+          ? <Link className="origin-primary" to={originRefHref(primary)!}>Open {primary.label} →</Link>
+          : <span className="origin-primary is-unavailable">{primary.label}</span>
+      ) : visibleRefs.map((r) => {
+        const href = originRefHref(r);
+        return <div className="origin-ref-line" key={`${r.kind}:${r.id}`}>
+          {href ? <Link className="origin-ref-link" to={href}>{r.label}</Link> : <span className="origin-ref-link">{r.label}</span>}
+          <span className="origin-ref-kind">{REF_KIND_LABEL[r.kind] || r.kind}</span>
+          {r.state && r.state !== 'ok' && <span className="origin-ref-state">{r.state}</span>}
+        </div>;
+      })}
+      {moreRefs.length > 0 && <details className="origin-more">
+        <summary>Supporting files ({moreRefs.length})</summary>
+        <ul>{moreRefs.map((r) => <OriginRefRow key={`${r.kind}:${r.id}`} r={r} />)}</ul>
+      </details>}
+    </div>}
+    <p className="origin-line">
+      {inboxTo ? <Link to={inboxTo}>Started from Inbox</Link> : <span>Started from Inbox</span>}
+      {when ? ` · ${when}` : ''}
+    </p>
+    {hasOriginal && <details className="origin-original">
+      <summary>Show original Inbox item</summary>
+      <div className="origin-original-body">
+        {origin.body && <p className="origin-body-text">{origin.body}</p>}
+        {det.why && <p><b>Why.</b> {String(det.why)}</p>}
+        {det.goal && <p><b>Goal.</b> {String(det.goal)}</p>}
+        {det.effort && <p><b>Effort.</b> {String(det.effort)}</p>}
+        {nextSteps.length > 0 && <div><b>Next steps</b><ol>{nextSteps.map((s, i) => <li key={i}>{s}</li>)}</ol></div>}
+        {links.length > 0 && <ul className="origin-links">{links.map((l, i) => <li key={i}><a href={l.url} target="_blank" rel="noreferrer">{l.label || l.url.replace(/^https?:\/\//, '')}</a></li>)}</ul>}
+        {inboxTo && <p><Link to={inboxTo}>Open the Inbox item →</Link></p>}
+      </div>
+    </details>}
+  </section>;
 }
 
 /** The original submission, shown as the source it is. The transcript is the
@@ -888,6 +1022,11 @@ export default function WorkThread() {
   const [notice, setNotice] = React.useState('');
   const [modeMenu, setModeMenu] = React.useState(false);
   const modeBtn = React.useRef<HTMLButtonElement | null>(null);
+  const [sessionMenu, setSessionMenu] = React.useState(false);
+  const sessionBtn = React.useRef<HTMLButtonElement | null>(null);
+  const [copied, setCopied] = React.useState(false);
+  const [farUp, setFarUp] = React.useState(false);
+  const atBottomRef = React.useRef(true);
   const [pick, setPick] = React.useState<{ skill?: string; deliver_to?: DeliverTo }>({});
   const exploreWfs = useWorkflowCatalog('explore');
   const [pendingInteraction, setPendingInteraction] = React.useState<WorkInteraction | null>(null);
@@ -929,9 +1068,10 @@ export default function WorkThread() {
   const elapsed = running && s?.activeAction ? Math.max(0, Math.round((now - +new Date(s.activeAction.createdAt || now)) / 1000)) : 0;
 
   React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  React.useEffect(() => { atBottomRef.current = atBottom; }, [atBottom]);
   const jumpToBottom = React.useCallback(() => {
     const el = scroller.current; if (!el) return;
-    el.scrollTop = el.scrollHeight; setAtBottom(true);
+    el.scrollTop = el.scrollHeight; setAtBottom(true); setFarUp(false);
   }, []);
   // Opening a session starts at the latest turn, like a chat.
   const initialized = React.useRef('');
@@ -947,7 +1087,9 @@ export default function WorkThread() {
       // the heading under the sticky header. When the thread is taller than the
       // viewport, `atBottom` is false and the "Scroll to latest" control is offered.
       el.scrollTop = 0;
-      setAtBottom(el.scrollHeight - el.clientHeight < 120);
+      const dist = el.scrollHeight - el.clientHeight;
+      setAtBottom(dist < 120);
+      setFarUp(dist > el.clientHeight + 120);
     };
     requestAnimationFrame(jump); const t = setTimeout(jump, 180); return () => clearTimeout(t);
   }, [s, id]);
@@ -962,16 +1104,40 @@ export default function WorkThread() {
     const onViewport = () => {
       const kb = vv ? Math.max(0, window.innerHeight - vv.height - (vv.offsetTop || 0)) : 0;
       root.style.setProperty('--work-kb', `${kb}px`);
+      // The page height follows the visual viewport so the composer sits
+      // directly above the on-screen keyboard rather than under it.
+      if (vv?.height) root.style.setProperty('--vvh', `${vv.height}px`);
     };
     onViewport();
     vv?.addEventListener('resize', onViewport);
     vv?.addEventListener('scroll', onViewport);
-    return () => { vv?.removeEventListener('resize', onViewport); vv?.removeEventListener('scroll', onViewport); root.style.removeProperty('--work-kb'); };
+    return () => {
+      vv?.removeEventListener('resize', onViewport);
+      vv?.removeEventListener('scroll', onViewport);
+      root.style.removeProperty('--work-kb');
+      root.style.removeProperty('--vvh');
+      document.body.classList.remove('keyboard-open');
+    };
   }, []);
+
+  // Keyboard behaviour (DESIGN §1.4): on a touch device, focusing the composer
+  // slides the bottom Dock out of the way and keeps the latest message in view.
+  const touchDevice = () => typeof window !== 'undefined'
+    && ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth <= 1023);
+  const composerFocus = () => {
+    if (!touchDevice()) return;
+    document.body.classList.add('keyboard-open');
+    requestAnimationFrame(() => { if (atBottomRef.current) jumpToBottom(); });
+  };
+  const composerBlur = () => { document.body.classList.remove('keyboard-open'); };
 
   const onScroll = () => {
     const el = scroller.current; if (!el) return;
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setAtBottom(distance < 120);
+    // Only after the reader has scrolled more than one viewport up from the
+    // bottom (DESIGN §1.4), not on every small scroll.
+    setFarUp(distance > el.clientHeight + 120);
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ['work', id] });
   const setSessionWorkflow = async (skill: string) => {
@@ -1090,6 +1256,24 @@ export default function WorkThread() {
   if (state.error || !s) return <div className="work-page"><div className="work-main"><p className="empty">Could not load this session.</p></div></div>;
 
   const w = s.work;
+  // Structured origin (new sessions) or a legacy genesis note (older sessions).
+  const origin = w.genesis?.origin || null;
+  const legacyInboxRef = !origin && w.genesis && w.genesis.type === 'inbox' ? (w.genesis.ref || '') : '';
+  const originTo = origin?.inbox_ref
+    ? `/inbox?item=${encodeURIComponent(origin.inbox_ref)}`
+    : (legacyInboxRef ? `/inbox?item=${encodeURIComponent(legacyInboxRef)}` : '');
+  const copyId = async () => {
+    try {
+      await copyText(w.id);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch { /* clipboard unavailable: the menu simply stays open */ }
+  };
+  const closeConfirmed = async () => {
+    setSessionMenu(false);
+    if (!confirm('Close this Work session? Queued actions will not run.')) return;
+    await closeWork();
+  };
   const explore = w.mode === 'explore';
   // An Execute-task session is its own mode: it starts working immediately and
   // has no plan gate. Name it honestly in the header rather than calling it Guided.
@@ -1137,8 +1321,7 @@ export default function WorkThread() {
   return <div className="work-page">
     <header className="work-top"><div className="work-top-in">
       <Link className="work-back" to="/work" aria-label="Back to Work">←</Link>
-      <span className="work-word">Work</span>
-      <span className="spacer" />
+      <span className="work-head-title" title={w.title}>{w.title}</span>
       <div className="work-mode">
         <button ref={modeBtn} className="work-mode-btn" type="button" aria-haspopup="menu" aria-expanded={modeMenu} onClick={() => setModeMenu((v) => !v)}>
           {modeLabel} <span aria-hidden="true">⌄</span>
@@ -1153,20 +1336,45 @@ export default function WorkThread() {
           <button type="button" role="menuitem" className="muted" onClick={() => setModeMenu(false)}>Cancel</button>
         </AnchoredMenu>}
       </div>
-      {explore && exploreWfs.length > 0 && <select className="work-wf-select"
+      {explore && exploreWfs.length > 0 && <select className="work-wf-select work-wf-header"
         value={(w as any).workflow || ''} onChange={(e) => setSessionWorkflow(e.target.value)}
         disabled={busy} aria-label="Explore workflow">
         <option value="">Default</option>
         {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
       </select>}
+      <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
       {running && <span className="work-live"><i />{elapsed}s</span>}
-      <span className="work-actions">
-        <span className={`work-state ${w.awaitingReview ? 'review' : w.state}`}>{workStateLabel(w)}</span>
-        {!TERMINAL.includes(w.state) && <button className="work-close" type="button" onClick={closeWork} disabled={busy}
-          title="Mark this work as closed — stops any queued actions">Close</button>}
-        {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
-      </span>
-      <NavMenu />
+      {!TERMINAL.includes(w.state) && <button className="work-stop" type="button" onClick={stop} disabled={busy}>Stop</button>}
+      <div className="work-menu-wrap">
+        <button ref={sessionBtn} className="work-overflow-btn" type="button" aria-label="Session menu"
+          aria-haspopup="menu" aria-expanded={sessionMenu} onClick={() => setSessionMenu((v) => !v)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.4" /><circle cx="12" cy="12" r="1.4" /><circle cx="19" cy="12" r="1.4" />
+          </svg>
+        </button>
+        {sessionMenu && <AnchoredMenu anchorRef={sessionBtn} onClose={() => setSessionMenu(false)}
+          className="work-mode-menu work-overflow-menu" label="Session menu">
+          <button type="button" role="menuitem" onClick={copyId}>{copied ? 'ID copied' : 'Copy ID'}</button>
+          {originTo && <Link role="menuitem" className="menu-link" to={originTo} onClick={() => setSessionMenu(false)}>Open in Inbox</Link>}
+          {!TERMINAL.includes(w.state) && <button type="button" role="menuitem" onClick={closeConfirmed}>Close session</button>}
+          {explore && exploreWfs.length > 0 && <label className="work-sheet-wf">
+            <span>Explore workflow</span>
+            <select className="work-wf-select work-wf-sheet"
+              value={(w as any).workflow || ''} onChange={(e) => setSessionWorkflow(e.target.value)}
+              disabled={busy} aria-label="Explore workflow">
+              <option value="">Default</option>
+              {exploreWfs.map((wf) => <option key={wf.skill} value={wf.skill}>{wf.label}</option>)}
+            </select>
+          </label>}
+          <div className="work-menu-sep" role="separator" />
+          <Link role="menuitem" className="menu-link" to="/workflows" onClick={() => setSessionMenu(false)}>Workflows</Link>
+          <Link role="menuitem" className="menu-link" to="/saved" onClick={() => setSessionMenu(false)}>Saved</Link>
+          <Link role="menuitem" className="menu-link" to="/settings" onClick={() => setSessionMenu(false)}>Settings</Link>
+          <form method="post" action="/__orbit/logout">
+            <button type="submit" role="menuitem" className="menu-danger">Lock Orbit</button>
+          </form>
+        </AnchoredMenu>}
+      </div>
     </div>
     <div className="work-top-nav"><MastheadNav /></div>
     </header>
@@ -1174,13 +1382,10 @@ export default function WorkThread() {
     <div className="work-scroll" ref={scroller} onScroll={onScroll}>
       <main className="work-main">
         <h1 className="work-title">{w.title}</h1>
-        <p className="work-meta">
-          <CopyId id={w.id} kind="work session" className="copyid--work-head" />
-          {w.genesis && <>
-            {w.genesis.url ? <a href={w.genesis.url} target="_blank" rel="noreferrer">{w.genesis.title || w.genesis.ref}</a> : (w.genesis.title || w.genesis.ref || 'Blank session')}
-            {(w.genesis as any).captured_at ? ` · captured ${fmtDate((w.genesis as any).captured_at)}` : ''}
-          </>}
-        </p>
+        {origin ? <OriginCard origin={origin} capturedAt={w.genesis?.captured_at} /> : (originTo && <p className="work-meta">
+          <Link to={originTo}>Started from Inbox</Link>
+          {w.genesis?.captured_at ? ` · ${fmtDate(w.genesis.captured_at)}` : ''}
+        </p>)}
         <InputsPanel id={id} inputs={s.inputs} outputs={s.outputs} busy={busy} onChanged={refresh} onNotice={setNotice} />
         {s.brief?.content && <BriefCard brief={s.brief} />}
         {explore && !s.currentPlan && <DraftPanel id={id} work={w} briefRevision={s.brief?.revision || 0} />}
@@ -1195,7 +1400,13 @@ export default function WorkThread() {
             const doc = t.length > 600 || /^#{1,6}\s/m.test(t);
             return <ChatTurn role="user" className={doc ? 'doc' : ''}><Markdown body={m.text} /></ChatTurn>;
           })()
-            : m.role === 'system' ? <ChatNote>{m.text}</ChatNote>
+            : m.role === 'system' ? (
+              m.kind === 'genesis' ? (
+                origin ? null /* rendered once as the OriginCard above */
+                  : <details className="origin-legacy"><summary>Original Inbox context</summary><Markdown body={m.text} /></details>
+              ) : m.kind === 'action_failed' ? <ChatNote className="note-warn">{m.text}</ChatNote>
+                : <ChatNote>{m.text}</ChatNote>
+            )
               : (() => {
                   const attached = m.actionId ? resultsByAction.get(m.actionId) : null;
                   const r = attached && !renderedResultActions.has(String(m.actionId)) ? attached : null;
@@ -1235,7 +1446,7 @@ export default function WorkThread() {
       </main>
     </div>
 
-    {!atBottom && <button className="work-jump" type="button" aria-label="Scroll to latest" title="Scroll to latest" onClick={jumpToBottom}>
+    {farUp && <button className="work-jump" type="button" aria-label="Scroll to latest" title="Scroll to latest" onClick={jumpToBottom}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14m0 0 6-6m-6 6-6-6"/></svg>
     </button>}
 
@@ -1253,6 +1464,9 @@ export default function WorkThread() {
         inputRef={input}
         disabled={w.state === 'cancelled'}
         busy={busy}
+        enterKeyHint="send"
+        onFocus={composerFocus}
+        onBlur={composerBlur}
         legend={explore ? 'Add a thought to this session' : 'Reply to this session'}
         placeholder={w.state === 'cancelled' ? 'This session is stopped.' : w.state === 'completed' ? 'Reply to continue this completed session…' : explore ? 'Add a thought, challenge, or direction…' : running ? 'Redirect or add context — applies after the current step…' : 'Reply, redirect, or add context…'}
         foot={running || queued || retrying

@@ -43,6 +43,7 @@ export function ChatNote({ children, className = '' }: { children: React.ReactNo
 export function ChatComposer({
   value, onChange, onSend, placeholder, disabled = false, busy = false,
   left, foot, above, className = '', inputRef, legend, allowEmpty = false,
+  enterKeyHint, onFocus, onBlur,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -58,6 +59,10 @@ export function ChatComposer({
   legend?: string;
   /** Send is allowed with an empty field (Artifact chat sends a workflow run). */
   allowEmpty?: boolean;
+  /** Mobile keyboard action hint (Work shows "send" while Enter inserts a newline). */
+  enterKeyHint?: 'enter' | 'send' | 'done' | 'go' | 'next' | 'search';
+  onFocus?: React.FocusEventHandler<HTMLTextAreaElement>;
+  onBlur?: React.FocusEventHandler<HTMLTextAreaElement>;
 }) {
   // The field grows with what is typed. A one-line box clips a wrapped
   // placeholder and hides the third line of a long instruction.
@@ -85,6 +90,9 @@ export function ChatComposer({
         placeholder={placeholder}
         disabled={disabled}
         aria-label={legend || placeholder}
+        enterKeyHint={enterKeyHint}
+        onFocus={onFocus}
+        onBlur={onBlur}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') onSend(); }}
       />

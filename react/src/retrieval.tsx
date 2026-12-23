@@ -27,9 +27,11 @@ export const MAX_WAIT_MS = 60_000;
 export const OFFLINE_GRACE_MS = 12_000;
 export const BRIDGE_STALE_MS = 10 * 60 * 1000;
 
-/** Default upload-time pending policy — mirrors C05B `pendingPolicyText` (30 d). */
+/** Default pending-transfer rule — kept in step with C05B `pendingPolicyText` (30 d).
+ *  Shown as the second bullet of the Files retention disclosure when the API has
+ *  not supplied the configured sentence, and in AttachmentPicker before upload. */
 export const DEFAULT_PENDING_POLICY =
-  'Orbit Files keeps a file until your agent saves a confirmed local copy. If no agent confirms it within 30 days, the file is removed. Connect your agent, or download the file to keep it.';
+  'Uploaded files that are not confirmed as saved by your agent are removed after 30 days, and Orbit warns you in Inbox before that happens.';
 
 export type RetrievalPhase =
   | 'loading' | 'retrieving' | 'slow' | 'ok'

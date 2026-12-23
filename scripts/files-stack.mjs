@@ -348,6 +348,31 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, fileId, versionId }));
       return;
     }
+    // Test hook (K12 messaging review): stage a file's retention fields without
+    // running the GC sweep — retention_class, expires_at, durable_at and the
+    // data_json retention_state. Test instrument only.
+    if (url.pathname === '/__retention' && req.method === 'POST') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+      const fileId = String(body.fileId || '');
+      const row = db.raw.prepare("SELECT id, data_json FROM obj_objects WHERE id = ? AND kind = 'orbit.file'").get(fileId);
+      if (!row) { res.writeHead(404, { 'content-type': 'application/json' }); res.end('{"error":"not_found"}'); return; }
+      const data = JSON.parse(row.data_json || '{}');
+      if (body.retention_state === null) delete data.retention_state;
+      else if (body.retention_state) data.retention_state = String(body.retention_state);
+      db.raw.prepare(
+        'UPDATE obj_objects SET retention_class = ?, expires_at = ?, durable_at = ?, data_json = ? WHERE id = ?',
+      ).run(
+        body.retention_class === undefined ? 'temp' : body.retention_class,
+        body.expires_at === undefined ? null : body.expires_at,
+        body.durable_at === undefined ? null : body.durable_at,
+        JSON.stringify(data), fileId,
+      );
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, fileId }));
+      return;
+    }
     if (url.pathname.startsWith('/api/v1')) {
       // Staged retrieval interception (C06 browser tests).
       const contentMatch = url.pathname.match(/^\/api\/v1\/files\/([^/]+)\/content$/);

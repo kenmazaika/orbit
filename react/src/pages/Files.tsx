@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { filesApi, FileRec, FolderRec } from '../api';
 import {
   Icons, FileGlyph, OverflowMenu, PromptDialog, Toast, UploadTray, useUploader, useFileActions,
-  folderPathOf, relTime, relDay, defaultMarkdownName, ExpiryChip, PendingPolicyNote,
+  folderPathOf, relTime, relDay, defaultMarkdownName, ExpiryChip, RetentionModelNote,
   type ToastState,
 } from '../files-common';
 
@@ -131,6 +131,10 @@ export default function Files() {
         <span className="files-rule" aria-hidden="true" />
       </header>
 
+      {/* K12 (DESIGN D6): the one standing explanation of Files — collaboration and
+          sync layer, not a backup — with the retention mechanics behind the disclosure. */}
+      <RetentionModelNote policy={uploader.lastPending?.policy} />
+
       <div className="files-searchbar">
         <div className="files-search">
           <Icons.search className="files-search-icon" />
@@ -147,10 +151,10 @@ export default function Files() {
         <input ref={fileInput} type="file" multiple hidden onChange={onPick} aria-hidden="true" tabIndex={-1} />
       </div>
 
-      {/* Upload-time disclosure (C05B/C06): pending-transfer policy, wording from the API when available. */}
-      <PendingPolicyNote policy={uploader.lastPending?.policy} />
-
-      <UploadTray items={uploader.items} onRetry={uploader.retry} onDismiss={uploader.dismiss} onClear={uploader.clearFinished} />
+      <UploadTray
+        items={uploader.items} onRetry={uploader.retry} onDismiss={uploader.dismiss}
+        onClear={uploader.clearFinished} policy={uploader.lastPending?.policy}
+      />
 
       {query ? (
         <section className="files-sec" aria-label="Search results">

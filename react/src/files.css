@@ -72,6 +72,33 @@
 .files-hint { color: #8b8394; font-size: .78rem; line-height: 1.45; margin: 0; }
 .files-err { color: #a83b3b; font-size: .82rem; line-height: 1.45; margin: 8px 0 0; }
 
+/* K12 (DESIGN D6): the one standing Files mental-model statement on the root —
+ * quiet secondary ink, no fill, no border; mechanics live in the disclosure. */
+.files-retention { margin: 16px 0 0; max-width: 62em; }
+.files-retention-model {
+  display: flex; align-items: flex-start; gap: 7px; margin: 0;
+  font-size: .82rem; line-height: 1.5; color: #6b6376;
+}
+.files-retention-model strong { color: #3a353f; font-weight: 600; }
+.files-retention-icon { width: 15px; height: 15px; flex: none; margin-top: 2px; color: #8a7fa0; }
+.files-retention-more { margin: 4px 0 0 22px; }
+.files-retention-more summary {
+  cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  min-height: 30px; font-size: .78rem; line-height: 1.4; color: #6b6376;
+  -webkit-tap-highlight-color: transparent; list-style: none;
+}
+.files-retention-more summary::-webkit-details-marker { display: none; }
+.files-retention-more summary::before {
+  content: '▸'; font-size: .72rem; line-height: 1; color: #8a7fa0;
+}
+.files-retention-more[open] summary::before { content: '▾'; }
+.files-retention-more summary:hover { color: var(--purple, #6D35C5); }
+.files-retention-more summary:focus-visible { outline: 2px solid var(--purple, #6D35C5); outline-offset: 2px; border-radius: 4px; }
+.files-retention-more ul { margin: 4px 0 2px; padding-left: 18px; display: grid; gap: 5px; }
+.files-retention-more li { font-size: .78rem; line-height: 1.5; color: #6b6376; max-width: 58em; }
+.files-retention-more li::marker { color: #a79fb5; }
+.files-tray-policy { margin-top: 6px; }
+
 /* ───────────────────────────────────────────────────────────── controls ── */
 .files-searchbar { display: flex; align-items: center; gap: 10px; margin: 18px 0 4px; }
 .files-search { position: relative; flex: 1; min-width: 0; }

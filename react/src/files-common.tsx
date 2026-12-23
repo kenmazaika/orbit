@@ -84,8 +84,9 @@ export function fileMeta(file: Pick<FileRec, 'filename' | 'file_kind' | 'mime' |
  * show a promise. Authored / artifact / pinned / legacy files show nothing.
  */
 export function expiryLabel(file: Pick<FileRec, 'retention_class' | 'expires_at' | 'retention_state'>): string | null {
-  if (!file || file.retention_class !== 'temp' || !file.expires_at) return null;
+  if (!file || file.retention_class !== 'temp') return null;
   if (file.retention_state === 'expired') return 'Expired — re-upload to restore';
+  if (!file.expires_at) return null;
   const ms = Date.parse(file.expires_at) - Date.now();
   if (!Number.isFinite(ms) || ms <= 0) return 'Expired — re-upload to restore';
   if (ms < 24 * 3600 * 1000) return 'Expires soon';
@@ -111,6 +112,60 @@ export function pendingLabel(file: Pick<FileRec, 'pending_expires_at' | 'retenti
     : 'Pending — removed unless your agent saves it';
 }
 
+const EXPIRES_SOON_MS = 48 * 3600 * 1000;
+const PENDING_WARN_WINDOW_MS = 7 * 86_400_000;
+
+/**
+ * K12 (DESIGN D6): list rows stay quiet about retention unless something is
+ * genuinely actionable right now — already expired, an attested temporary copy
+ * expiring within 48 h, or an unconfirmed transfer inside its 7-day warning
+ * window. Everything else shows its date in the viewer, not as chrome on rows.
+ */
+export function isExpiryActionable(
+  file: Pick<FileRec, 'retention_class' | 'expires_at' | 'pending_expires_at' | 'retention_state' | 'state'>,
+  now = Date.now(),
+): boolean {
+  if (!file) return false;
+  if (file.retention_state === 'expired' || file.state === 'expired') return true;
+  if (file.pending_expires_at) {
+    const ms = Date.parse(file.pending_expires_at) - now;
+    return !Number.isFinite(ms) || ms <= PENDING_WARN_WINDOW_MS;
+  }
+  if (file.retention_class === 'temp' && file.expires_at) {
+    const ms = Date.parse(file.expires_at) - now;
+    return !Number.isFinite(ms) || ms <= EXPIRES_SOON_MS;
+  }
+  return false;
+}
+
+/**
+ * Viewer/detail retention line (K12): the full date always, with the honest
+ * durable-copy wording when the agent has confirmed a copy of an attested temp
+ * file. Never claims a durable copy that the API did not attest.
+ */
+export function detailExpiryLabel(
+  file: Pick<FileRec, 'retention_class' | 'expires_at' | 'pending_expires_at' | 'retention_state' | 'state' | 'durable' | 'durable_at'>,
+): string | null {
+  if (!file) return null;
+  if (file.pending_expires_at) {
+    if (file.retention_state === 'expired' || file.state === 'expired') return 'Expired — removed from Orbit';
+    const date = fmtDeadline(file.pending_expires_at);
+    return date
+      ? `Pending — removed on ${date} unless your agent saves it`
+      : 'Pending — removed unless your agent saves it';
+  }
+  if (file.retention_class !== 'temp') return null;
+  if (file.retention_state === 'expired') return 'Expired — re-upload to restore';
+  if (!file.expires_at) return null;
+  const d = new Date(file.expires_at);
+  if (!Number.isFinite(d.getTime())) return null;
+  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  if (file.durable || file.durable_at) {
+    return `Your agent has a durable copy — this temporary copy expires ${date}`;
+  }
+  return `Temporary copy — kept until ${date}`;
+}
+
 /** C04 on-demand retrieval chip: the file lives in the cloud and returns when opened. */
 export function cloudLabel(file: Pick<FileRec, 'state' | 'retrieval'>): string | null {
   if (file.state === 'evicted' || file.state === 'rehydrating' || file.retrieval === 'on_demand') {
@@ -119,17 +174,29 @@ export function cloudLabel(file: Pick<FileRec, 'state' | 'retrieval'>): string |
   return null;
 }
 
-export function ExpiryChip({ file }: { file: FileRec }) {
-  const pending = pendingLabel(file);
-  const cloud = cloudLabel(file);
-  const label = pending ? null : cloud ? null : expiryLabel(file);
+/**
+ * Retention chip (K12, DESIGN D6).
+ *
+ * Lists (`detail` false, the default) only show an actionable state: expired,
+ * expiring within 48 h, or a pending transfer inside its 7-day window. The
+ * "in the cloud" state and the full dates belong to the viewer (`detail`).
+ */
+export function ExpiryChip({ file, detail = false }: { file: FileRec; detail?: boolean }) {
+  const actionable = isExpiryActionable(file);
+  const pending = detail || actionable ? pendingLabel(file) : null;
+  const cloud = detail ? cloudLabel(file) : null;
+  let label: string | null = null;
+  if (detail) label = pending ? null : detailExpiryLabel(file);
+  else if (!pending && actionable) label = expiryLabel(file);
   if (!pending && !cloud && !label) return null;
-  const expired = Boolean(label && label.startsWith('Expired'));
+  const expired = Boolean(
+    (pending && pending.startsWith('Expired')) || (label && label.startsWith('Expired')),
+  );
   return (
     <span className="files-chipline">
       {pending && (
         <span
-          className={`files-expiry is-pending${file.retention_state === 'expired' ? ' is-expired' : ''}`}
+          className={`files-expiry is-pending${expired ? ' is-expired' : ''}`}
           data-file-chip="pending"
           title={file.pending_expires_at ? `Temporary transfer — removed after ${file.pending_expires_at} unless your agent confirms a durable copy, or you download it.` : undefined}
         >
@@ -144,6 +211,7 @@ export function ExpiryChip({ file }: { file: FileRec }) {
       {label && (
         <span
           className={`files-expiry${expired ? ' is-expired' : ''}`}
+          data-file-chip="expiry"
           title={file.expires_at ? `Temporary file — kept until ${file.expires_at}` : undefined}
         >
           {label}
@@ -153,7 +221,38 @@ export function ExpiryChip({ file }: { file: FileRec }) {
   );
 }
 
-/** Upload-time disclosure of the C05B pending-transfer policy (wording mirrors the API). */
+/**
+ * One standing explanation of the Files mental model (K12, DESIGN D6), shown at
+ * the top of the Files root. The visible sentence is the mental model; the
+ * mechanics live behind the disclosure so nothing repeats on rows, folders,
+ * links or cards.
+ */
+export function RetentionModelNote({ policy }: { policy?: string | null }) {
+  return (
+    <section className="files-retention" data-testid="retention-model-note" aria-label="How Orbit Files works">
+      <p className="files-retention-model">
+        <Icons.info className="files-retention-icon" />
+        <span>
+          <strong>Orbit is a collaboration and sync layer, not a backup.</strong>{' '}
+          Your agent keeps the canonical copies in its own durable storage; Orbit holds a copy here for review and collaboration.
+        </span>
+      </p>
+      <details className="files-retention-more" data-testid="retention-mechanics">
+        <summary>How Files retention works</summary>
+        <ul>
+          <li>Documents you or an agent write in Orbit (Markdown, text) stay until you delete them.</li>
+          <li>{policy || DEFAULT_PENDING_POLICY}</li>
+          <li>Orbit never auto-removes a file that is attached to a live artifact, referenced by an authored document, or used by a live Work session.</li>
+          <li>A file your agent has confirmed a durable copy of can still carry a temporary Orbit window; the file&rsquo;s details show the date.</li>
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+/** Upload-time disclosure of the C05B pending-transfer policy (wording mirrors the API).
+ *  K12: no longer a standing banner on Files root/folder — the upload tray shows it
+ *  once only when that upload actually created a pending transfer. */
 export function PendingPolicyNote({ policy, className = '' }: { policy?: string | null; className?: string }) {
   return (
     <p className={`files-policy-note ${className}`.trim()} data-testid="pending-policy">
@@ -533,7 +632,7 @@ export function useUploader(folderId: string | null, onUploaded: () => void) {
         onProgress: (f) => patch(next.id, { progress: Math.min(0.99, f) }),
       })
         .then((res) => {
-          if (res.pending) setLastPending(res.pending);
+          if (res.pending?.pending_expires_at) setLastPending(res.pending);
           patch(next.id, { status: 'done', progress: 1, pending: res.pending });
           uploadedCb.current();
         })
@@ -545,6 +644,7 @@ export function useUploader(folderId: string | null, onUploaded: () => void) {
   const add = React.useCallback((files: FileList | File[]) => {
     const list = Array.from(files as ArrayLike<File>);
     if (!list.length) return;
+    setLastPending(null);
     const fresh: UploadItem[] = list.map((file, i) => ({
       id: `up-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
       file, name: file.name, size: file.size, progress: 0, status: 'queued',
@@ -593,8 +693,10 @@ export function humanUploadError(e: any): string {
   }
 }
 
-export function UploadTray({ items, onRetry, onDismiss, onClear }: {
+export function UploadTray({ items, onRetry, onDismiss, onClear, policy }: {
   items: UploadItem[]; onRetry: (id: string) => void; onDismiss: (id: string) => void; onClear: () => void;
+  /** C05B policy sentence, shown once when this upload created a pending transfer (K12). */
+  policy?: string | null;
 }) {
   if (!items.length) return null;
   const failed = items.filter((i) => i.status === 'failed').length;
@@ -630,6 +732,7 @@ export function UploadTray({ items, onRetry, onDismiss, onClear }: {
           </li>
         ))}
       </ul>
+      {policy && <PendingPolicyNote policy={policy} className="files-tray-policy" />}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { CopyId } from '../copy-id';
 import {
   Icons, FileGlyph, OverflowMenu, PromptDialog, Toast, UploadTray, ImagePreview,
   useUploader, useFileActions, useFolderActions, defaultMarkdownName, fileMeta,
-  isImage, relDay, ExpiryChip, PendingPolicyNote,
+  isImage, relDay, ExpiryChip,
   type ToastState,
 } from '../files-common';
 
@@ -197,9 +197,10 @@ export default function FolderDetail() {
         <input ref={fileInput} type="file" multiple hidden onChange={onPick} aria-hidden="true" tabIndex={-1} />
       </div>
 
-      <PendingPolicyNote policy={uploader.lastPending?.policy} />
-
-      <UploadTray items={uploader.items} onRetry={uploader.retry} onDismiss={uploader.dismiss} onClear={uploader.clearFinished} />
+      <UploadTray
+        items={uploader.items} onRetry={uploader.retry} onDismiss={uploader.dismiss}
+        onClear={uploader.clearFinished} policy={uploader.lastPending?.policy}
+      />
 
       <section className="files-sec" aria-label="Files in this folder">
         <div className="files-sec-head">

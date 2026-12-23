@@ -272,7 +272,7 @@ export default function FileViewer() {
               <span aria-hidden="true"> · </span>
               <span className="fv-readonly">Read-only</span>
             </p>
-            <ExpiryChip file={file} />
+            <ExpiryChip file={file} detail />
           </div>
         </div>
         <div className="fv-actions">

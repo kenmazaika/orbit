@@ -313,61 +313,109 @@ test('a failed retrieval shows a clear, non-alarming unavailable state with Retr
   await page.close();
 });
 
-/* ───────────────────────────── Files: pending chip, disclosure, evicted ── */
+/* ───────────────────── K12: retention message hierarchy, quiet rows ── */
 
-test('Files and folder surfaces show the upload disclosure, pending deadline and in-the-cloud chip at 390', { skip }, async () => {
+test('Files root states the mental model once; lists stay quiet; details keep the dates', { skip }, async () => {
   const page = await newPage(390, 844);
 
-  // /files: upload-time disclosure (exact C05B policy wording).
-  await open(page, '/files', '[data-testid="pending-policy"]');
+  // /files: one standing statement (K12 D6), mechanics behind a disclosure,
+  // and no upload-policy banner before an upload happens.
+  await open(page, '/files', '[data-testid="retention-model-note"]');
   await settle(page);
-  const policy = await page.evaluate(() => (document.querySelector('[data-testid="pending-policy"]')?.textContent || '').trim());
-  assert.equal(policy, POLICY, 'upload-time disclosure matches the API policy text');
+  const root = await page.evaluate(() => {
+    const note = document.querySelector('[data-testid="retention-model-note"]');
+    const details = document.querySelector('[data-testid="retention-mechanics"]');
+    const policy = document.querySelector('[data-testid="pending-policy"]');
+    return {
+      noteCount: document.querySelectorAll('[data-testid="retention-model-note"]').length,
+      text: (note?.textContent || '').replace(/\s+/g, ' ').trim(),
+      modelVisible: !!note?.querySelector('.files-retention-model'),
+      open: details ? details.hasAttribute('open') : null,
+      summary: (details?.querySelector('summary')?.textContent || '').trim(),
+      policyBanner: policy ? (policy.textContent || '').trim() : null,
+    };
+  });
+  assert.equal(root.noteCount, 1, 'one standing statement on the root');
+  assert.equal(root.modelVisible, true);
+  assert.match(root.text, /Orbit is a collaboration and sync layer, not a backup\./);
+  assert.match(root.text, /Your agent keeps the canonical copies in its own durable storage/);
+  assert.equal(root.open, false, 'mechanics are collapsed by default');
+  assert.equal(root.summary, 'How Files retention works');
+  assert.equal(root.policyBanner, null, 'no standing upload-policy banner on the root');
   await noOverflow(page, '/files disclosure at 390');
-  await shot(page, 'files-disclosure-390.png');
+  await shot(page, 'files-retention-root-390.png');
 
-  // Upload a real PNG through the picker → tray names the pending deadline.
+  // Expanding shows the four mechanics bullets, including the pending-transfer rule.
+  await page.evaluate(() => document.querySelector('[data-testid="retention-mechanics"] summary').click());
+  await new Promise((r) => setTimeout(r, 160));
+  const bullets = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('[data-testid="retention-mechanics"] li')).map((li) => (li.textContent || '').trim()));
+  assert.equal(bullets.length, 4);
+  assert.match(bullets[0], /Documents you or an agent write in Orbit \(Markdown, text\) stay until you delete them\./);
+  assert.match(bullets[1], /removed after 30 days/i);
+  assert.match(bullets[2], /attached to a live artifact, referenced by an authored document, or used by a live Work session/);
+  assert.match(bullets[3], /confirmed a durable copy/);
+  await noOverflow(page, '/files mechanics expanded at 390');
+  await shot(page, 'files-retention-mechanics-390.png');
+
+  // Upload a real PNG through the picker → tray names the pending deadline and
+  // carries the server policy sentence once; the fresh row stays chip-free
+  // (its deadline is ~30 days out, not actionable yet).
   const pngPath = join(TMP, 'retrieval-pending.png');
   writeFileSync(pngPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
   const input = await page.$('input[type="file"]');
   assert.ok(input, 'upload picker input is missing');
   await input.uploadFile(pngPath);
   await page.waitForSelector('.files-upload.done', { timeout: 12000 });
-  const tray = await page.evaluate(() => (document.querySelector('.files-upload.done .files-upload-meta')?.textContent || '').trim());
-  assert.match(tray, /Pending — removed on \w+ \d+ unless your agent saves it/, `tray should echo the pending deadline: ${tray}`);
+  const tray = await page.evaluate(() => {
+    const box = document.querySelector('.files-uploads');
+    return {
+      meta: (box?.querySelector('.files-upload.done .files-upload-meta')?.textContent || '').trim(),
+      policy: (box?.querySelector('[data-testid="pending-policy"]')?.textContent || '').trim(),
+    };
+  });
+  assert.match(tray.meta, /Pending — removed on \w+ \d+ unless your agent saves it/, `tray should echo the pending deadline: ${tray.meta}`);
+  assert.equal(tray.policy, POLICY, 'tray carries the API policy sentence for a pending upload');
+  await shot(page, 'files-pending-tray-390.png');
 
   await page.waitForFunction(
     () => Array.from(document.querySelectorAll('.files-rows .files-row-item')).some((r) => (r.textContent || '').includes('retrieval-pending.png')),
     { timeout: 12000 },
   );
-  const pendingChip = await page.evaluate(() => {
+  const freshRow = await page.evaluate(() => {
     const row = Array.from(document.querySelectorAll('.files-rows .files-row-item')).find((r) => (r.textContent || '').includes('retrieval-pending.png'));
-    return (row?.querySelector('[data-file-chip="pending"]')?.textContent || '').trim();
+    return {
+      pendingChip: (row?.querySelector('[data-file-chip="pending"]')?.textContent || '').trim(),
+      expiryChip: (row?.querySelector('[data-file-chip="expiry"]')?.textContent || '').trim(),
+      chips: row ? row.querySelectorAll('[data-file-chip]').length : -1,
+    };
   });
-  assert.match(pendingChip, /^Pending — removed on \w+ \d+ unless your agent saves it$/);
-  await shot(page, 'files-pending-390.png');
+  assert.equal(freshRow.chips, 0, `a 30-day pending transfer shows no row chip (got ${JSON.stringify(freshRow)})`);
+  await shot(page, 'files-pending-fresh-row-390.png');
 
-  // Folder detail: evicted file shows the in-the-cloud chip and no broken thumb.
+  // Folder detail: no policy banner; an evicted durable file shows no row chip
+  // and no broken thumb (the cloud state lives in the viewer now).
   await open(page, `/files/${seeded.folders.timely}`, '.files-rows');
   await settle(page);
-  const folderPolicy = await page.evaluate(() => (document.querySelector('[data-testid="pending-policy"]')?.textContent || '').trim());
-  assert.equal(folderPolicy, POLICY, 'folder upload surface carries the disclosure');
-  const evicted = await page.evaluate((mock2) => {
+  const folder = await page.evaluate((mock2) => {
     const rows = Array.from(document.querySelectorAll('.files-rows .files-row-item'));
     const row = rows.find((r) => (r.textContent || '').includes('close-out-mock.png'));
     if (!row) return null;
     return {
+      policyBanner: document.querySelector('[data-testid="pending-policy"]')?.textContent || null,
       chip: (row.querySelector('[data-file-chip="cloud"]')?.textContent || '').trim(),
+      chips: row.querySelectorAll('[data-file-chip]').length,
       thumbImgs: row.querySelectorAll('img').length,
       glyph: Boolean(row.querySelector('.files-glyph')),
     };
   }, seeded.files.mock2);
-  assert.ok(evicted, 'evicted file row rendered');
-  assert.equal(evicted.chip, 'In the cloud — retrieves on open');
-  assert.equal(evicted.thumbImgs, 0, 'an evicted image is not requested as a thumbnail');
-  assert.equal(evicted.glyph, true);
+  assert.ok(folder, 'evicted file row rendered');
+  assert.equal(folder.policyBanner, null, 'folder view carries no standing policy banner');
+  assert.equal(folder.chip, '', 'the in-the-cloud chip lives in the viewer now, not the list');
+  assert.equal(folder.thumbImgs, 0, 'an evicted image is not requested as a thumbnail');
+  assert.equal(folder.glyph, true);
   await noOverflow(page, 'folder detail at 390');
-  await shot(page, 'folder-cloud-390.png');
+  await shot(page, 'folder-quiet-390.png');
   await page.close();
 });
 

@@ -14,6 +14,7 @@ import { resolveRef, isFilesError, getFile } from './files.ts';
 import { buildWorkInputs, describeWorkInputs, workInputsView, type WorkInputs } from './work-inputs.ts';
 import { recomputeFileRetention, reclassifyWorkSessionFiles, tempTtlFrom } from './files-retention.ts';
 import { WORK_MODE_LABELS, inboxContextExtras, traceInboxWorkCompletion } from './inbox-routing.ts';
+import { normalizeActionItems } from './inbox-items.ts';
 
 export const WORK_KINDS = Object.freeze({
   session: 'orbit.work',
@@ -852,7 +853,15 @@ export async function createWork(db: Db, principal: Principal, input: any, ctx: 
         artifact_id: genesisArtifact.id,
         base_revision_id: genesisArtifact.currentRevisionId || null,
       } : {}),
+      // The human-facing origin card (DESIGN D1 §1.1). Additive: older sessions
+      // have no origin and render their genesis note as an expandable legacy
+      // disclosure. The model-facing snapshot above is unchanged by this block.
+      ...(genesis.origin && typeof genesis.origin === 'object' ? { origin: genesis.origin } : {}),
     } : { type: 'blank', ref: '', title, url: '', snapshot: message, snapshot_hash: await sha256Hex(message), captured_at: at },
+    // Structured source scope, so a later plan can seed from it even when the
+    // planner omits `items` (K09A reads these; additive and optional).
+    ...(Array.isArray(input?.source_items) ? { source_items: input.source_items } : {}),
+    ...(input?.source_kind ? { source_kind: String(input.source_kind) } : {}),
     // Explicit inputs: the manifest recorded at creation; frozen at execution
     // start (first claimed work.* action) by freezeWorkInputs in claimAction.
     inputs: folderInputs || null,
@@ -1431,7 +1440,10 @@ export async function closeWork(db: Db, principal: Principal, id: string, env: a
       WHERE workspace_id = ? AND object_id = ? AND status IN ('pending','claimed','working','needs_input')`,
     nowIso(), principal.workspaceId, row.id);
   const result = session.data.result || {
-    summary: 'Closed — the work is done; no further action is needed.',
+    // No result was recorded: say so plainly. The old copy claimed "the work
+    // is done", which was false for a session closed before anything ran.
+    summary: 'Closed before a result was recorded.',
+    unclosed: true,
     links: [], verified: [], remaining: '',
   };
   await touch(db, session, {
@@ -2603,6 +2615,81 @@ function inboxGenesisNote(item: any) {
   return [head, summary, body].filter(Boolean).join('\n\n');
 }
 
+// A plain-text short explanation for the human-facing origin card. Markers are
+// stripped and the text cuts at a sentence boundary when one fits; it never
+// renders raw Markdown (DESIGN D1 §1.2).
+function plainLead(text: string, max: number): string {
+  const flat = clean(String(text || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), 4000)
+    .replace(/[*_`#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return '';
+  if (flat.length <= max) return flat;
+  const head = flat.slice(0, max);
+  const sentence = /^([\s\S]*?[.!?])(?=\s|$)/.exec(flat.slice(0, max + 1));
+  if (sentence && sentence[1].trim().length >= 16 && sentence[1].trim().length <= max) return sentence[1].trim();
+  let cut = head;
+  const space = cut.lastIndexOf(' ');
+  if (space > 0) cut = cut.slice(0, space);
+  return cut.replace(/[\s,;:.-]+$/, '').trim() + '…';
+}
+
+// `details` for disclosure must stay small enough to keep the Work row compact.
+// Keys are kept in their original order while the serialized size fits; values
+// that alone would blow the budget are clamped first.
+function trimDetailsForOrigin(det: Record<string, any>, max = 4000): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [key, value] of Object.entries(det || {})) {
+    let next: any = value;
+    if (typeof value === 'string') next = clean(value, 1200);
+    else if (Array.isArray(value)) next = value.slice(0, 20).map((v) => (typeof v === 'string' ? clean(v, 400) : v));
+    const candidate = { ...out, [key]: next };
+    if (JSON.stringify(candidate).length > max) continue;
+    out[key] = next;
+  }
+  return out;
+}
+
+// The structured origin snapshot (DESIGN D1 §1.1). Every field is derived from
+// the item at the moment of handoff, so the Work session never has to re-read
+// the Inbox item to explain itself. `snapshot` stays the model-facing document;
+// this object is what the human sees.
+function inboxOriginOf(item: any, det: Record<string, any>, mode: 'guided' | 'explore' | 'execute', baseUrl: string) {
+  const inboxRef = String(item.orbit_id || item.id || '');
+  const inboxUrl = inboxRef ? absoluteLink(baseUrl, `/inbox?item=${encodeURIComponent(inboxRef)}`) : '';
+  const normalized = normalizeActionItems(det.items);
+  const items = normalized.ok ? normalized.items : [];
+  const itemsCount = Number.isFinite(Number(item.items_count))
+    ? Number(item.items_count)
+    : (items.length || (typeof det.items === 'number' ? det.items : 0));
+  const choices = (Array.isArray(item.choices) ? item.choices : []).map((c: any) => String(c?.label ?? c ?? '')).filter(Boolean);
+  const explanation = plainLead(det.goal || item.summary || item.body || '', 280);
+  const expectedRaw = det.expected || item.instruction || choices[0] || '';
+  const expected = expectedRaw ? plainLead(expectedRaw, 200) || null : null;
+  const authoredSummary = item.summary_derived === false ? clean(item.summary || '', 1000).trim() : '';
+  const refs = (Array.isArray(item.refs) ? item.refs : []).map((r: any) => ({
+    kind: r.kind, id: r.id, label: r.label, title: r.title || r.label || '',
+    state: r.state || 'ok', ...(r.primary === true ? { primary: true } : {}),
+  }));
+  return {
+    inbox_ref: inboxRef,
+    inbox_url: inboxUrl,
+    title: String(item.title || ''),
+    summary: authoredSummary,
+    explanation,
+    expected,
+    state: String(item.status || ''),
+    kind: det.kind ? String(det.kind) : null,
+    mode,
+    unsaved_changes: false,
+    body: clean(item.body || '', 4000).trim(),
+    details: trimDetailsForOrigin(det, 4000),
+    items,
+    items_count: itemsCount,
+    refs,
+  };
+}
+
 function inboxWorkingAgreement(mode: 'guided' | 'explore' | 'execute'): string[] {
   if (mode === 'execute') {
     return [
@@ -2682,6 +2769,10 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
   if (choices.some((c) => FREE_TEXT.test(c)) && !instruction) return { error: 'instruction_required' as const };
 
   const det = item.details && typeof item.details === 'object' ? item.details : {};
+  const origin = inboxOriginOf(item, det, mode, input.baseUrl || '');
+  const actionItemsBlock = origin.items.length
+    ? `\n## Action items (structured)\n${origin.items.map((it, i) => `- ${i + 1}. ${it.id} — ${it.label}${it.requires && it.requires.length ? ` [requires: ${it.requires.join(', ')}]` : ''}`).join('\n')}`
+    : (origin.items_count > 0 ? `\n## Action items\nThe source lists ${origin.items_count} items in a linked file.` : '');
   const nextSteps: string[] = Array.isArray(det.next_steps)
     ? det.next_steps.map((s: any) => String(s)).filter(Boolean)
     : String(det.next_steps || '').split(/\n/).map((s) => s.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean);
@@ -2698,8 +2789,10 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     `Type: ${item.type}${item.label ? ` · ${item.label}` : ''}`,
     `Chosen Work mode: ${WORK_MODE_LABELS[mode]}`,
     workflowRow ? `Chosen workflow: ${workflowRow.label || workflowRow.skill} (${workflowRow.skill})` : '',
+    origin.kind ? `Item kind: ${origin.kind}` : '',
     item.summary ? `\nSummary: ${item.summary}` : '',
     item.body ? `\n## Original item\n${item.body}` : '',
+    actionItemsBlock,
     det.why ? `\n## Why it matters\n${det.why}` : '',
     det.goal ? `\n## Goal\n${det.goal}` : '',
     det.effort ? `\n## Effort\n${det.effort}` : '',
@@ -2735,10 +2828,14 @@ export async function moveInboxToWork(db: Db, principal: Principal, id: string, 
     authorization: { kind: 'inbox_outcome', inbox_item_id: item.object_id, inbox_ref: item.orbit_id, mode, at: nowIso() },
     genesis: {
       type: 'inbox', ref: item.orbit_id, title: item.title,
-      url: absoluteLink(input.baseUrl || '', '/inbox/'),
+      // Deep link to this Inbox item (`Inbox.tsx` reads ?item=); was the Inbox root.
+      url: origin.inbox_url,
       snapshot: context, summary: item.summary || item.title,
       start_text: inboxGenesisNote(item),
+      origin,
     },
+    source_items: origin.items,
+    source_kind: origin.kind,
     // Mode is part of the key: a retry of the same choice finds its own session;
     // the item's work_id short-circuit above is the primary guard.
     idempotencyKey: `inbox:${item.object_id}:${mode}`,

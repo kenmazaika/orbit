@@ -73,7 +73,10 @@ test('the Inbox→Work genesis link is built from the origin it was given', asyn
   });
   assert.equal(moved.ok, true, JSON.stringify(moved));
   const state = await getWork(db, principal, moved.workId);
-  assert.equal(state.work.genesis.url, `${STAGING_ORIGIN}/inbox/`);
+  // Deep link to the originating item (K07: was the Inbox root `/inbox/`).
+  assert.equal(state.work.genesis.url, `${STAGING_ORIGIN}/inbox?item=${encodeURIComponent(item.orbit_id)}`);
+  assert.equal(state.work.genesis.origin.inbox_url, state.work.genesis.url);
+  assert.equal(state.work.genesis.origin.inbox_ref, item.orbit_id);
 });
 
 test('with no origin available the genesis emits no link at all', async () => {
@@ -116,14 +119,14 @@ test('staging: the Work genesis names the host that is serving, on both entry pa
   const outcomeMove = await call('POST', `/inbox/${viaOutcome.body.item.id}/outcome`, { outcome: 'work' });
   assert.equal(outcomeMove.status, 200, JSON.stringify(outcomeMove.body));
   const one = await call('GET', `/work/${outcomeMove.body.workId}`);
-  assert.equal(one.body.work.genesis.url, `${STAGING_ORIGIN}/inbox/`);
+  assert.equal(one.body.work.genesis.url, `${STAGING_ORIGIN}/inbox?item=${encodeURIComponent(viaOutcome.body.item.orbit_id)}`);
   assert.equal(new URL(one.body.work.genesis.url).host, new URL(STAGING_ORIGIN).host);
 
   const viaMove = await call('POST', '/inbox', WORK_ITEM);
   const moveCall = await call('POST', `/inbox/${viaMove.body.item.id}/move-to-work`, {});
   assert.equal(moveCall.status, 200, JSON.stringify(moveCall.body));
   const two = await call('GET', `/work/${moveCall.body.workId}`);
-  assert.equal(two.body.work.genesis.url, `${STAGING_ORIGIN}/inbox/`);
+  assert.equal(two.body.work.genesis.url, `${STAGING_ORIGIN}/inbox?item=${encodeURIComponent(viaMove.body.item.orbit_id)}`);
 });
 
 test('production: unchanged — the genesis still names the production host', async () => {
@@ -136,7 +139,7 @@ test('production: unchanged — the genesis still names the production host', as
   const moved = await call('POST', `/inbox/${made.body.item.id}/outcome`, { outcome: 'work' });
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   const state = await call('GET', `/work/${moved.body.workId}`);
-  assert.equal(state.body.work.genesis.url, `${PROD_ORIGIN}/inbox/`);
+  assert.equal(state.body.work.genesis.url, `${PROD_ORIGIN}/inbox?item=${encodeURIComponent(made.body.item.orbit_id)}`);
 });
 
 test('a preview origin is written as itself, not as production', async () => {
@@ -146,5 +149,5 @@ test('a preview origin is written as itself, not as production', async () => {
   const made = await call('POST', '/inbox', WORK_ITEM);
   const moved = await call('POST', `/inbox/${made.body.item.id}/outcome`, { outcome: 'work' });
   const state = await call('GET', `/work/${moved.body.workId}`);
-  assert.equal(state.body.work.genesis.url, `${preview}/inbox/`);
+  assert.equal(state.body.work.genesis.url, `${preview}/inbox?item=${encodeURIComponent(made.body.item.orbit_id)}`);
 });

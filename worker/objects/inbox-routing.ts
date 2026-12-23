@@ -202,6 +202,30 @@ export async function traceInboxWorkCompletion(db: Db, principal: Principal, ses
   const sessionId = String(session?.externalId || session?.id || '');
   if (!sessionId || String(state || '') !== 'completed') return null;
 
+  const at = nowIso();
+  // State honesty (DESIGN §2.6): append the terminal truth to the item's
+  // disposition only when a result was actually recorded. A session closed
+  // without a result records "(no result)"; the base wording stays. This runs
+  // even when there is no queued execution row to close (a `work` move already
+  // marks its row succeeded at handoff).
+  const produced = Boolean(d.result && typeof d.result === 'object' && !d.result.unclosed);
+  const itemRow: any = await first(db,
+    'SELECT data_json FROM obj_objects WHERE id = ? AND workspace_id = ?',
+    auth.inbox_item_id, principal.workspaceId);
+  if (itemRow) {
+    const itemData = json(itemRow.data_json, {});
+    const base = String(itemData.disposition || '').replace(/\s*\((completed|no result)\)\s*$/i, '').trim();
+    if (base) {
+      const disposition = `${base}${produced ? ' (completed)' : ' (no result)'}`;
+      if (disposition !== itemData.disposition) {
+        itemData.disposition = disposition;
+        await run(db,
+          'UPDATE obj_objects SET data_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?',
+          JSON.stringify(itemData), at, auth.inbox_item_id, principal.workspaceId);
+      }
+    }
+  }
+
   for (const outcome of ['execute', 'work'] as const) {
     const row: any = await first(db,
       `SELECT * FROM obj_inbox_executions
@@ -212,7 +236,6 @@ export async function traceInboxWorkCompletion(db: Db, principal: Principal, ses
     // Never close a row that belongs to a different session or a bounded action.
     if (String(result?.work_id || '') !== sessionId) continue;
     if (outcome === 'execute' && (row.bounded_action_json || row.action_id)) continue;
-    const at = nowIso();
     await run(db,
       `UPDATE obj_inbox_executions SET status = 'succeeded', completed_at = ?, updated_at = ?,
           error = NULL, result_json = ?

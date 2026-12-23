@@ -1,0 +1,182 @@
+{
+  "fixture": "K10 Inbox attention-queue fixtures (sanitized; no real records). Refs reference seeded file slots by name so each stack can bind real ids.",
+  "ref_slots": {
+    "sprint_index": "00-START-HERE.md (created through the Files API)",
+    "evidence_brief": "seeded markdown file",
+    "overview_visual": "seeded PDF file",
+    "sprint_folder": "seeded folder",
+    "packet": "Batch 2 approval packet (markdown file)",
+    "item_list": "Batch 2 item list (JSON file)",
+    "hn_notes": "Hacker News notes (markdown file)",
+    "evidence_checks": "Evidence and checks (markdown file)",
+    "decision_brief": "Decision brief (markdown file)"
+  },
+  "cases": {
+    "short_update": {
+      "type": "message",
+      "title": "Staging passed the checkout smoke test",
+      "summary": "All nine checkout scenarios passed on staging this morning.",
+      "body": "All nine checkout scenarios passed on staging this morning. The retry path is the only one that changed.",
+      "label": "Update",
+      "details": {
+        "why": "Checkout is the last manual gate before the release.",
+        "next_steps": ["Nothing — recorded for the release note"]
+      }
+    },
+    "sprint_completion": {
+      "type": "message",
+      "title": "Field research sprint complete — what you actually use agents for",
+      "summary": "Sprint complete: 30 days of agent history audited, six kinds of work documented, seven publication-ready visuals produced.",
+      "body": "Sprint complete: 30 days of agent history audited, six kinds of work documented, seven publication-ready visuals produced.\n\nMost interesting findings: agents are mostly a **task factory**, not a chat app (489 cards, 558 worker sessions vs 71 interactive sessions in 30 days); validation plus fixing is roughly **50% of worker-hours** vs 34% implementation; and the clearest knowledge compounding was a dated supersession that survived cold-worker retrieval and changed a later project's baseline.\n\nStart with `00-START-HERE.md` — it has the article map, which material to use in each section, and direct links to every file. Caveats and the follow-up questions are in there too.",
+      "label": "Update",
+      "details": { "kind": "sprint-completion" },
+      "refs": [
+        { "slot": "sprint_index", "label": "Start here — sprint index", "primary": true },
+        { "slot": "evidence_brief", "label": "Editorial evidence brief" },
+        { "slot": "overview_visual", "label": "Overview visual (PDF)" },
+        { "slot": "sprint_folder", "label": "Open the sprint folder" }
+      ]
+    },
+    "sprint_completion_derived": {
+      "type": "message",
+      "title": "Distribution research sprint complete — deliverables are in Orbit Files",
+      "body": "The distribution research sprint is complete and its deliverables are in Orbit Files. It reviewed 143 opportunities, prepared 42 tailored packets, and produced a growth research report, a distribution plan, and a QA report.\n\nStart with the executive briefing; the opportunity backlog and the QA report are supporting files.",
+      "label": "Update",
+      "details": { "kind": "sprint-completion" },
+      "refs": [
+        { "slot": "sprint_index", "label": "Read the executive briefing", "primary": true },
+        { "slot": "evidence_brief", "label": "Review the distribution sprint plan" },
+        { "slot": "hn_notes", "label": "Read the growth research report" },
+        { "slot": "sprint_folder", "label": "Open the sprint folder" }
+      ]
+    },
+    "single_decision": {
+      "type": "decision",
+      "title": "Renew the observability contract or move to the open-source stack",
+      "summary": "The renewal is 22% up. Self-hosting costs a week of engineering and one on-call rotation.",
+      "body": "Both are viable. The renewal deadline is the 14th, so the decision has to land this week either way.",
+      "label": "Decision",
+      "choices": ["Renew as-is", "Move to the open-source stack", "Something else"],
+      "instruction": "Add what should change",
+      "details": {
+        "why": "Vendor cost is the second-largest line in the monthly bill and the renewal is annual.",
+        "goal": "Pick the path before the 14th so nothing lapses.",
+        "effort": "Renewing is a signature. Self-hosting is about a week of engineering and one on-call rotation.",
+        "expected": "A signed renewal or a self-hosting plan with an owner.",
+        "next_steps": ["Skim the two quotes", "Choose a path", "Tell your agent which one and it drafts the reply"],
+        "links": [{ "label": "Self-hosting notes", "url": "https://example.com/self-hosting-notes" }]
+      },
+      "refs": [{ "slot": "decision_brief", "label": "Read the decision brief" }]
+    },
+    "batch_decision": {
+      "type": "decision",
+      "title": "Batch 2 — external distribution: approve 12 items?",
+      "summary": "Approve 12 external distribution items (4 emails, 2 forum replies, 3 listing fixes, 2 digest pitches, 2 outreach notes).",
+      "body": "Approve 12 external distribution items (4 emails, 2 forum replies, 3 listing fixes, 2 digest pitches, 2 outreach notes).\n\n**What you're approving**\n- Group A · 3 newsletter submissions\n- Group B · 3 community shares\n- Group C · 2 directory listings\n- Group D · 2 digest pitches\n- Group E · 2 direct outreach notes\n\nNothing is sent until you answer. Each item has an ID, time cost and draft in the packet; reply \"approve all\", or name groups or item numbers to skip.",
+      "label": "Decision",
+      "choices": ["Approve all 12", "Approve some — name groups/numbers", "Skip Batch 2"],
+      "instruction": "Reply 'approve all', or name the groups or item numbers to skip (e.g. 'approve A, B, C, E; skip 10').",
+      "details": {
+        "kind": "approval-batch",
+        "batch": "Batch 2 — External Distribution",
+        "groups": 5,
+        "items": [
+          { "id": "B2-01", "group": "A", "label": "Submit the loop article to Weekly AI Digest", "detail": "Submission form, one-page pitch, links to the published piece." },
+          { "id": "B2-02", "group": "A", "label": "Pitch a guest note to The Practical Builder", "detail": "150-word pitch referencing their recent agent-reliability issue." },
+          { "id": "B2-03", "group": "A", "label": "Submit the tooling roundup to Ops Brief", "detail": "Editorial submission; they accept seasonal roundups only." },
+          { "id": "B2-04", "group": "B", "label": "Share the field note in the Agents Slack community", "detail": "One post in #show-your-work with a short summary, not a link dump." },
+          { "id": "B2-05", "group": "B", "label": "Post the teardown in the Builder forum", "detail": "Long-form post; include the evidence table." },
+          { "id": "B2-06", "group": "B", "label": "Answer the long-horizon thread on Stack Exchange", "detail": "One answer referencing the sprint findings with two concrete examples." },
+          { "id": "B2-07", "group": "C", "label": "Add the publication to the AI newsletters directory", "detail": "Directory listing with description and cadence." },
+          { "id": "B2-08", "group": "C", "label": "Submit to the engineering blogs index", "detail": "Requires an RSS feed and a one-line description." },
+          { "id": "B2-09", "group": "D", "label": "Pitch a summary slot to the Monday agent digest", "detail": "Send the 3-link summary; they credit the source." },
+          { "id": "B2-10", "group": "D", "label": "Submit to the research recap newsletter", "detail": "Only accepts posts with a DOI or open dataset; check eligibility first." },
+          { "id": "B2-11", "group": "E", "label": "Email the podcast host about a guest episode", "detail": "Personal note, two sentence bio, one episode idea." },
+          { "id": "B2-12", "group": "E", "label": "Reach out to the conference program chair", "detail": "Only if a speaker slot is open; the CFP closes next month." }
+        ],
+        "why": "Each item is a separate external action, so they arrive as one reviewable batch rather than twelve Inbox notifications.",
+        "next_steps": ["Approve all, or name what to skip", "Your agent executes only the approved scope"]
+      },
+      "refs": [
+        { "slot": "packet", "label": "Read the Batch 2 packet", "primary": true },
+        { "slot": "hn_notes", "label": "Hacker News notes (item 10)" },
+        { "slot": "evidence_checks", "label": "Evidence and checks" },
+        { "slot": "item_list", "label": "Item list (JSON)" },
+        { "slot": "sprint_folder", "label": "Open Packages folder" }
+      ]
+    },
+    "batch_legacy": {
+      "type": "decision",
+      "title": "Batch 1 — internal plumbing: approve 9 low-risk fixes?",
+      "summary": "Approve 9 low-risk internal fixes — measurement settings, email plumbing, internal links and copy.",
+      "body": "Approve 9 low-risk internal fixes — measurement settings, email plumbing, internal links and copy.\n\nNothing is applied yet, and no external message is sent. Reply \"approve all\" (or name the numbers to skip); item 8 is optional.",
+      "label": "Decision",
+      "choices": ["Approve all 9", "Approve some — name numbers", "Skip Batch 1"],
+      "instruction": "Reply 'approve all', or name the numbers to skip",
+      "details": {
+        "kind": "approval-batch",
+        "batch": "Batch 1 — Internal Plumbing",
+        "items": 9,
+        "optional_items": ["B1-08"],
+        "why": "Nine small fixes that are cheaper to batch than to review one by one.",
+        "next_steps": ["Approve", "Your agent applies the included items only"]
+      },
+      "refs": [
+        { "slot": "packet", "label": "Read the approval packet", "primary": true },
+        { "slot": "item_list", "label": "Item list (JSON)" },
+        { "slot": "sprint_folder", "label": "Open Packages folder" }
+      ]
+    }
+  },
+  "legacy": {
+    "empty_message": {
+      "type": "message",
+      "title": "Handoff — regenerate the template PR #12",
+      "body": "",
+      "actions": [],
+      "choices": [],
+      "details": null,
+      "refs": []
+    },
+    "long_title": {
+      "type": "message",
+      "title": "Waffle Addendum distribution sprint complete — the deliverables are in Orbit Files, and this title is intentionally extremely long to test wrapping, truncation, and control placement on narrow mobile viewports without losing meaningful title width",
+      "summary": "All deliverables are in one Orbit Files folder; the index is the first link.",
+      "body": "All deliverables are in one Orbit Files folder; the index is the first link.",
+      "details": { "kind": "sprint-completion" },
+      "refs": [
+        { "slot": "sprint_index", "label": "Start here — sprint index", "primary": true },
+        { "slot": "evidence_brief", "label": "Addendum evidence brief" }
+      ]
+    },
+    "large_link_set": {
+      "type": "message",
+      "title": "Marshmellow scan — six files are ready to review",
+      "summary": "Six files from the scan: the brief, the plan, the report, the backlog, the QA pass and the folder.",
+      "body": "Six files from the scan: the brief, the plan, the report, the backlog, the QA pass and the folder. Nothing here needs a decision; the first two are the ones to read.",
+      "refs": [
+        { "slot": "evidence_brief", "label": "Read the executive briefing" },
+        { "slot": "packet", "label": "Review the distribution sprint plan" },
+        { "slot": "hn_notes", "label": "Read the growth research report" },
+        { "slot": "item_list", "label": "Browse the opportunity backlog" },
+        { "slot": "evidence_checks", "label": "Read the QA report" },
+        { "slot": "sprint_folder", "label": "Open the sprint folder" }
+      ]
+    },
+    "dead_ref_only": {
+      "type": "message",
+      "title": "Weekly maintenance — 2 recurring issues",
+      "summary": "2 open issues recurred this week (5 sightings).",
+      "body": "2 open issues recurred this week (5 sightings).\n\nOne attachment is no longer available; the report is still in the maintenance folder.",
+      "refs": [
+        { "slot": "missing_attachment", "label": "Removed attachment" }
+      ]
+    },
+    "long_note_no_refs": {
+      "type": "message",
+      "title": "Notes from the quarterly review",
+      "body": "The quarterly review covered pricing, hiring and the release calendar. Pricing is the only item that changed a decision this quarter: the annual toggle did the work and the rest of the experiment was noise.\n\nHiring is behind because panel scheduling, not sourcing, is the constraint. The release calendar is unchanged.\n\nNothing in these notes needs a reply; they are here so the next planning session has the context in one place rather than three.",
+      "details": { "why": "Keeps the context from three meetings in one place." }
+    }
+  }
+}

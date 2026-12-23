@@ -258,7 +258,18 @@ test('primary header, tab, disclosure and action targets are at least 44px', { s
 
   await open(page, '/inbox');
   assert.ok(await height('.ib-view-btn') >= 44, 'Inbox/Evaluation tab target is under 44px');
-  assert.ok(await height('.ib-dtoggle') >= 44, 'Details disclosure target is under 44px');
+  // K10: the default Inbox decision keeps Details (and Mark as read) in the 44px
+  // overflow menu — the original `.ib-dtoggle` only exists in the legacy variant.
+  const detailsTarget = await page.evaluate(() => {
+    const item = document.querySelector('.ib-item--action');
+    if (!item) return null;
+    item.querySelector('.ib-menu-btn')?.click();
+    const btn = [...item.querySelectorAll('.ib-menu-item')].find((b) => /^Details$/.test(b.textContent.trim()));
+    const h = btn ? Math.round(btn.getBoundingClientRect().height) : null;
+    item.querySelector('.ib-menu-btn')?.click();
+    return h;
+  });
+  assert.ok(detailsTarget >= 44, `Details disclosure target is under 44px (${detailsTarget})`);
   await page.evaluate(() => {
     const el = [...document.querySelectorAll('button')].find((b) => /add detail|add a reason/i.test(b.innerText || ''));
     el?.click();
@@ -507,14 +518,21 @@ const contrast = (a, b) => {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
 };
 
-test('an informational Inbox item shows its whole body, a Copy ID, and a 44px copy target', { skip }, async () => {
+test('an informational Inbox item shows its lead, its whole body behind Read full note, a Copy ID, and a 44px copy target', { skip }, async () => {
+  // K10 (DESIGN D4 §4.2): a substantial FYI (long body) leads with its summary and
+  // keeps the full note one tap away instead of dumping it into the queue. The
+  // note must still be readable in full, with every paragraph intact.
   for (const [width, height] of [[390, 844], [1440, 900]]) {
     const page = await mobilePage(width, height);
     await open(page, '/inbox');
-    const read = await page.evaluate(() => {
+    const read = await page.evaluate(async () => {
       const article = [...document.querySelectorAll('article.ib-item--fyi')]
         .find((a) => /How Inbox and Feed divide the work/.test(a.innerText || ''));
       if (!article) return { found: false };
+      const toggle = article.querySelector('.ib-note-toggle');
+      const before = article.querySelector('.ib-fyi-body');
+      if (toggle) toggle.click();
+      await new Promise((r) => setTimeout(r, 120));
       const body = article.querySelector('.ib-fyi-body');
       const copy = article.querySelector('button.copyid');
       const rect = copy ? copy.getBoundingClientRect() : null;
@@ -522,6 +540,9 @@ test('an informational Inbox item shows its whole body, a Copy ID, and a 44px co
       const surface = getComputedStyle(article).backgroundColor;
       return {
         found: true,
+        lead: article.querySelector('.ib-fyi-summary')?.innerText || '',
+        collapsed: !before,
+        hasToggle: Boolean(toggle),
         bodyText: body ? body.innerText : '',
         paragraphs: body ? body.innerText.split(/\n\s*\n/).filter((p) => p.trim()).length : 0,
         hasCopy: Boolean(copy),
@@ -532,8 +553,11 @@ test('an informational Inbox item shows its whole body, a Copy ID, and a 44px co
       };
     });
     assert.equal(read.found, true, `at ${width}px the informational item did not render`);
+    assert.equal(read.collapsed, true, `at ${width}px a long FYI starts collapsed`);
+    assert.equal(read.hasToggle, true, `at ${width}px a long FYI offers Read full note`);
+    assert.ok(read.lead.length > 0, `at ${width}px the FYI lead is missing`);
     assert.match(read.bodyText, /Inbox is narrower on purpose/,
-      `at ${width}px an FYI renders its summary but not its body`);
+      `at ${width}px the opened FYI note is missing its middle`);
     assert.match(read.bodyText, /Nothing in this Inbox is urgent/, `at ${width}px the last paragraph is missing`);
     assert.ok(read.paragraphs >= 3, `at ${width}px the body renders as ${read.paragraphs} paragraph(s), not 3`);
     assert.equal(read.hasCopy, true, `at ${width}px an informational item has no Copy ID control`);

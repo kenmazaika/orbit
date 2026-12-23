@@ -44,6 +44,108 @@ function relTime(iso?: string) {
 // (emphasis pairs removed, intra-word underscores preserved).
 const plain = (s?: string) => plainText(s);
 
+const tokens = (s: string) => (s.toLowerCase().match(/[a-z0-9]+/g) || []);
+
+/* One body source (DESIGN D4 §4.2).
+ *
+ * The lead a reader sees is either an authored summary or the server's derived
+ * prefix of the body. Showing that same opening again inside the expanded note is
+ * the duplication the Inbox screenshots flagged. `bodyAfterLead` returns the body
+ * minus the words the lead already carried. It compares word tokens rather than
+ * raw characters so Markdown flattening, link suffixes and a server summary cut on
+ * a sentence/word boundary still match; when the lead is not the body's opening
+ * (an authored summary that paraphrases), the body is returned untouched.
+ */
+function bodyAfterLead(item: InboxItem): string {
+  const body = plain(item.body);
+  if (!body) return '';
+  const rawSummary = plain(item.summary);
+  const lt = tokens(rawSummary.replace(/…$/, ''));
+  if (lt.length < 3) return body;
+  const bt = tokens(body);
+  let n = 0;
+  while (n < lt.length && n < bt.length && lt[n] === bt[n]) n += 1;
+  const exact = n === lt.length;
+  const truncated = /…$/.test(rawSummary);
+  const cut = !exact && (item.summary_derived === true || truncated)
+    && n >= Math.max(3, Math.ceil(lt.length * 0.6));
+  if (!exact && !cut) return body;
+  // Character index just past the last word the lead covered.
+  const re = /[A-Za-z0-9]+/g;
+  let m: RegExpExecArray | null;
+  let seen = 0;
+  let end = 0;
+  while ((m = re.exec(body))) {
+    seen += 1;
+    if (seen === n) { end = m.index + m[0].length; break; }
+  }
+  if (!end) return body;
+  const paraEnd = body.indexOf('\n\n', end);
+  const tail = body.slice(end, paraEnd === -1 ? body.length : paraEnd);
+  const next = paraEnd === -1 ? '' : body.slice(paraEnd).replace(/^\n+/, '');
+  // The rest of the lead's own paragraph is only punctuation/markdown noise:
+  // drop the whole paragraph and keep what follows.
+  if (tokens(tail).length === 0) return next.trim();
+  const rest = tail.replace(/^[\s).,:;—–-]+/, '').trim();
+  return [rest, next.trim()].filter(Boolean).join('\n\n');
+}
+
+/* Multi-item batches (DESIGN D4 §4.4, case 4): a one-line summary of what the
+ * person is being asked to review, computed from the normalized `item.items`
+ * (disposition counts when the server supplied them, else groups/optional), or
+ * from the legacy numeric `details.items` + `details.optional_items`/`groups`.
+ */
+function batchLine(item: InboxItem): string {
+  const items = item.items || [];
+  const total = Number(item.items_count ?? items.length) || 0;
+  if (!total) return '';
+  const d = item.details || {};
+  const optional = Array.isArray(d.optional_items) ? d.optional_items.length : 0;
+  if (items.length) {
+    if (items.some((i) => Boolean(i.disposition))) {
+      const c = { included: 0, excluded: 0, conditional: 0, blocked: 0 };
+      for (const i of items) {
+        const disp = i.disposition === 'excluded' || i.disposition === 'conditional' || i.disposition === 'blocked'
+          ? i.disposition : 'included';
+        c[disp] += 1;
+      }
+      const parts = [`${total} items`, `${c.included} included`, `${c.excluded} skipped`, `${c.conditional} conditional`];
+      if (c.blocked) parts.push(`${c.blocked} blocked`);
+      return parts.join(' · ');
+    }
+    const groups = new Set(items.map((i) => i.group).filter(Boolean) as string[]);
+    const parts = [`${total} items`];
+    if (groups.size > 1) parts.push(`${groups.size} groups`);
+    if (optional) parts.push(`${optional} optional`);
+    return parts.join(' · ');
+  }
+  const parts = [`${total} items`];
+  const groups = typeof d.groups === 'number' ? d.groups : 0;
+  if (groups > 1) parts.push(`${groups} groups`);
+  if (optional) parts.push(`${optional} optional`);
+  return parts.join(' · ');
+}
+
+/* What a single decision asks for, as its choice labels (free-text options are
+ * prompts for an instruction, not choices, and are left out of the line). */
+function choiceLabels(item: InboxItem): string[] {
+  const out: string[] = [];
+  for (const c of item.choices || []) {
+    const label = String(typeof c === 'string' ? c : c?.label ?? '').trim();
+    if (!label || FREE_TEXT.test(label)) continue;
+    out.push(label);
+  }
+  return out;
+}
+
+function itemStateText(it: { disposition?: string; status?: string; condition?: string; requires?: string[] }): string {
+  if (it.condition) return `Only if ${it.condition}`;
+  if (it.requires && it.requires.length) return `After ${it.requires.join(', ')}`;
+  const DISP: Record<string, string> = { included: 'Included', excluded: 'Skipped', conditional: 'Conditional', blocked: 'Blocked' };
+  const STATUS: Record<string, string> = { pending: 'Not run yet', active: 'Now', done: 'Done', failed: 'Failed', skipped: 'Skipped', not_run: 'Not run yet' };
+  return [it.disposition ? DISP[it.disposition] : '', it.status ? STATUS[it.status] : ''].filter(Boolean).join(' · ');
+}
+
 function steps(v?: string[] | string) {
   if (Array.isArray(v)) return v.map(String).filter(Boolean);
   return String(v || '').split(/\n/).map((x) => x.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean);
@@ -125,38 +227,123 @@ function refHref(item: InboxItem, ref: InboxRefView): string | null {
   }
 }
 
-function InboxRefs({ item }: { item: InboxItem }) {
+/* One reference row. `variant` only changes the visual weight — the primary
+ * document is a prominent link, the first two ordinary refs are compact one-line
+ * links, and everything else is a quiet row inside the supporting disclosure. A
+ * ref the server could not resolve is never promoted and keeps its state tag. */
+function RefRow({ item, ref, variant }: { item: InboxItem; ref: InboxRefView; variant: 'primary' | 'compact' | 'supporting' }) {
+  const href = refHref(item, ref);
+  const label = ref.label || ref.title || ref.id;
+  const cloud = ref.kind === 'file' && ref.retrieval === 'on_demand';
+  return (
+    <li key={`${ref.kind}:${ref.id}`} className={`ib-ref ib-ref--${ref.state}`}>
+      {href ? (
+        <Link className={`ib-ref-link ib-ref-${variant}`} to={href}>
+          <span className="ib-ref-label">{label}</span>
+          {cloud && (
+            <span className="ib-ref-cloud" title="Stored in the cloud — opens and retrieves automatically.">Retrieves on open</span>
+          )}
+          <span className="ib-ref-kind">{ref.kind === 'folder' ? 'folder' : ref.kind}</span>
+          <span className="ib-ref-arrow" aria-hidden="true">→</span>
+        </Link>
+      ) : (
+        <span className="ib-ref-link ib-ref-dead" aria-disabled="true">
+          <span className="ib-ref-label">{label}</span>
+          <span className="ib-ref-state">{STATE_COPY[ref.state] || 'Unavailable'}</span>
+        </span>
+      )}
+    </li>
+  );
+}
+
+/* Linked files and items (DESIGN D4 §4.3).
+ *
+ * - A ref marked `primary` is the one link that speaks for the item; every other
+ *   ref collapses behind "Supporting files (N)".
+ * - With no primary, the first two available refs are compact links and the rest
+ *   (plus anything unavailable) collapse the same way, so a six-link notification
+ *   never fills a phone screen with buttons.
+ * - `between` lets the caller place its own disclosure (the full note) between the
+ *   primary/compact links and the supporting group.
+ * - Nothing is dropped from the DOM: unavailable refs inside the disclosure keep
+ *   their quiet state tag, and the group keeps its `ib-refs` container.
+ */
+function InboxRefs({ item, between }: { item: InboxItem; between?: React.ReactNode }) {
   const refs = item.refs || [];
   if (!refs.length) return null;
+  const usable = (r: InboxRefView) => Boolean(refHref(item, r));
+  const ok = refs.filter(usable);
+  const dead = refs.filter((r) => !usable(r));
+  const declared = refs.find((r) => r.primary === true);
+  // A dead ref is never promoted: the primary falls back to the ordinary links.
+  const primary = declared && ok.includes(declared) ? declared : null;
+  const rest = ok.filter((r) => r !== primary);
+  const compact = primary ? [] : rest.slice(0, 2);
+  const overflow = primary ? rest : rest.slice(2);
+  // With no usable link at all, show the unavailable rows as they are rather than
+  // hiding the only information the item has behind a disclosure.
+  const inlineDead = !primary && rest.length === 0 ? dead : [];
+  const hidden = [...overflow, ...dead.filter((r) => !inlineDead.includes(r))];
+  const single = !primary && compact.length === 1 && hidden.length === 0;
   return (
-    <div className="ib-refs" role="group" aria-label="Linked files and items">
-      <p className="ib-refs-label">Linked</p>
-      <ul className="ib-ref-list">
-        {refs.map((ref) => {
-          const href = refHref(item, ref);
-          const label = ref.label || ref.title || ref.id;
+    <div className={`ib-refs${single ? ' ib-refs--single' : ''}`} role="group" aria-label="Linked files and items">
+      {primary ? (
+        <ul className="ib-ref-list ib-ref-list--primary">
+          <RefRow item={item} ref={primary} variant="primary" />
+        </ul>
+      ) : null}
+      {compact.length ? (
+        <ul className="ib-ref-list ib-ref-list--compact">
+          {compact.map((ref) => <RefRow key={`${ref.kind}:${ref.id}`} item={item} ref={ref} variant="compact" />)}
+        </ul>
+      ) : null}
+      {inlineDead.length ? (
+        <ul className="ib-ref-list ib-ref-list--dead">
+          {inlineDead.map((ref) => <RefRow key={`${ref.kind}:${ref.id}`} item={item} ref={ref} variant="supporting" />)}
+        </ul>
+      ) : null}
+      {between}
+      {hidden.length ? (
+        <details className="ib-ref-more">
+          <summary>Supporting files ({hidden.length})</summary>
+          <ul className="ib-ref-list ib-ref-list--more">
+            {hidden.map((ref) => <RefRow key={`${ref.kind}:${ref.id}`} item={item} ref={ref} variant="supporting" />)}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+/** Read-only batch rows (case 4): what the person is being asked to review, with
+ *  the current disposition/status when the server supplied one. Toggling happens in
+ *  Work after approval — nothing here is a control. */
+function BatchItems({ item }: { item: InboxItem }) {
+  const items = item.items || [];
+  const total = Number(item.items_count ?? items.length) || 0;
+  if (!items.length) {
+    if (!total) return null;
+    return <section><h4>Items</h4><p className="ib-batch-note">{total} items are listed in the linked packet.</p></section>;
+  }
+  return (
+    <details className="ib-items">
+      <summary>Review the {items.length} items</summary>
+      <ul className="ib-item-list">
+        {items.map((it) => {
+          const state = itemStateText(it);
           return (
-            <li key={`${ref.kind}:${ref.id}`} className={`ib-ref ib-ref--${ref.state}`}>
-              {href ? (
-                <Link className="ib-ref-link" to={href}>
-                  <span className="ib-ref-label">{label}</span>
-                  {ref.kind === 'file' && ref.retrieval === 'on_demand' && (
-                    <span className="ib-ref-cloud" title="Stored in the cloud — opens and retrieves automatically.">Retrieves on open</span>
-                  )}
-                  <span className="ib-ref-kind">{ref.kind === 'folder' ? 'folder' : ref.kind}</span>
-                  <span className="ib-ref-arrow" aria-hidden="true">→</span>
-                </Link>
-              ) : (
-                <span className="ib-ref-link ib-ref-dead" aria-disabled="true">
-                  <span className="ib-ref-label">{label}</span>
-                  <span className="ib-ref-state">{STATE_COPY[ref.state] || 'Unavailable'}</span>
-                </span>
-              )}
+            <li key={it.id} className="ib-batch-item" data-item-id={it.id}>
+              <span className="ib-batch-main">
+                <span className="ib-batch-label">{it.label}</span>
+                {it.group ? <span className="ib-batch-group">{it.group}</span> : null}
+              </span>
+              {it.detail ? <span className="ib-batch-detail">{it.detail}</span> : null}
+              {state ? <span className="ib-batch-state">{state}</span> : null}
             </li>
           );
         })}
       </ul>
-    </div>
+    </details>
   );
 }
 
@@ -164,9 +351,10 @@ function InboxRefs({ item }: { item: InboxItem }) {
 function ItemDetails({ item }: { item: InboxItem }) {
   const d = item.details || {};
   const next = steps(d.next_steps);
-  const body = plain(item.body);
+  const body = bodyAfterLead(item);
   return (
     <div className="ib-dbody">
+      <BatchItems item={item} />
       {d.why ? (<section><h4>Why this matters</h4><p>{d.why}</p></section>) : null}
       {d.goal ? (<section><h4>Goal</h4><p>{d.goal}</p></section>) : null}
       {d.effort ? (<section><h4>Effort</h4><p>{d.effort}</p></section>) : null}
@@ -320,7 +508,9 @@ export default function Inbox() {
           ...(opts.mode ? { mode: opts.mode } : {}),
           ...(opts.workflow ? { workflow: opts.workflow } : {}),
           ...(outcome === 'work' ? { choices, instruction } : {}),
-          ...(outcome === 'read' ? { instruction } : {}),
+          // Mark as read is a triage signal, never an approval: nothing but the
+          // outcome (and an optional note) is sent, so the request cannot widen scope.
+          ...(outcome === 'read' && instruction ? { instruction } : {}),
         }),
       });
       // Execute task with a server applier finishes inline (no Work). Everything
@@ -434,31 +624,62 @@ export default function Inbox() {
     );
   };
 
+  /* Informational items — the four-case hierarchy (DESIGN D4 §4.4).
+   *
+   *   short update      title · meta · the note itself (2–3 lines) · actions
+   *   sprint package    title · meta · lead · primary index link · Read full note ·
+   *                     Supporting files (N) · actions
+   *
+   * The lead is one source, never two: an authored summary is shown as the lead and
+   * the body only in the disclosure; a derived summary is the body's own opening, so
+   * a short note is shown once in full and a long one shows the lead then the
+   * remainder. `Read full note` collapses by default when the note is long (> 280
+   * chars), when it is a sprint/research package, or when there is a primary link.
+   */
   const renderFyi = (item: InboxItem) => {
     const k = keyOf(item);
     const label = (item.label || 'FYI').toUpperCase();
     const unread = item.status === 'pending' && !item.submitted_at;
-    // An FYI exists to be read. The summary is the lead line; the body is the
-    // note itself, shown in full (paragraph breaks preserved) rather than left in
-    // the API response. Without this an informational item is a headline with no
-    // way to read it — see D01.
-    const body = plain(item.body);
+    const d = item.details || {};
+    const refs = item.refs || [];
+    const full = plain(item.body);
+    const lead = plain(item.summary);
+    const authored = Boolean(lead) && item.summary_derived === false;
+    const derived = Boolean(lead) && !authored;
+    const rest = bodyAfterLead(item);
+    const isSprint = d.kind === 'sprint-completion';
+    const hasPrimary = refs.some((r) => r.primary === true && (r.state === 'ok' || !r.state));
+    const collapsed = isSprint || hasPrimary || full.length > 280;
+    const expanded = open.has(k);
+    const bodyId = `ib-full-${item.object_id || k}`;
+    const showDisclosure = collapsed && Boolean(rest);
+    const noteToggle = showDisclosure ? (
+      <div className="ib-fullnote">
+        <button type="button" className="ib-link ib-note-toggle" aria-expanded={expanded} aria-controls={bodyId}
+          aria-label={expanded ? `Hide the full note for “${item.title}”` : `Read the full note for “${item.title}”`}
+          onClick={() => toggleOpen(k)}>
+          {expanded ? 'Hide full note' : 'Read full note'}
+        </button>
+        {expanded ? <p className="ib-fyi-body" id={bodyId}>{rest}</p> : null}
+      </div>
+    ) : null;
+    // Short notes render the note itself once: derived → the body (its opening IS
+    // the lead); authored → the summary lead plus whatever the body adds.
+    const shortBody = !collapsed ? (authored ? rest : full) : '';
     return (
       <article
         className={`ib-item ib-item--fyi${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
         id={`ib-${item.object_id || k}`}
         key={k}
       >
-        <div className="ib-fyi-row">
-          <div className="ib-fyi-main">
-            <div className="ib-head">
-              {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
-              <h2 className="ib-title">{item.title}</h2>
-            </div>
-            <div className="ib-metarow">
-              <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
-              <CopyId id={item.orbit_id || item.id} kind="inbox item" />
-            </div>
+        <div className="ib-head">
+          {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
+          <h2 className="ib-title">{item.title}</h2>
+        </div>
+        <div className="ib-fyi-bar">
+          <div className="ib-metarow">
+            <p className="ib-meta">{label}{item.created_at ? ` · ${relTime(item.created_at)}` : ''}</p>
+            <CopyId id={item.orbit_id || item.id} kind="inbox item" />
           </div>
           <div className="ib-fyi-actions">
             <button type="button" className="ib-read" disabled={Boolean(busy[k])}
@@ -475,9 +696,9 @@ export default function Inbox() {
             ) : null}
           </div>
         </div>
-        {item.summary ? <p className="ib-fyi-summary">{item.summary}</p> : null}
-        {body ? <p className="ib-fyi-body">{body}</p> : null}
-        <InboxRefs item={item} />
+        {authored || (collapsed && derived) ? <p className="ib-fyi-summary">{plain(item.summary)}</p> : null}
+        {shortBody ? <p className="ib-fyi-body">{shortBody}</p> : null}
+        {refs.length ? <InboxRefs item={item} between={noteToggle} /> : noteToggle}
         {renderMenu(item)}
         {err[k] ? <p className="ib-error">{err[k]}</p> : null}
       </article>
@@ -575,7 +796,7 @@ export default function Inbox() {
           </div>
           {detailsOpen ? (
             <div className="ib-disclosure">
-              {item.summary ? <p className="ib-summary">{item.summary}</p> : null}
+              {item.summary ? <p className="ib-summary">{plain(item.summary)}</p> : null}
               {primary ? (
                 <button type="button" className="ib-btn primary" disabled={busyHere || isDenied}
                   onClick={() => act(item, primary)}>{actionText(item, primary)}</button>
@@ -626,6 +847,8 @@ export default function Inbox() {
     if (fyi) return renderFyi(item);
 
     const proposal = item.execution_proposal;
+    const batch = batchLine(item);
+    const decides = !batch ? choiceLabels(item) : [];
     return (
       <article
         className={`ib-item ib-item--action${focusItem && (item.object_id || k) === focusItem ? ' ib-item--focus' : ''}`}
@@ -636,7 +859,17 @@ export default function Inbox() {
           {unread ? <span className="ib-dot" aria-label="Unread" /> : null}
           <h2 className="ib-title">{item.title}</h2>
         </div>
-        {variant !== 'c' && item.summary ? <p className="ib-summary">{item.summary}</p> : null}
+        {variant !== 'c' && item.summary ? <p className="ib-summary">{plain(item.summary)}</p> : null}
+        {/* What the person is actually being asked: a batch's scope line
+            ("12 items · 5 groups") or a single decision's choices, so the default
+            view answers "whether I need to do anything" without opening Details. */}
+        {batch ? <p className="ib-batch" data-inbox="batch-summary">{batch}</p> : null}
+        {decides.length ? (
+          <p className="ib-decide">
+            <span className="ib-decide-micro">{"You'll decide"}</span>
+            <span className="ib-decide-text">{decides.join(' · ')}</span>
+          </p>
+        ) : null}
         {item.outcome === 'execute' && proposal?.description ? (
           <p className="ib-proposal"><span>Will do</span> {proposal.description}</p>
         ) : null}

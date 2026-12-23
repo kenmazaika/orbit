@@ -6,16 +6,19 @@
 .ib-header p{margin:0;color:var(--surface-sub,#5c5563);font-size:var(--surface-lede,.95rem);line-height:1.45}
 .ib-rule{display:block;width:var(--surface-rule-w,44px);height:var(--surface-rule-h,3px);background:var(--purple,#6D35C5);margin:14px 0 0;border-radius:2px}
 .ib-list{margin-top:6px}
-/* --- informational items: materially less space, one quiet action ---------- */
+/* --- informational items: one vertical reading column (DESIGN D4 §4.1) ------ */
+/* Title first at full width; meta + Copy ID on one line; the quiet actions sit
+ * on their own row below on a phone and right-align on the meta line when there
+ * is room. Secondary controls never take width from the title. */
 .ib-item--fyi{padding:14px 0;border-bottom:1px solid var(--surface-hairline,#efebe8)}
 .ib-item--fyi:last-child{border-bottom:0}
-.ib-fyi-row{display:flex;align-items:flex-start;gap:14px;justify-content:space-between}
-.ib-fyi-main{min-width:0}
-.ib-item--fyi .ib-title{font-family:inherit;font-size:.97rem;font-weight:600;line-height:1.4;color:#2b2730;margin:0}
-.ib-item--fyi .ib-meta{margin:3px 0 0}
-.ib-fyi-summary{margin:2px 0 0;color:#5c5563;font-size:.88rem;line-height:1.45;max-width:56ch}
+.ib-fyi-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 14px;margin-top:3px}
+.ib-fyi-bar .ib-metarow{flex:0 1 auto;min-width:0;flex-wrap:wrap}
+.ib-item--fyi .ib-title{font-family:inherit;font-size:1.02rem;font-weight:600;line-height:1.35;color:#2b2730;margin:0}
+.ib-item--fyi .ib-meta{margin:0}
+.ib-fyi-summary{margin:6px 0 0;color:#5c5563;font-size:.9rem;line-height:1.45;max-width:62ch}
 /* The note itself, not just its lead line. Paragraph breaks are kept. */
-.ib-fyi-body{margin:8px 0 0;color:#343137;font-size:.9rem;line-height:1.6;max-width:62ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.ib-fyi-body{margin:6px 0 0;color:#343137;font-size:.9rem;line-height:1.6;max-width:62ch;white-space:pre-wrap;overflow-wrap:anywhere}
 .ib-read{flex:0 0 auto;background:none;border:0;padding:4px 2px;margin-top:-2px;font:inherit;font-size:.82rem;color:#6a6373;cursor:pointer;white-space:nowrap;border-bottom:1px solid transparent}
 .ib-read:hover{color:var(--purple,#6D35C5);border-bottom-color:currentColor}
 .ib-read:disabled{opacity:.5;cursor:default}
@@ -58,8 +61,13 @@
 .ib-item--action:last-child{border-bottom:0}
 .ib-head{display:flex;gap:10px;align-items:baseline}
 .ib-dot{width:7px;height:7px;border-radius:50%;background:var(--purple,#6D35C5);flex:0 0 auto;transform:translateY(-3px)}
-.ib-title{font-family:var(--serif,Georgia,serif);font-size:var(--surface-title,1.16rem);font-weight:700;line-height:1.35;margin:0;overflow-wrap:anywhere}
+.ib-title{font-family:var(--serif,Georgia,serif);font-size:var(--surface-title,1.16rem);font-weight:700;line-height:1.35;margin:0;flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
 .ib-summary{margin:8px 0 0;line-height:1.55;color:var(--surface-body,#3a353f);font-size:.95rem;overflow-wrap:anywhere}
+/* What the person is being asked — one line, no badge, no card. */
+.ib-batch{margin:8px 0 0;font-family:'IBM Plex Mono',monospace;font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;color:#5c5563}
+.ib-decide{display:flex;gap:10px;align-items:baseline;margin:8px 0 0;font-size:.9rem;line-height:1.45;color:#3a353f;max-width:62ch}
+.ib-decide-micro{font-family:'IBM Plex Mono',monospace;font-size:.58rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394;flex:0 0 auto}
+.ib-decide-text{min-width:0;overflow-wrap:anywhere}
 .ib-meta{margin:10px 0 0;font-family:'IBM Plex Mono',monospace;font-size:var(--surface-meta-size,.63rem);letter-spacing:.1em;color:var(--surface-meta,#6b6376);text-transform:uppercase}
 .ib-proposal{margin:10px 0 0;font-size:.88rem;line-height:1.5;color:#3a353f;background:#faf8fd;border-left:2px solid #d9c9f2;padding:7px 11px}
 .ib-proposal span{font-family:'IBM Plex Mono',monospace;font-size:.6rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394;margin-right:7px}
@@ -79,6 +87,7 @@
 .ib-menu-btn{list-style:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:7px;color:#6a6373;font-size:1rem;letter-spacing:.05em;user-select:none}
 .ib-menu-btn::-webkit-details-marker{display:none}
 .ib-menu[open] .ib-menu-btn,.ib-menu-btn:hover{background:#f6f3f9;color:var(--purple,#6D35C5)}
+.ib-menu:not([open]) .ib-menu-body{display:none}
 .ib-menu-body{position:absolute;right:0;top:48px;z-index:20;min-width:210px;background:#fff;border:1px solid #e3dde9;border-radius:9px;box-shadow:0 8px 28px rgba(35,25,55,.12);padding:6px;display:flex;flex-direction:column}
 .ib-menu-item{background:none;border:0;text-align:left;padding:10px 12px;font:inherit;font-size:.88rem;color:#2b2730;border-radius:6px;cursor:pointer}
 .ib-menu-item:hover{background:#f7f4fb}
@@ -127,41 +136,106 @@
   .ib-header h1{font-size:var(--surface-display-sm,2rem)}
   .ib-btn{font-size:.88rem;padding:0 14px}
   .ib-actions--bar .ib-btn.primary{flex:1 1 auto}
-  .ib-fyi-row{gap:10px}
-  .ib-fyi-summary{font-size:.86rem}
+  .ib-fyi-summary{font-size:.88rem}
   .ib-menu-body{min-width:190px}
 }
 
 @media (max-width: 759px) {
   .ib-dtoggle, .ib-read, .ib-menu-btn { min-height: 44px; }
   .ib-read{display:inline-flex;align-items:center}
+  .ib-fyi-bar{flex-direction:column;align-items:flex-start;gap:0}
+  .ib-fyi-actions{width:100%;justify-content:flex-start;gap:18px;margin-top:2px}
+  .ib-menu-item{min-height:44px}
+}
+
+@media (min-width: 760px) {
+  /* On a wide screen the quiet FYI actions share the meta baseline, right-aligned,
+     with the title still owning the full column above them. */
+  .ib-fyi-actions{justify-content:flex-end}
 }
 
 @media (max-width: 1023px) {
   .ib-view-btn { min-height: 44px; }
 }
 
-/* --- internal references (G08): file / folder / artifact / work links ------- */
+/* --- internal references: primary link + supporting disclosure (D4 §4.3) --- */
 /* Rendered from the server-resolved refs (not raw HTML, not stored URLs).
- * They look like links, never like the external `details.links` anchors: a
- * bordered pill with the label, a small kind tag, and an arrow. Unavailable
- * targets keep the label plus a quiet state tag and are not clickable. */
+ * The primary ref (a sprint index or review document) is the one prominent link;
+ * with no primary the first two available refs are compact underlined links. Every
+ * other ref — and every ref whose target is gone — sits behind "Supporting files
+ * (N)" so a large link set never becomes a wall of buttons. Unavailable targets
+ * keep the label plus a quiet state tag and are not clickable. */
 .ib-refs{margin:12px 0 0}
-.ib-refs-label{font-family:'IBM Plex Mono',monospace;font-size:.58rem;letter-spacing:.11em;text-transform:uppercase;color:#8b8394;margin:0 0 6px}
-.ib-ref-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;align-items:flex-start}
+.ib-ref-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;align-items:flex-start}
+.ib-ref-list--compact{gap:0}
 .ib-ref{max-width:100%;min-width:0}
-.ib-ref-link{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 13px;max-width:100%;box-sizing:border-box;
-  border:1px solid #d8ccef;background:#faf7fd;border-radius:8px;color:#4a2a86;text-decoration:none;
-  font:inherit;font-size:.9rem;font-weight:600;line-height:1.25}
-.ib-ref-link:hover{border-color:var(--purple,#6D35C5);background:#f4eeff}
+.ib-ref-link{display:inline-flex;align-items:center;gap:8px;max-width:100%;box-sizing:border-box;
+  font:inherit;text-decoration:none}
+.ib-ref-primary{min-height:44px;padding:0 14px;border:1px solid #d8ccef;background:#f7f3fe;border-radius:10px;
+  color:#4a2a86;font-size:.92rem;font-weight:600;line-height:1.3}
+.ib-ref-primary:hover{border-color:var(--purple,#6D35C5);background:#efe7fc}
+.ib-ref-compact{min-height:36px;padding:0;color:var(--purple,#6D35C5);font-size:.9rem;font-weight:600;
+  text-decoration:underline;text-underline-offset:3px;line-height:1.3}
+.ib-ref-compact:hover{text-decoration-thickness:2px}
+.ib-ref-supporting{min-height:40px;padding:0 11px;border:1px solid #e6e0ee;background:none;border-radius:7px;
+  color:#4a2a86;font-size:.85rem;font-weight:500;line-height:1.25}
+.ib-ref-supporting:hover{border-color:var(--purple,#6D35C5);background:#f7f3fe}
 .ib-ref-link:focus-visible{outline:2px solid var(--purple,#6D35C5);outline-offset:2px}
-.ib-ref-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ib-ref-label{min-width:0;overflow-wrap:anywhere}
+.ib-ref-primary .ib-ref-label,.ib-ref-compact .ib-ref-label{white-space:normal;overflow:visible}
 .ib-ref-kind{flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.55rem;letter-spacing:.09em;text-transform:uppercase;color:#8b8394;font-weight:500}
 .ib-ref-arrow{flex:0 0 auto;color:var(--purple,#6D35C5);font-size:.9rem}
-.ib-ref-dead{border-style:dashed;border-color:#e0dae4;background:#f8f6f9;color:#6b6376;font-weight:500}
+.ib-ref-cloud{flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.55rem;letter-spacing:.08em;text-transform:uppercase;
+  color:#6b6376;background:#f4f1f8;border-radius:5px;padding:3px 6px}
+.ib-ref-dead{border-style:dashed;border-color:#e0dae4;background:#f8f6f9;color:#6b6376;font-weight:500;
+  min-height:40px;padding:0 11px;border:1px dashed #e0dae4;border-radius:7px;font-size:.85rem}
+.ib-ref-dead .ib-ref-label{white-space:normal;overflow:visible;text-decoration:none}
+.ib-ref-list--dead .ib-ref-dead:first-child{margin-top:0}
 .ib-ref-dead:hover{border-color:#e0dae4;background:#f8f6f9}
 .ib-ref-state{flex:0 0 auto;font-family:'IBM Plex Mono',monospace;font-size:.55rem;letter-spacing:.09em;text-transform:uppercase;color:#a3271f}
+.ib-refs--single .ib-ref-compact{color:#4a2a86;text-decoration:none}
+.ib-ref-more{margin-top:6px;max-width:100%}
+.ib-ref-more summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:44px;
+  font-size:.82rem;color:#5c5563}
+.ib-ref-more summary::-webkit-details-marker{display:none}
+.ib-ref-more summary::before{content:'▸';font-size:.7rem;color:#8b8394}
+.ib-ref-more[open] summary::before{content:'▾'}
+.ib-ref-more summary:hover{color:var(--purple,#6D35C5)}
+.ib-ref-list--more{margin-top:2px;gap:6px}
+.ib-fyi-summary + .ib-refs,.ib-refs--single{margin-top:8px}
+
+/* The full note disclosure (case 2 progressive disclosure). */
+.ib-fullnote{border-top:1px solid #f3eff6;padding-top:2px}
+.ib-note-toggle{display:inline-flex;align-items:center;min-height:44px;text-decoration:none;color:#5c5563;gap:6px}
+.ib-note-toggle::before{content:'▸';font-size:.7rem;color:#8b8394}
+.ib-note-toggle[aria-expanded="true"]::before{content:'▾'}
+.ib-note-toggle:hover{color:var(--purple,#6D35C5);text-decoration:none}
+.ib-fullnote .ib-fyi-body{margin-top:0}
+
+/* Batch item rows inside Details (read-only). */
+.ib-items{margin-top:10px}
+.ib-items summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:44px;
+  font-size:.86rem;font-weight:600;color:#4a2a86}
+.ib-items summary::-webkit-details-marker{display:none}
+.ib-items summary::before{content:'▸';font-size:.7rem;color:#8b8394}
+.ib-items[open] summary::before{content:'▾'}
+.ib-item-list{list-style:none;margin:2px 0 0;padding:0}
+.ib-batch-item{display:flex;flex-direction:column;gap:2px;padding:8px 0;border-top:1px solid #f1edf5;font-size:.86rem;line-height:1.45}
+.ib-batch-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.ib-batch-label{color:#2b2730;font-weight:500;overflow-wrap:anywhere}
+.ib-batch-group{font-family:'IBM Plex Mono',monospace;font-size:.54rem;letter-spacing:.09em;text-transform:uppercase;color:#8b8394}
+.ib-batch-detail{color:#5c5563;font-size:.82rem;overflow-wrap:anywhere}
+.ib-batch-state{font-size:.76rem;color:#4a2a86}
+.ib-batch-note{margin:6px 0 0;font-size:.86rem;color:#5c5563}
+
 .ib-item--focus{background:#fbf8ff;box-shadow:-14px 0 0 #fbf8ff,14px 0 0 #fbf8ff}
 @media (max-width:430px){
-  .ib-ref-link{padding:0 11px;font-size:.87rem}
+  .ib-ref-primary{padding:0 12px;font-size:.9rem}
+  .ib-ref-compact{font-size:.88rem}
+}
+@media (max-width:759px){
+  /* Every ref target stays a full touch target on a phone. */
+  .ib-ref-compact,.ib-ref-supporting,.ib-ref-dead{min-height:44px}
+  .ib-ref-compact{padding:0}
+  .ib-ref-supporting,.ib-ref-dead{padding:0 11px}
 }

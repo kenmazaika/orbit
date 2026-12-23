@@ -61,7 +61,7 @@ type DeliverTo = { kind: 'artifact' | 'session'; mode?: 'new' | 'existing' | 'se
 type WorkDestination = { kind: 'artifact' | 'session'; mode?: string; artifact_id?: string; title?: string; label: string };
 type WorkPlan = {
   id: string; revision: number; goal: string; rationale?: string; status: string; steps: WorkStep[];
-  skill?: string | null; deliverTo?: DeliverTo | null; createdAt?: string;
+  skill?: string | null; deliverTo?: DeliverTo | null; defaultAction?: boolean; createdAt?: string;
 };
 type WorkInteraction = {
   id: string; type: string; prompt: string; context?: string; state: string;
@@ -124,6 +124,7 @@ type DraftOptions = {
   destinations?: WorkDestination[];
   default: string | null;
   defaultDeliverTo?: DeliverTo | null;
+  planSkillAvailable?: boolean;
   briefRevision: number;
   draft: WorkDraft | null;
   draftError: { code: string; message?: string } | null;
@@ -703,6 +704,8 @@ type PlanPick = {
   destinations: WorkDestination[];
   skill: string;
   deliverTo: string;
+  defaultAction: boolean;
+  skillObsolete?: boolean;
   onPick: (patch: { skill?: string; deliver_to?: DeliverTo }) => void;
 };
 
@@ -720,6 +723,13 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
   const first = steps.find((s) => s.status !== 'done');
   const skills = picks?.skills || [];
   const destinations = picks?.destinations || [];
+  const declaredSkill = plan.skill && !picks?.skillObsolete ? plan.skill : null;
+  const skillOptions: WorkflowOption[] = skills.length
+    ? skills
+    : (declaredSkill ? [{ skill: declaredSkill, label: declaredSkill } as WorkflowOption] : []);
+  const showSkill = skillOptions.length > 0;
+  const showDest = destinations.length > 0;
+  const defaultAction = picks ? picks.defaultAction : plan.defaultAction === true;
   // The one line that says what happens if the person does nothing: it is the
   // difference between a plan that reads well and a plan someone can act on.
   const nextLine = canAccept
@@ -767,23 +777,29 @@ function PlanCard({ plan, onAccept, onChange, busy, canAccept, workState, picks 
 
     {canAccept && <div className="plan-approve" data-plan="approval">
       {/* Controls live only here — while the plan is proposed. Ordinary Explore
-          turns never show workflow or destination configuration. */}
-      {(skills.length > 0 || destinations.length > 0) && <div className="plan-picks">
-        {skills.length > 0 && <label className="plan-pick">
+          turns never show workflow or destination configuration, and an ordinary
+          guided plan (default action) shows neither picker nor a made-up default. */}
+      {(showSkill || showDest) ? <div className="plan-picks">
+        {showSkill && <label className="plan-pick">
           <span>Skill</span>
           <select className="plan-select" data-plan="skill" value={picks?.skill || ''} disabled={busy}
             onChange={(e) => picks?.onPick({ skill: e.target.value })} aria-label="Drafting skill">
-            {skills.map((w) => <option key={w.skill} value={w.skill}>{w.label || w.skill}</option>)}
+            {skillOptions.map((w) => <option key={w.skill} value={w.skill}>{w.label || w.skill}</option>)}
           </select>
         </label>}
-        {destinations.length > 0 && <label className="plan-pick">
+        {showDest && <label className="plan-pick">
           <span>Deliver to</span>
           <select className="plan-select" data-plan="deliver-to" value={picks?.deliverTo || ''} disabled={busy}
             onChange={(e) => picks?.onPick({ deliver_to: parseDestination(e.target.value) })} aria-label="Deliver to">
             {destinations.map((d) => <option key={destinationKey(d)} value={destinationKey(d)}>{d.label}</option>)}
           </select>
         </label>}
-      </div>}
+      </div> : (defaultAction && <p className="plan-default-action" data-plan="default-action">
+        Runs with your agent's default capabilities — no specialized skill, no Artifact.
+      </p>)}
+      {picks?.skillObsolete && <p className="plan-note" data-plan="skill-obsolete">
+        That workflow is no longer installed. Running with your agent's default capabilities.
+      </p>}
       <div className="plan-approve-actions">
         <button type="button" className="primary" onClick={onAccept} disabled={busy}>Approve &amp; start</button>
         <button type="button" className="ghost" onClick={onChange} disabled={busy}>Change approach</button>
@@ -1060,8 +1076,21 @@ export default function WorkThread() {
   const planSkills = planOptions?.skills || planOptions?.eligible || [];
   const planDestinations = planOptions?.destinations || [];
   React.useEffect(() => { setPick({}); }, [s?.currentPlan?.id]);
-  const chosenSkill = pick.skill || s?.currentPlan?.skill || planOptions?.default || '';
-  const chosenDeliverTo = pick.deliver_to ?? s?.currentPlan?.deliverTo ?? planOptions?.defaultDeliverTo ?? { kind: 'artifact' as const, mode: 'new' as const };
+  const exploreMode = s?.work?.mode === 'explore';
+  // A stored skill no longer in the installed catalog is treated as no skill.
+  const planSkillObsolete = Boolean(s?.currentPlan?.skill) && planOptions?.planSkillAvailable === false;
+  const declaredSkill = s?.currentPlan?.skill && !planSkillObsolete ? s.currentPlan.skill : null;
+  const declaredDeliverTo = s?.currentPlan?.deliverTo || null;
+  // Ordinary (non-explore) execution: a plan that declares neither a skill nor a
+  // destination runs with the agent's default capabilities and creates no Artifact.
+  const planDefaultAction = !exploreMode && !declaredSkill && !declaredDeliverTo;
+  // Show the plan's declared choice or an explicit human pick — never the old
+  // /draft fallback (a drafting skill + Orbit Artifact) that coerced ordinary
+  // guided plans into a writing workflow.
+  const chosenSkill = pick.skill ?? declaredSkill
+    ?? (exploreMode ? (planOptions?.default || '') : '');
+  const chosenDeliverTo = pick.deliver_to ?? declaredDeliverTo
+    ?? (exploreMode ? (planOptions?.defaultDeliverTo ?? { kind: 'artifact' as const, mode: 'new' as const }) : null);
   const activeStatus = s?.activeAction?.status || '';
   const running = ['claimed', 'working', 'needs_input'].includes(activeStatus);
   const queued = activeStatus === 'pending';
@@ -1187,14 +1216,17 @@ export default function WorkThread() {
     if (busy || !s?.currentPlan) return;
     setBusy(true); setNotice('');
     try {
+      const body: any = {
+        planId: s.currentPlan.id,
+        idempotencyKey: crypto.randomUUID(),
+      };
+      // Only an explicit human picker change is sent as an override; an ordinary
+      // default plan posts neither skill nor deliver_to (DESIGN D2 §2.3).
+      if (pick.skill !== undefined) body.skill = pick.skill;
+      if (pick.deliver_to !== undefined) body.deliver_to = pick.deliver_to;
       await api(`/work/${encodeURIComponent(id)}/plan/accept`, {
         method: 'POST',
-        body: JSON.stringify({
-          planId: s.currentPlan.id,
-          ...(chosenSkill ? { skill: chosenSkill } : {}),
-          ...(chosenDeliverTo ? { deliver_to: chosenDeliverTo } : {}),
-          idempotencyKey: crypto.randomUUID(),
-        }),
+        body: JSON.stringify(body),
       });
       refresh();
     } catch (e: any) { setNotice(`Could not accept: ${e.message}`); } finally { setBusy(false); }
@@ -1306,6 +1338,8 @@ export default function WorkThread() {
     destinations: planDestinations,
     skill: chosenSkill,
     deliverTo: destinationValue(chosenDeliverTo),
+    defaultAction: planDefaultAction,
+    skillObsolete: planSkillObsolete,
     onPick: pickPlan,
   };
   const lastActionFailure = !running && !queued && !retrying && s.lastAction && (

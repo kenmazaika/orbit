@@ -460,8 +460,10 @@ async function saveBrief(db: Db, principal: Principal, session: any, brief: any)
   return { id, objectId: id, revision, content, createdAt: at };
 }
 
-function planView(row: any) {
+function planView(row: any, mode = 'guided') {
   const d = parse(row.data_json, {});
+  const skill = d.skill || null;
+  const deliverTo = normalizeDeliverTo(d.deliver_to);
   return {
     id: row.external_id || row.id,
     objectId: row.id,
@@ -470,8 +472,12 @@ function planView(row: any) {
     rationale: d.rationale || '',
     status: d.status || 'proposed',
     steps: Array.isArray(d.steps) ? d.steps : [],
-    skill: d.skill || null,
-    deliverTo: normalizeDeliverTo(d.deliver_to),
+    skill,
+    deliverTo,
+    // Derived, never stored (DESIGN D2 §2.1): an ordinary guided plan that
+    // declares neither a specialized skill nor a delivery destination runs with
+    // the agent's normal capabilities and produces no Artifact.
+    defaultAction: mode !== 'explore' && !skill && !deliverTo,
     createdAt: row.created_at,
   };
 }
@@ -594,7 +600,7 @@ export async function patchWorkPlan(db: Db, principal: Principal, id: string, in
     VALUES (?, ?, ?, 'work.plan_selections', ?, ?, ?)`,
     uuid(), principal.workspaceId, row.id, principal.id,
     JSON.stringify({ plan_id: plan.external_id || plan.id, skill: next.skill || null, deliver_to: next.deliver_to || null }), nowIso());
-  return { ok: true, plan: planView({ ...plan, data_json: JSON.stringify(next) }) };
+  return { ok: true, plan: planView({ ...plan, data_json: JSON.stringify(next) }, modeOf(session)) };
 }
 
 function interactionView(row: any) {
@@ -1077,7 +1083,8 @@ export async function getWork(db: Db, principal: Principal, id: string) {
   if (settled) row = { ...row, data_json: JSON.stringify(settled), updated_at: settled.last_activity };
   const session = hydrate(row);
   const messages = (await messageRows(db, principal, row.id)).map(messageView);
-  const plans = (await planRows(db, principal, row.id)).map(planView);
+  const planMode = modeOf(session);
+  const plans = (await planRows(db, principal, row.id)).map((p: any) => planView(p, planMode));
   const interactions = (await interactionRows(db, principal, row.id)).map(interactionView);
   // The detail and the index must agree about delivered work vs. a required
   // decision, so both derive it from the same stored result and open cards.
@@ -1301,7 +1308,15 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
     }
     accepted.deliver_to = wanted;
   }
-  const acceptedSkill = clean(accepted.skill || '', 120).trim() || null;
+  // A stored plan may name a skill the catalog no longer installs (legacy). It is
+  // never carried onto the action: an uninstalled skill is treated as no skill,
+  // so ordinary execution runs with the agent's normal capabilities (§2.7).
+  let acceptedSkill = clean(accepted.skill || '', 120).trim() || null;
+  if (acceptedSkill) {
+    const found = await resolveWorkflow(db, principal, acceptedSkill, 'artifact');
+    if (found) acceptedSkill = found.skill;
+    else { acceptedSkill = null; accepted.skill = null; }
+  }
   const acceptedDeliverTo = normalizeDeliverTo(accepted.deliver_to);
 
   // Accepting a revision retires the acceptance it replaces. A cover revision is
@@ -1335,10 +1350,10 @@ export async function acceptWorkPlan(db: Db, principal: Principal, id: string, i
       title: session.title,
     });
   }
-  // For an Explore plan the drafting skill is the one chosen on the plan — never
-  // the session's explore workflow, which is not an authoring skill. Passing null
-  // (rather than undefined) stops createAction from inheriting it.
-  const actionWorkflow = isExplorePlan ? (acceptedSkill || null) : (acceptedSkill || undefined);
+  // The accepted skill is the only thing that may put a workflow on the action.
+  // A default ordinary plan (no skill) passes null so createAction never inherits
+  // a transcript/legacy workflow and the agent runs with its normal capabilities.
+  const actionWorkflow = acceptedSkill || null;
   const actionId = await createAction(db, principal, session, 'execute', actionInput,
     String(input?.idempotencyKey || `accept:${plan.id}`),
     actionWorkflow);
@@ -1598,33 +1613,54 @@ export async function draftOptions(db: Db, principal: Principal, id: string) {
   if (!row) return null;
   const session = hydrate(row) as any;
   const state = String(session.data.state || '');
+  const mode = modeOf(session);
+  // Ordinary execution (guided, or execute) has no authoring-skill picker and no
+  // destination picker: it runs with the agent's normal capabilities and creates
+  // no Artifact (DESIGN D2 §2.2). Only Explore — or a plan that explicitly
+  // declared a skill/destination — exposes the picker contents.
+  const explore = mode === 'explore';
   const brief = await currentBrief(db, principal, session);
   const catalog = await listWorkflows(db, principal, 'artifact');
-  const eligible = catalog.workflows;
+  const allSkills = catalog.workflows;
+  const eligible = explore ? allSkills : [];
   const plans = await planRows(db, principal, row.id);
   const latestPlanRow = plans.length ? plans[plans.length - 1] : null;
-  const latestPlan = latestPlanRow ? planView(latestPlanRow) : null;
-  const proposedSkill = latestPlan?.status === 'proposed' && latestPlan.skill && eligible.some((w: any) => w.skill === latestPlan.skill)
+  const latestPlan = latestPlanRow ? planView(latestPlanRow, mode) : null;
+  const declaredSkill = latestPlan?.status === 'proposed' && latestPlan.skill
+    && allSkills.some((w: any) => w.skill === latestPlan.skill)
     ? latestPlan.skill : null;
-  const defaultSkill = proposedSkill
-    || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL) ? DRAFT_DEFAULT_SKILL : (eligible[0]?.skill || null));
+  // A stored plan whose skill is no longer installed is presented as the default
+  // action (with a notice in the UI); it is never sent back on accept.
+  const planSkillAvailable = !latestPlan?.skill || allSkills.some((w: any) => w.skill === latestPlan.skill);
+  // An obsolete skill is presented as the default action, never as a choice.
+  if (latestPlan && !planSkillAvailable) latestPlan.defaultAction = true;
+  const defaultSkill = explore
+    ? (declaredSkill
+      || (eligible.some((w: any) => w.skill === DRAFT_DEFAULT_SKILL) ? DRAFT_DEFAULT_SKILL : (eligible[0]?.skill || null)))
+    : (declaredSkill || null);
   const draft = session.data.draft && typeof session.data.draft === 'object' ? session.data.draft : null;
   const proposals = latestPlan?.status === 'proposed' ? latestPlan : null;
-  const defaultDeliverTo = normalizeDeliverTo(draft?.deliver_to)
-    || normalizeDeliverTo(session.data.deliver_to)
-    || (proposals?.deliverTo || null)
-    || { kind: 'artifact' as const, mode: 'new' as const };
+  const defaultDeliverTo = explore
+    ? (normalizeDeliverTo(draft?.deliver_to)
+      || normalizeDeliverTo(session.data.deliver_to)
+      || (proposals?.deliverTo || null)
+      || { kind: 'artifact' as const, mode: 'new' as const })
+    : (proposals?.deliverTo || null);
+  const showDestinations = explore || Boolean(proposals?.deliverTo);
   // Destination picker: the current session, a new Orbit artifact, or an existing
   // artifact in this workspace. Built from real rows, not a hardcoded list.
-  const artifacts = (await listObjects(db, principal, { kind: 'orbit.artifact', limit: 50 })).objects || [];
-  const destinations: any[] = [
-    { kind: 'session', mode: 'session', label: 'This Work session' },
-    { kind: 'artifact', mode: 'new', label: 'Orbit Artifact (new)' },
-    ...artifacts.map((a: any) => ({
-      kind: 'artifact', mode: 'existing', artifact_id: a.externalId || a.id,
-      title: a.title, label: a.title || 'Untitled artifact',
-    })),
-  ];
+  const destinations: any[] = [];
+  if (showDestinations) {
+    const artifacts = (await listObjects(db, principal, { kind: 'orbit.artifact', limit: 50 })).objects || [];
+    destinations.push(
+      { kind: 'session', mode: 'session', label: 'This Work session' },
+      { kind: 'artifact', mode: 'new', label: 'Orbit Artifact (new)' },
+      ...artifacts.map((a: any) => ({
+        kind: 'artifact', mode: 'existing', artifact_id: a.externalId || a.id,
+        title: a.title, label: a.title || 'Untitled artifact',
+      })),
+    );
+  }
   const actions = await actionsFor(db, principal, row.id);
   const busy = actions.find((a: any) => ACTIVE_ACTION.includes(String(a.status)) && actionViable(a)) || null;
   // One blocker at a time, in the order the person would hit it. The pane renders
@@ -1633,7 +1669,7 @@ export async function draftOptions(db: Db, principal: Principal, id: string) {
   let blocker: string | null = null;
   if (state === 'cancelled') blocker = 'cancelled';
   else if (state === 'completed') blocker = draft?.artifact_id ? 'already_created' : 'already_closed';
-  else if (modeOf(session) !== 'explore') blocker = 'not_explore';
+  else if (!explore) blocker = 'not_explore';
   else if (!brief) blocker = 'brief_required';
   else if (!eligible.length) blocker = 'no_authoring_skill';
   else if (busy) blocker = 'busy';
@@ -1647,6 +1683,7 @@ export async function draftOptions(db: Db, principal: Principal, id: string) {
     destinations,
     default: defaultSkill,
     defaultDeliverTo,
+    planSkillAvailable,
     plan: proposals,
     brief,
     briefRevision: brief?.revision || 0,
@@ -1678,7 +1715,7 @@ export async function startDraft(db: Db, principal: Principal, id: string, input
   const eligible = catalog.workflows;
   if (!eligible.length) return { error: 'no_authoring_skill' as const, eligible: [] };
   const plans = await planRows(db, principal, row.id);
-  const latestPlan = plans.length ? planView(plans[plans.length - 1]) : null;
+  const latestPlan = plans.length ? planView(plans[plans.length - 1], modeOf(session)) : null;
   const proposedSkill = latestPlan?.status === 'proposed' ? latestPlan.skill : null;
   const requested = clean(input?.workflow || '', 120).trim();
   const skill = requested || (proposedSkill && eligible.some((w: any) => w.skill === proposedSkill) ? proposedSkill : null)

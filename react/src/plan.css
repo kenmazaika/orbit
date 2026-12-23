@@ -129,6 +129,13 @@
   background: #fff; border: 1px solid #d8d2dd; border-radius: 8px;
   padding: 7px 9px; text-overflow: ellipsis;
 }
+/* Ordinary guided plans carry no picker: one quiet line names the default path. */
+.plan-default-action {
+  margin: 0 0 11px; font-size: .82rem; line-height: 1.45; color: #5d5651;
+}
+.plan-note {
+  margin: 0 0 11px; font-size: .78rem; line-height: 1.4; color: #8a5a00;
+}
 .plan-approve-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
 .plan-approve-actions .primary {
   flex: 1 1 100%; width: 100%; min-height: 46px;

@@ -23,7 +23,7 @@ function Header() {
   return <header className="wf-head">
     <p className="wf-kicker">Orbit</p>
     <h1>Workflows</h1>
-    <p className="wf-lede">Four optional ways for your agent to work proactively. Read what lands in Feed; act on what lands in Inbox.</p>
+    <p className="wf-lede">Recurring work your agent runs on its own schedule. Your Daily Report lives under Daily report in the menu.</p>
     <Link className="wf-primary" to="/workflows/guide">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
         <path d="M12 5v14M5 12h14" />
@@ -66,7 +66,7 @@ export default function Workflows() {
 
       {workflows.length === 0 ? <div className="wf-empty compact">
         <b>Nothing running yet.</b>
-        <span>Choose a workflow below to give your agent recurring work. Anything you scheduled yourself keeps running.</span>
+        <span>Anything you scheduled yourself keeps running. Your Daily Report is set up from Daily report, not here.</span>
       </div> : <div className="wf-mine-list">
         {workflows.map((inst) => {
           const next = inst.status === 'active' && inst.nextRunAt
@@ -93,10 +93,10 @@ export default function Workflows() {
     <section className="wf-sec" aria-labelledby="wf-ready">
       <div className="wf-sec-head">
         <h2 id="wf-ready">Ready to use</h2>
-        <span className="wf-sec-note">All four are optional</span>
+        {discover.length > 0 && <span className="wf-sec-note">Optional</span>}
       </div>
 
-      <nav className="wf-ready" aria-label="Ready to use workflows">
+      {discover.length > 0 ? <nav className="wf-ready" aria-label="Ready to use workflows">
         {discover.map((d) => <Link className="wf-ready-row" key={d.definitionId} to={`/workflows/${d.definitionId}`}>
           <WorkflowMark className="wf-ready-mark" />
           <span className="wf-ready-body">
@@ -105,7 +105,10 @@ export default function Workflows() {
           </span>
           <Chevron />
         </Link>)}
-      </nav>
+      </nav> : <div className="wf-empty compact">
+        <b>No pre-built workflows right now.</b>
+        <span>To watch numbers every day, use Daily report. To put something of your own on a schedule, use Create a workflow above.</span>
+      </div>}
 
       {connected.length === 0 && <p className="wf-note wf-ready-note">
         No agent is checking in right now. You can browse the workflows, but setup needs a connected agent.

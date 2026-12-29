@@ -60,67 +60,17 @@ export type WorkflowDefinition = {
   example?: string;
 };
 
-// Product copy for the four shipped workflows. This is discovery copy, not the
-// skill catalog: `obj_workflows` remains the synchronized truth about what the
-// agent has installed. Workstream A owns the skill packages themselves.
-export const WORKFLOW_CATALOG: WorkflowDefinition[] = [
-  {
-    definitionId: 'wfdef_personal-strategist',
-    skill: 'personal-strategist',
-    label: 'Personal Strategist',
-    summary: 'A fresh perspective on what matters to you — insight that could change how you think about your goals, including the ones you have been neglecting.',
-    defaultFrequency: 'daily',
-    defaultTime: '07:30',
-    defaultWeekday: 1,
-    destination: 'feed',
-    resultKind: 'other',
-    runtimeWorkflow: 'explore',
-    outcome: 'An insight in your private Feed, grounded in what you are trying to accomplish. No decision required.',
-    example: '“Imagine discovering an overlooked way to grow your audience, backed by research you did not have to do yourself.”',
-  },
-  {
-    definitionId: 'wfdef_curiosity-loop',
-    skill: 'curiosity-loop',
-    label: 'Curiosity',
-    summary: 'Inspiration from outside your bubble — concrete examples from other fields that share something with your own ambitions.',
-    defaultFrequency: 'daily',
-    defaultTime: '08:00',
-    defaultWeekday: 1,
-    destination: 'feed',
-    resultKind: 'other',
-    runtimeWorkflow: 'explore',
-    outcome: 'A short discovery with real examples and links, in your private Feed. No decision required.',
-    example: '“Writing a tech blog? Here is how an independent zine turned readers into contributors.”',
-  },
-  {
-    definitionId: 'wfdef_quick-wins',
-    skill: 'quick-wins',
-    label: 'Quick Wins',
-    summary: 'Opportunities you wouldn’t have thought of, with as much of the work as possible already underway.',
-    defaultFrequency: 'daily',
-    defaultTime: '09:00',
-    defaultWeekday: 1,
-    destination: 'inbox',
-    resultKind: 'other',
-    runtimeWorkflow: 'explore',
-    outcome: 'An opportunity in Inbox explaining what is ready and what remains for you. Move it to Work to continue.',
-    example: '“An interested early user hit a real onboarding failure. Your agent investigated it and prepared a follow-up for when the product is ready.”',
-  },
-  {
-    definitionId: 'wfdef_papercut-finder',
-    skill: 'papercut-finder',
-    label: 'Papercuts',
-    summary: 'Make working with your agent a little better every week — recurring friction, traced to its root cause.',
-    defaultFrequency: 'weekly',
-    defaultTime: '09:00',
-    defaultWeekday: 1,
-    destination: 'inbox',
-    resultKind: 'other',
-    runtimeWorkflow: 'explore',
-    outcome: 'A focused fix for one recurring problem in Inbox, with the evidence behind it. Move it to Work when you want it fixed.',
-    example: '“A missing command has forced the agent to recover across six separate sessions. One environment fix removes the whole pattern.”',
-  },
-];
+// The shipped workflow catalog is deliberately empty for new installations.
+//
+// Orbit's former proactive content workflows are retired and must never be
+// provisioned by a fresh install, an onboarding message or a starter Inbox item.
+// What replaces them is the Daily Report + tracked metrics experience, which is
+// a product capability, not a scheduled workflow.
+//
+// The definition shape and the generic workflow-installation machinery stay:
+// `obj_workflows` remains the synchronized truth about what the agent has
+// installed, and a future curated workflow can be added here as one entry.
+export const WORKFLOW_CATALOG: WorkflowDefinition[] = [];
 
 export function findDefinition(definitionId: string): WorkflowDefinition | null {
   return WORKFLOW_CATALOG.find((d) => d.definitionId === definitionId) || null;
@@ -156,7 +106,7 @@ function timeLabel(time: string): string {
   return `${hour}:${String(m).padStart(2, '0')} ${suffix}`;
 }
 
-/** Describe the common cron shapes the four workflows emit, so a mismatch is
+/** Describe the common cron shapes workflows emit, so a mismatch is
  *  readable copy rather than a raw expression. Unknown shapes stay verbatim. */
 function cronDescription(expr: string | null): string {
   if (!expr) return 'an unknown schedule';
@@ -835,8 +785,8 @@ function isSameDesired(a: any, b: any) {
 
 /**
  * Resolve the reference an item's bounded action uses to the definition Orbit
- * ships. A person's item may name either the catalog id (`wfdef_personal-strategist`)
- * or the skill it installs (`personal-strategist`); both mean the same workflow.
+ * is curated. A person's item may name either the catalog id (`wfdef_<skill>`)
+ * or the skill it installs (`<skill>`); both mean the same workflow.
  */
 export function resolveWorkflowDefinition(ref: string): WorkflowDefinition | null {
   const key = String(ref || '').trim();

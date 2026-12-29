@@ -1,3 +1,6 @@
+import { seedWorkflowCatalog } from './fixtures/workflow-catalog-fixture.mjs';
+
+seedWorkflowCatalog();
 // WF-1 workflow installations — setup, verification, reconciliation.
 //
 // These are product-layer tests: they drive the real HTTP surface through

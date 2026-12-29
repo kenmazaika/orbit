@@ -1,3 +1,6 @@
+import { seedWorkflowCatalog } from './fixtures/workflow-catalog-fixture.mjs';
+
+seedWorkflowCatalog();
 // 16 — a direct execution the server can apply is applied, not delegated to an
 // agent that is refused.
 //

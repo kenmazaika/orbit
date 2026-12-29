@@ -1,3 +1,6 @@
+import { seedWorkflowCatalog } from './fixtures/workflow-catalog-fixture.mjs';
+
+seedWorkflowCatalog();
 // 17 — a direct execution is recorded as executed only when the bounded action
 // was actually applied.
 //
@@ -29,7 +32,6 @@ import { recordInboxOutcome } from '../../worker/objects/inbox-outcomes.ts';
 import { verifyBoundedActionApplied } from '../../worker/objects/inbox-verification.ts';
 import { queueForBridge } from '../../worker/objects/migrate.ts';
 import { handleObjectsApi } from '../../worker/objects/api.ts';
-import { STARTER_INBOX } from '../../worker/objects/inbox-starter.ts';
 
 const principal = userPrincipal();
 
@@ -39,9 +41,18 @@ async function fresh() {
   return db;
 }
 
-// Exactly the product's own starter action shape.
-const STARTER_EXECUTE = STARTER_INBOX.find((s) => s.outcome === 'execute');
-const SCHEDULE_ACTION = STARTER_EXECUTE.execution;
+// The former starter execute action's shape, kept as a local fixture: the starter
+// Inbox no longer creates a workflow installation, but the generic
+// enable_workflow_schedule direct-execute path is still product machinery.
+const SCHEDULE_ACTION = {
+  kind: 'enable_workflow_schedule',
+  label: 'Switch on the Monday strategy note',
+  description: 'Enable the Personal Strategist workflow at Monday 08:00 in this workspace. Reversible from Workflows at any time.',
+  reversible: true,
+  external: false,
+  workflow: 'personal-strategist',
+  schedule: '0 8 * * 1',
+};
 
 // A bounded action the server cannot apply itself, so it is queued for the bridge
 // and only a claim/completion can report on it. This is the path 164/166/172 pin.

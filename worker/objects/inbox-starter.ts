@@ -1,12 +1,15 @@
 // Starter Inbox content for a new workspace.
 //
-// Three items, one per outcome, each a real thing a person can act on in the
-// workspace they just created. They are examples of the contract, not filler
-// invented to show buttons:
+// Two items that introduce the product a new person actually receives: the
+// Daily Report, and how to add something to track in one sentence. They are
+// onboarding copy, not filler invented to show buttons:
 //
-//   read     — how Inbox and Feed divide the work (informational, nothing to do)
-//   execute  — turn on the weekly strategy note (bounded, reversible, internal)
-//   work     — decide what the agent should watch first (needs your judgment)
+//   read  — how the Daily Report, Feed and Inbox fit together (nothing to do)
+//   work  — add something to track in your own words (needs your judgment)
+//
+// The former "switch on a proactive workflow" starter item is gone: Orbit no
+// longer provisions default proactive workflows, and a fresh Inbox must never
+// point at one.
 //
 // Idempotent by external id: provisioning may retry, and a retry returns the
 // existing item instead of creating a second one.
@@ -22,65 +25,46 @@ export const STARTER_INBOX = Object.freeze([
     type: 'message' as const,
     outcome: 'read',
     label: 'Welcome',
-    title: 'How Inbox and Feed divide the work',
-    summary: 'Feed is where research and discoveries land. Inbox is only what needs a decision from you.',
+    title: 'Your Daily Report',
+    summary: 'A short report each morning on the numbers you asked your agent to watch.',
     body:
-      'Your agent leaves everything it finds in Feed: the market note, the competitor scan, the reading it did '
-      + 'overnight. You read it when you want to.\n\n'
-      + 'Inbox is narrower on purpose. Something only lands here when it needs you: read it, move it to Work so you '
-      + 'and the agent can figure it out together, or — when the action is small, understood and reversible — '
-      + 'approve it once and let the agent finish.\n\n'
+      'Your Daily Report is the first thing to open in Orbit. It shows the numbers you chose to keep an eye on, '
+      + 'what changed, and anything that needs your attention. It lives in your Feed and under Daily report in the menu.\n\n'
+      + 'Feed is where reports and discoveries land, so you can read them when you want to. Inbox is narrower on purpose: '
+      + 'something only lands here when it needs you.\n\n'
       + 'Nothing in this Inbox is urgent. Dismiss what you do not need.',
     choices: [] as string[],
   },
   {
-    externalId: 'starter-execute',
-    type: 'decision' as const,
-    outcome: 'execute',
-    label: 'One action',
-    title: 'Switch on the Monday strategy note',
-    summary: 'One bounded, reversible change: the Personal Strategist workflow runs Mondays at 08:00 and leaves a note in Feed.',
-    body:
-      'This is the smallest useful thing a new workspace can do. It changes one setting, it writes into Feed, and it '
-      + 'never sends anything outside your workspace.\n\n'
-      + 'If you would rather choose the schedule yourself, move this to Work instead.',
-    choices: ['Turn it on'],
-    execution: {
-      kind: 'enable_workflow_schedule',
-      label: 'Switch on the Monday strategy note',
-      description: 'Enable the Personal Strategist workflow at Monday 08:00 in this workspace. Reversible from Workflows at any time.',
-      reversible: true,
-      external: false,
-      workflow: 'personal-strategist',
-      schedule: '0 8 * * 1',
-    },
-  },
-  {
-    externalId: 'starter-guided',
+    externalId: 'starter-daily-report',
     type: 'decision' as const,
     outcome: 'work',
-    label: 'Needs your judgment',
-    title: 'Choose what your agent should watch first',
-    summary: 'Your agent does not know which part of your work matters yet. This is the conversation that decides it.',
-    body: 'Pick an area and the agent will plan how to watch it, then check the plan with you before it starts.',
-    choices: ["My product's competitors", 'A project I am writing', 'My calendar and inbox', 'Something else'],
-    instruction: 'Name the project or area',
+    label: 'Add something to track',
+    title: 'Add something to track',
+    summary: 'Say what you want to keep an eye on — one sentence in plain words is enough.',
+    body:
+      'Your Daily Report starts with one sentence from you. Open Daily report and choose Add something to track, '
+      + 'or just tell your agent what you want to watch.\n\n'
+      + 'Your agent checks what it can measure, tells you what it found and anything it needs from you, and your first '
+      + 'report arrives the next morning. You can add, pause or retire anything later.',
+    choices: ['Your newsletter', "A book's sales", "A website's traffic", 'A social audience'],
+    instruction: 'Say what you want to keep an eye on',
     details: {
-      why: 'A workflow pointed at the wrong thing wastes weeks and produces notes you ignore.',
-      goal: 'Pick one area worth a recurring look, and agree how often the agent should report.',
-      effort: 'One short conversation now; the agent does the rest.',
-      expected: 'A scheduled workflow in Feed that is pointed at something you actually care about.',
+      why: 'A report is only useful when it watches the numbers you actually care about.',
+      goal: 'Name one thing to watch in your own words; your agent turns it into measurable numbers.',
+      effort: 'One sentence now. Your agent does the rest.',
+      expected: 'A tracked group in Orbit and a first Daily Report the next morning.',
       next_steps: [
-        'Tell the agent which area matters and why.',
-        'The agent proposes what it will watch and how often.',
-        'You approve the plan before anything runs on a schedule.',
+        'Open Daily report and choose Add something to track.',
+        'Say what you want to keep an eye on in plain words.',
+        'Your agent checks what it can measure and sets it up.',
       ],
     },
   },
 ] as const);
 
 /**
- * Seed the three starter items into a freshly created workspace.
+ * Seed the starter items into a freshly created workspace.
  *
  * Best-effort by contract: provisioning must not fail because an example did not
  * write. Errors are the caller's to log, not the new user's to see.
@@ -103,7 +87,7 @@ export async function seedStarterInbox(db: Db, workspaceId: string) {
       externalId: spec.externalId,
       source: 'onboarding',
       outcome: spec.outcome,
-      execution: (spec as any).execution ?? null,
+      execution: null,
     });
     if (result?.error) throw new Error(`starter ${spec.externalId}: ${result.error}`);
     created.push(result.item.id);

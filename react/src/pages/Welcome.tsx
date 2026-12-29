@@ -12,32 +12,20 @@ import {
 
 type Check = { ok: boolean; label: string; detail: string };
 
-/* The four shipped skills, in the words the rest of the product uses. Welcome
-   is reachable before an agent has ever checked in, so this list cannot come
-   from /workflow-installations yet — it is the same promise, adapted to one
-   line each, with the destination named. */
-const STARTER_SKILLS = [
-  {
-    name: 'Personal Strategist',
-    where: 'Feed · private',
-    promise: 'A fresh perspective on what matters to you — insight that could change how you think about your goals, including the ones you have been neglecting.',
-  },
-  {
-    name: 'Curiosity',
-    where: 'Feed · private',
-    promise: 'Inspiration from outside your bubble: concrete examples from other fields that share something with your own ambitions.',
-  },
-  {
-    name: 'Quick Wins',
-    where: 'Inbox → Work',
-    promise: 'Opportunities you wouldn’t have thought of, with as much of the work as possible already underway.',
-  },
-  {
-    name: 'Papercuts',
-    where: 'Inbox → Work',
-    promise: 'Recurring friction in how you work with your agent, traced to its root cause and paired with one focused fix.',
-  },
-];
+/* The workspace page introduces the Daily Report instead of a catalog of
+   proactive skills. The tracked state comes from the same metrics API the
+   Daily Report and Tracking pages use; before it loads the button is still the
+   one action worth taking. */
+function useTrackedGroupCount() {
+  const q = useQuery({
+    queryKey: ['metrics-groups-welcome'],
+    queryFn: () => api('/metrics/groups') as Promise<any>,
+    retry: 1,
+  });
+  const groups: any[] = Array.isArray(q.data?.groups) ? q.data.groups : [];
+  const tracked = groups.filter((g) => g && g.display_status !== 'retired').length;
+  return { loading: q.isLoading, tracked };
+}
 
 function ago(iso?: string | null) {
   if (!iso) return '';
@@ -53,6 +41,7 @@ function ago(iso?: string | null) {
 
 export default function Welcome() {
   const nav = useNavigate();
+  const reportState = useTrackedGroupCount();
   const [agent, setAgent] = React.useState<'OpenClaw' | 'Hermes'>('OpenClaw');
   const [instruction, setInstruction] = React.useState('');
   const [expires, setExpires] = React.useState('');
@@ -281,20 +270,20 @@ export default function Welcome() {
       </>}
 
       <section className="wel-start" aria-labelledby="wel-start-title">
-        <h2 id="wel-start-title">Give your agent a useful starting point.</h2>
-        <p className="wel-start-intro">These four skills are optional starting points. Turn on what sounds useful now; you can change it later.</p>
-        <ul className="wel-start-list">
-          {STARTER_SKILLS.map((s) => <li key={s.name}>
-            <span className="wel-start-top">
-              <b>{s.name}</b>
-              <span className="wel-start-where">{s.where}</span>
-            </span>
-            <span className="wel-start-what">{s.promise}</span>
-          </li>)}
-        </ul>
-        <p className="wel-note">Enabling a skill does not give your agent permission to publish, contact people or change production systems on your behalf.</p>
-        <p className="wel-note">Context like your goals, current projects and a knowledge vault makes the results more relevant. It is recommended, not required.</p>
-        <Link className="wel-start-link" to="/workflows">See the four skills and their schedules</Link>
+        <h2 id="wel-start-title">Your Daily Report</h2>
+        <p className="wel-start-intro">A short report each morning on the numbers you asked your agent to watch. Say what you want to keep an eye on in one sentence — your agent checks what it can measure and sets it up.</p>
+        <p className="wel-note wel-report-state">
+          {reportState.loading
+            ? 'Checking what you track…'
+            : reportState.tracked === 0
+              ? 'Nothing tracked yet'
+              : `${reportState.tracked} ${reportState.tracked === 1 ? 'group' : 'groups'} tracked`}
+        </p>
+        <div className="wel-row">
+          <Link className="wel-btn" to="/tracking/new">Set up your report</Link>
+          <Link className="wel-btn ghost" to="/report">Open Daily report</Link>
+        </div>
+        <p className="wel-note">Your report arrives in Feed and under Daily report in the menu. You can add, pause or retire anything later.</p>
       </section>
     </div>
   </div>;

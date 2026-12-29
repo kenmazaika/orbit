@@ -29,8 +29,8 @@ const EXAMPLES = [
 ];
 
 /* A setup guide, not a visual builder. The steps mirror what the product does
-   for the four shipped workflows, so a custom workflow registers the same
-   identity and provenance. */
+   for a catalog workflow, so a custom workflow registers the same identity and
+   provenance. */
 
 export default function WorkflowGuide() {
   const [copied, copy] = useCopy();

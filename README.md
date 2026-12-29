@@ -23,6 +23,27 @@ npm run test:objects         # shared object API test suite
 
 Build output: `react/dist` and `worker/react-prod-assets.generated.js`.
 
+## Product consistency checklist
+
+Sprints that change user-facing functionality or product positioning must review the
+user-facing surfaces and record **updated** or **not required** in their completion/acceptance
+notes. The hosted edition (Orbit Cloud) owns the landing page and the automatic onboarding
+messages; this repo owns the workspace and workflow surfaces.
+
+- Workspace / welcome page: `react/src/pages/Welcome.tsx`; Feed empty state `react/src/pages/Content.tsx`
+- Workflows library: `react/src/pages/Workflows.tsx`, `WorkflowDetail.tsx`, `WorkflowGuide.tsx`
+- Default workflow catalog: `worker/objects/workflow-installations.ts` (`WORKFLOW_CATALOG`)
+- Starter Inbox copy: `worker/objects/inbox-starter.ts`
+- Landing page, setup/onboarding instruction and automatic onboarding messages live in the
+  hosted repo (`orbit-cloud/cloud/early-access.ts`, `orbit-cloud/cloud/cloud.js`
+  `pairingInstruction()`), which carries the full surface table.
+- Agent guidance and install docs: `orbit-bridge/skills/orbit/SKILL.md`, `orbit-bridge/README.md`
+- Product docs and screenshots: `docs/`, `react/public/screens/`
+
+New installations provision no default proactive workflows and create no workflow cron; the
+Daily Report and tracked metrics are built-in product capability, not a workflow package.
+Prevention tests: `tests/objects/product-consistency.test.mjs`.
+
 ## Deploy (self-hosted)
 
 1. Copy the Wrangler config and replace the placeholder D1 id:

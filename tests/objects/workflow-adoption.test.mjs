@@ -1,3 +1,6 @@
+import { seedWorkflowCatalog } from './fixtures/workflow-catalog-fixture.mjs';
+
+seedWorkflowCatalog();
 // WT-ADOPT: registering a schedule the person already made.
 //
 // These are product-layer tests through the real HTTP surface (handleObjectsApi +

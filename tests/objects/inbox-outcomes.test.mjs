@@ -314,18 +314,25 @@ test('marking read after a failed execution keeps the failure on record', async 
   assert.equal(events.length, 1, 'the read is recorded as happening over a failed execution');
 });
 
-test('the starter set demonstrates all three outcomes and is idempotent', async () => {
+test('the starter set demonstrates the Daily Report onboarding and is idempotent', async () => {
   const db = makeDb();
   const first = await seedStarterInbox(db, 'ws_new');
   const second = await seedStarterInbox(db, 'ws_new');
-  assert.equal(first.length, 3);
-  assert.equal(second.length, 3);
-  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM obj_objects').get().n, 3);
+  assert.equal(first.length, 2);
+  assert.equal(second.length, 2);
+  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM obj_objects').get().n, 2);
   const items = (await listInbox(db, userPrincipal('ws_new'))).active;
   const kinds = items.map((i) => (i.outcomes || []).map((o) => o.outcome).join('+')).sort();
-  // An execute item also offers Work: escalation is always available.
-  assert.deepEqual(kinds, ['read', 'read+work', 'read+work+execute']);
-  assert.deepEqual(STARTER_INBOX.map((s) => s.outcome).sort(), ['execute', 'read', 'work']);
+  // No starter item executes a workflow any more: the Daily Report is set up by
+  // the person in one sentence, so both items are read or read+work.
+  assert.deepEqual(kinds, ['read', 'read+work']);
+  assert.deepEqual(STARTER_INBOX.map((s) => s.outcome).sort(), ['read', 'work']);
+  for (const spec of STARTER_INBOX) {
+    assert.equal(spec.execution, undefined, `${spec.externalId} must not create a workflow installation`);
+    assert.match(`${spec.title} ${spec.summary} ${spec.body}`, /Daily Report|track/i);
+  }
+  assert.ok(!items.some((i) => /workflow/i.test(`${i.title} ${i.summary} ${i.body}`)),
+    'starter copy must not point a new user at a proactive workflow');
 });
 
 test('the API exposes the three outcomes, refuses classification overrides, and returns typed refusals', async () => {

@@ -54,7 +54,8 @@ export default function Feed() {
         {!loading && items.length === 0 ? (
           <p className="empty">
             Nothing here yet. Your agent puts reports, findings and updates here as it finishes
-            work — ask it for one any time.
+            work. Your Daily Report arrives here each morning — <Link to="/tracking/new">add something to track</Link> and
+            it will start tomorrow.
           </p>
         ) : null}
         {items.map((n: any) => {

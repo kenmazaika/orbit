@@ -1,3 +1,6 @@
+import { seedWorkflowCatalog } from './fixtures/workflow-catalog-fixture.mjs';
+
+seedWorkflowCatalog();
 // The status → evidence table, pinned.
 //
 // Every product status is produced here by exactly one function, so this file

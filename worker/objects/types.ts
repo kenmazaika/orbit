@@ -25,6 +25,13 @@ export const KINDS = Object.freeze({
   // the files service (`worker/objects/files.ts`), never the generic routes.
   folder: 'orbit.folder',
   file: 'orbit.file',
+  // Baijie metric platform (sprint 11, B01 IA §1.1): groups, metrics, setup
+  // requests and daily reports are ordinary object rows; the measurement time
+  // series is the additive `obj_measurements` table (migration 0029).
+  metricGroup: 'orbit.metric_group',
+  metric: 'orbit.metric',
+  metricRequest: 'orbit.metric_request',
+  dailyReport: 'orbit.daily_report',
 });
 
 // Kinds whose writes bypass the generic object routes. Reads (GET /objects/:id,

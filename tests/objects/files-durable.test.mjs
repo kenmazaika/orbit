@@ -395,7 +395,7 @@ test('0027 applies cleanly to a pre-0027 database, creates the durable/job table
   for (const file of ['schema.sql', 'poc/artifact-review/schema.sql']) {
     raw.exec(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
   }
-  for (const file of MIGRATIONS.filter((m) => m !== '0027_durable_retrieval.sql' && m !== '0028_pending_retention.sql')) {
+  for (const file of MIGRATIONS.filter((m) => m !== '0027_durable_retrieval.sql' && m !== '0028_pending_retention.sql' && m !== '0029_measurements.sql')) {
     raw.exec(readFileSync(new URL(`../../migrations/objects/${file}`, import.meta.url), 'utf8'));
   }
   const at = new Date().toISOString();

@@ -1,0 +1,680 @@
+{
+  "schema": "baijie.contract.daily_report_fixtures/v1",
+  "description": "Contract fixtures for the revised Daily Report status model (DECISIONS.md Decision 1, B01-information-architecture.md 4.3, B01-metric-report-requirements.md 3/5.1/6.1). Each case is an orbit.daily_report/v1 object. The test status-precedence.test.mjs re-derives every group's status from the raw evidence fields and asserts the stored display_status / status_label / placement agree.",
+  "now": "2026-12-28T15:00:00Z",
+  "evidence_fields": {
+    "group.lifecycle_intent": "setup | active | paused | retired",
+    "group.collection_cadence": "daily | weekly",
+    "group.observation": "{observed_at, status: ok|needs_access|failed|partial, needs[], metrics:[{metric_id, status: ok|needs_access|unavailable|failed}]} or null",
+    "metric.reading_status": "ok | unknown | unavailable | failed | null (no measurement yet) - the stored status of the newest measurement",
+    "metric.collected_at": "ISO timestamp of the newest ok measurement (present when reading_status = ok)",
+    "metric.freshness_hours": "metric-level budget (default 36); effective freshness = max(freshness_hours, cadence_interval + 12h)",
+    "metric.stale": "expected staleness flag; must equal the derived one",
+    "metric.value": "number when reading_status = ok, otherwise null (never 0 for missing)",
+    "derived_statuses": "active -> Tracking N of N metrics; partial -> Tracking M of N metrics; needs_access -> Needs access; awaiting_setup -> Setting up; failing -> Failing; stale -> Stale; paused -> Paused; retired -> Retired"
+  },
+  "cases": {
+    "full": {
+      "schema": "orbit.daily_report/v1",
+      "report_date": "2026-12-28",
+      "timezone": "America/Los_Angeles",
+      "headline": "Morning report",
+      "generated_at": "2026-12-28T15:00:04Z",
+      "finalized_at": "2026-12-28T15:00:04Z",
+      "summary": "Blog readership edged down slightly. No new subscribers today.",
+      "attention_state": "clear",
+      "attention": [],
+      "glance": [
+        {
+          "metric_id": "met_blog_users_28d",
+          "group_id": "grp_blog",
+          "label": "Blog users",
+          "value": 318,
+          "display_value": "318",
+          "unit": "count",
+          "window_kind": "trailing_days",
+          "window_days": 28,
+          "period_label": "28 days",
+          "period": {"start": "2026-12-01", "end": "2026-12-28"},
+          "comparison": {
+            "available": true,
+            "prior_value": 324,
+            "delta": -6,
+            "delta_pct": -1.9,
+            "label": "vs prior 28 days",
+            "period": {"start": "2026-11-03", "end": "2026-11-30"}
+          },
+          "status": "ok",
+          "flags": [],
+          "as_of": "2026-12-28T14:02:11Z",
+          "stale": false
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "grp_blog",
+          "title": "Blog traffic",
+          "display_status": "active",
+          "status_label": "Tracking 3 of 3 metrics",
+          "working_metrics": 3,
+          "total_metrics": 3,
+          "collection_cadence": "daily",
+          "lifecycle_intent": "active",
+          "preview": "12 sessions yesterday",
+          "observation": {
+            "observed_at": "2026-12-28T14:02:11Z",
+            "status": "ok",
+            "needs": [],
+            "metrics": [
+              {"metric_id": "met_blog_users_28d", "status": "ok"},
+              {"metric_id": "met_blog_sessions", "status": "ok"},
+              {"metric_id": "met_blog_engaged_7d", "status": "ok"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_blog_users_28d",
+              "label": "Users",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 28,
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 318,
+              "display_value": "318",
+              "collected_at": "2026-12-28T14:02:11Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-28T14:02:11Z",
+              "period_label": "28 days",
+              "period": {"start": "2026-12-01", "end": "2026-12-28"},
+              "comparison": {
+                "available": true,
+                "prior_value": 324,
+                "delta": -6,
+                "label": "vs prior 28 days"
+              }
+            },
+            {
+              "metric_id": "met_blog_sessions",
+              "label": "Sessions",
+              "unit": "count",
+              "window_kind": "day",
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 12,
+              "display_value": "12",
+              "collected_at": "2026-12-28T14:02:11Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-28T14:02:11Z",
+              "period_label": "yesterday",
+              "period": {"start": "2026-12-27", "end": "2026-12-27"},
+              "comparison": {
+                "available": true,
+                "prior_value": 14,
+                "delta": -2,
+                "delta_pct": -14.3,
+                "label": "vs yesterday",
+                "period": {"start": "2026-12-26", "end": "2026-12-26"}
+              }
+            },
+            {
+              "metric_id": "met_blog_engaged_7d",
+              "label": "Engaged sessions",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 107,
+              "display_value": "107",
+              "collected_at": "2026-12-28T14:02:11Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-28T14:02:11Z",
+              "period_label": "last 7 days",
+              "period": {"start": "2026-12-21", "end": "2026-12-27"},
+              "comparison": {"available": false}
+            }
+          ]
+        },
+        {
+          "group_id": "grp_newsletter",
+          "title": "Newsletter",
+          "display_status": "active",
+          "status_label": "Tracking 3 of 3 metrics",
+          "working_metrics": 3,
+          "total_metrics": 3,
+          "collection_cadence": "weekly",
+          "lifecycle_intent": "active",
+          "preview": "8 subscribers · as of Dec 24",
+          "observation": {
+            "observed_at": "2026-12-24T06:30:00Z",
+            "status": "ok",
+            "needs": [],
+            "metrics": [
+              {"metric_id": "met_nl_subscribers", "status": "ok"},
+              {"metric_id": "met_nl_new_subscribers", "status": "ok"},
+              {"metric_id": "met_nl_open_rate", "status": "ok"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_nl_subscribers",
+              "label": "Subscribers",
+              "unit": "count",
+              "window_kind": "snapshot",
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 8,
+              "display_value": "8",
+              "collected_at": "2026-12-24T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-24T06:30:00Z",
+              "period_label": "as of Dec 24",
+              "period": {"start": "2026-12-24", "end": "2026-12-24"},
+              "comparison": {"available": false}
+            },
+            {
+              "metric_id": "met_nl_new_subscribers",
+              "label": "New subscribers",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 0,
+              "display_value": "0",
+              "collected_at": "2026-12-24T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-24T06:30:00Z",
+              "period_label": "last 7 days",
+              "period": {"start": "2026-12-17", "end": "2026-12-23"},
+              "comparison": {"available": false}
+            },
+            {
+              "metric_id": "met_nl_open_rate",
+              "label": "Open rate",
+              "unit": "percent",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 42.1,
+              "display_value": "42.1%",
+              "collected_at": "2026-12-24T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-24T06:30:00Z",
+              "period_label": "last 7 days",
+              "period": {"start": "2026-12-17", "end": "2026-12-23"},
+              "comparison": {"available": false}
+            }
+          ]
+        }
+      ],
+      "pending_groups": [],
+      "pending_section_title": "Not in this report yet",
+      "sections": [
+        {
+          "kind": "project_progress",
+          "title": "Project progress",
+          "collapsed": true,
+          "items": [
+            {"title": "Orbit sprint 11", "detail": "B01 PRD reconciled with B03", "href": "/work/wrk_1"},
+            {"title": "Notes from the Loop", "detail": "Two posts drafted", "href": "/work/wrk_2"}
+          ]
+        },
+        {
+          "kind": "completed_work",
+          "title": "Completed work",
+          "collapsed": false,
+          "items": [
+            {"title": "Daily Report contract", "detail": "Fixtures and status precedence test written"}
+          ]
+        },
+        {
+          "kind": "operational_updates",
+          "title": "Operational updates",
+          "collapsed": true,
+          "items": [
+            {"title": "Orbit users", "detail": "1 user, 0 joined in 7 days"},
+            {"title": "Delivery", "detail": "Report published to the Feed"}
+          ]
+        }
+      ],
+      "footer": {"tracked_groups": 2},
+      "dispatch_slug": "2026-12-28",
+      "provenance": {"assembled_by": "orbit", "narrative_by": "agent:main"}
+    },
+
+    "partial": {
+      "schema": "orbit.daily_report/v1",
+      "report_date": "2026-12-28",
+      "timezone": "America/Los_Angeles",
+      "headline": "Morning report",
+      "generated_at": "2026-12-28T15:00:04Z",
+      "finalized_at": "2026-12-28T15:00:04Z",
+      "summary": "Newsletter subscribers held steady. One metric needs your newsletter sign-in.",
+      "attention_state": "needs_attention",
+      "attention": [
+        {
+          "id": "flg_builtin_met_nl_open_rate",
+          "kind": "metric_flag",
+          "title": "Open rate needs your newsletter sign-in",
+          "detail": "Sign in to your newsletter provider so your agent can read open rates",
+          "metric_id": "met_nl_open_rate",
+          "group_id": "grp_newsletter"
+        }
+      ],
+      "glance": [
+        {
+          "metric_id": "met_nl_subscribers",
+          "group_id": "grp_newsletter",
+          "label": "Subscribers",
+          "value": 8,
+          "display_value": "8",
+          "unit": "count",
+          "window_kind": "snapshot",
+          "period_label": "as of Dec 28",
+          "period": {"start": "2026-12-28", "end": "2026-12-28"},
+          "comparison": {"available": false},
+          "status": "ok",
+          "flags": [],
+          "as_of": "2026-12-28T06:30:00Z",
+          "stale": false
+        }
+      ],
+      "groups": [
+        {
+          "group_id": "grp_newsletter",
+          "title": "Newsletter",
+          "display_status": "partial",
+          "status_label": "Tracking 2 of 3 metrics",
+          "needs_attention": "1 of 3 metrics need your newsletter sign-in",
+          "working_metrics": 2,
+          "total_metrics": 3,
+          "collection_cadence": "daily",
+          "lifecycle_intent": "active",
+          "preview": "8 subscribers · as of Dec 28",
+          "observation": {
+            "observed_at": "2026-12-28T06:30:00Z",
+            "status": "partial",
+            "needs": ["Sign in to your newsletter provider so your agent can read open rates"],
+            "metrics": [
+              {"metric_id": "met_nl_subscribers", "status": "ok"},
+              {"metric_id": "met_nl_new_subscribers", "status": "ok"},
+              {"metric_id": "met_nl_open_rate", "status": "needs_access"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_nl_subscribers",
+              "label": "Subscribers",
+              "unit": "count",
+              "window_kind": "snapshot",
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 8,
+              "display_value": "8",
+              "collected_at": "2026-12-28T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-28T06:30:00Z",
+              "period_label": "as of Dec 28",
+              "period": {"start": "2026-12-28", "end": "2026-12-28"},
+              "comparison": {"available": false}
+            },
+            {
+              "metric_id": "met_nl_new_subscribers",
+              "label": "New subscribers",
+              "unit": "count",
+              "window_kind": "day",
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": false,
+              "value": 0,
+              "display_value": "0",
+              "collected_at": "2026-12-28T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-28T06:30:00Z",
+              "period_label": "yesterday",
+              "period": {"start": "2026-12-27", "end": "2026-12-27"},
+              "comparison": {"available": false}
+            },
+            {
+              "metric_id": "met_nl_open_rate",
+              "label": "Open rate",
+              "unit": "percent",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": null,
+              "status": "needs_access",
+              "stale": false,
+              "value": null,
+              "display_value": "Needs access",
+              "next_step": "Sign in to your newsletter provider so your agent can read open rates",
+              "as_of": null,
+              "freshness_hours": 36,
+              "period_label": "last 7 days",
+              "period": {"start": "2026-12-21", "end": "2026-12-27"},
+              "comparison": null
+            }
+          ]
+        }
+      ],
+      "pending_groups": [],
+      "pending_section_title": "Not in this report yet",
+      "sections": [],
+      "footer": {"tracked_groups": 1},
+      "dispatch_slug": "2026-12-28",
+      "provenance": {"assembled_by": "orbit", "narrative_by": "agent:main"}
+    },
+
+    "needs_access": {
+      "schema": "orbit.daily_report/v1",
+      "report_date": "2026-12-28",
+      "timezone": "America/Los_Angeles",
+      "headline": "Morning report",
+      "generated_at": "2026-12-28T15:00:04Z",
+      "finalized_at": "2026-12-28T15:00:04Z",
+      "summary": "Nothing new to read this morning. One tracked group needs your attention.",
+      "attention_state": "needs_attention",
+      "attention": [
+        {
+          "id": "flg_builtin_grp_x_needs_access",
+          "kind": "metric_flag",
+          "title": "X audience needs your X sign-in",
+          "detail": "Sign in to X in the browser your agent uses to read your post analytics",
+          "group_id": "grp_x"
+        }
+      ],
+      "glance": [],
+      "groups": [],
+      "pending_groups": [
+        {
+          "group_id": "grp_x",
+          "title": "X audience",
+          "display_status": "needs_access",
+          "status_label": "Needs access",
+          "working_metrics": 0,
+          "total_metrics": 3,
+          "collection_cadence": "daily",
+          "lifecycle_intent": "active",
+          "ask": "Sign in to X in the browser your agent uses to read your post analytics",
+          "next_step": "Check again",
+          "request_id": "req_123",
+          "observation": {
+            "observed_at": "2026-12-28T06:30:00Z",
+            "status": "needs_access",
+            "needs": ["Sign in to X in the browser your agent uses to read your post analytics"],
+            "metrics": [
+              {"metric_id": "met_x_impressions", "status": "needs_access"},
+              {"metric_id": "met_x_engagement_rate", "status": "needs_access"},
+              {"metric_id": "met_x_reposts", "status": "needs_access"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_x_impressions",
+              "label": "Impressions",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": null,
+              "status": "needs_access",
+              "stale": false,
+              "value": null,
+              "display_value": "Needs access",
+              "next_step": "Sign in to X in the browser your agent uses",
+              "period_label": "last 7 days"
+            },
+            {
+              "metric_id": "met_x_engagement_rate",
+              "label": "Engagement rate",
+              "unit": "percent",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": null,
+              "status": "needs_access",
+              "stale": false,
+              "value": null,
+              "display_value": "Needs access",
+              "next_step": "Sign in to X in the browser your agent uses",
+              "period_label": "last 7 days"
+            },
+            {
+              "metric_id": "met_x_reposts",
+              "label": "Reposts",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": null,
+              "status": "needs_access",
+              "stale": false,
+              "value": null,
+              "display_value": "Needs access",
+              "next_step": "Sign in to X in the browser your agent uses",
+              "period_label": "last 7 days"
+            }
+          ]
+        }
+      ],
+      "pending_section_title": "Not in this report yet",
+      "sections": [],
+      "footer": {"tracked_groups": 1},
+      "dispatch_slug": "2026-12-28",
+      "provenance": {"assembled_by": "orbit", "narrative_by": "agent:main"}
+    },
+
+    "setting_up": {
+      "schema": "orbit.daily_report/v1",
+      "report_date": "2026-12-28",
+      "timezone": "America/Los_Angeles",
+      "headline": "Morning report",
+      "generated_at": "2026-12-28T15:00:04Z",
+      "finalized_at": "2026-12-28T15:00:04Z",
+      "summary": "One group is still being set up.",
+      "attention_state": "clear",
+      "attention": [],
+      "glance": [],
+      "groups": [],
+      "pending_groups": [
+        {
+          "group_id": "grp_threads",
+          "title": "Threads audience",
+          "display_status": "awaiting_setup",
+          "status_label": "Setting up",
+          "working_metrics": 0,
+          "total_metrics": 2,
+          "collection_cadence": "daily",
+          "lifecycle_intent": "setup",
+          "progress": "Your agent is looking at what is measurable",
+          "request_id": "req_124",
+          "observation": null,
+          "metrics": [
+            {
+              "metric_id": "met_threads_followers",
+              "label": "Followers",
+              "unit": "count",
+              "window_kind": "snapshot",
+              "reading_status": null,
+              "status": "unknown",
+              "stale": false,
+              "value": null,
+              "display_value": "Waiting for first reading",
+              "period_label": "as of now"
+            },
+            {
+              "metric_id": "met_threads_posts",
+              "label": "Posts",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": null,
+              "status": "unknown",
+              "stale": false,
+              "value": null,
+              "display_value": "Not collected yet",
+              "period_label": "last 7 days"
+            }
+          ]
+        }
+      ],
+      "pending_section_title": "Not in this report yet",
+      "sections": [],
+      "footer": {"tracked_groups": 1},
+      "dispatch_slug": "2026-12-28",
+      "provenance": {"assembled_by": "orbit", "narrative_by": "agent:main"}
+    },
+
+    "failed_stale": {
+      "schema": "orbit.daily_report/v1",
+      "report_date": "2026-12-28",
+      "timezone": "America/Los_Angeles",
+      "headline": "Morning report",
+      "generated_at": "2026-12-28T15:00:04Z",
+      "finalized_at": "2026-12-28T15:00:04Z",
+      "summary": "Search impressions could not be collected this morning.",
+      "attention_state": "needs_attention",
+      "attention": [
+        {
+          "id": "flg_builtin_met_x_impressions_failed",
+          "kind": "metric_flag",
+          "title": "Impressions couldn't be collected",
+          "detail": "Rate-limited by the source at 06:00 · last good 81 · Dec 27",
+          "metric_id": "met_search_impressions_7d",
+          "group_id": "grp_search"
+        },
+        {
+          "id": "flg_builtin_met_search_clicks_stale",
+          "kind": "metric_flag",
+          "title": "Clicks is stale",
+          "detail": "last good 0 · Dec 26; next reading 6:30 AM",
+          "metric_id": "met_search_clicks",
+          "group_id": "grp_search"
+        },
+        {
+          "id": "flg_builtin_met_open_rate_stale",
+          "kind": "metric_flag",
+          "title": "Open rate is stale",
+          "detail": "last good 42.1% · Dec 19; next reading 6:30 AM",
+          "metric_id": "met_nl_open_rate_weekly",
+          "group_id": "grp_newsletter_weekly"
+        }
+      ],
+      "glance": [],
+      "groups": [
+        {
+          "group_id": "grp_search",
+          "title": "Google Search",
+          "display_status": "failing",
+          "status_label": "Failing",
+          "working_metrics": 0,
+          "total_metrics": 2,
+          "collection_cadence": "daily",
+          "lifecycle_intent": "active",
+          "preview": "Impressions couldn't be collected",
+          "observation": {
+            "observed_at": "2026-12-28T06:00:00Z",
+            "status": "failed",
+            "needs": [],
+            "metrics": [
+              {"metric_id": "met_search_impressions_7d", "status": "failed"},
+              {"metric_id": "met_search_clicks", "status": "ok"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_search_impressions_7d",
+              "label": "Impressions",
+              "unit": "count",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": "failed",
+              "status": "failed",
+              "stale": false,
+              "value": null,
+              "display_value": "Couldn't collect",
+              "reason": "Rate-limited by the source at 06:00",
+              "last_good": {"value": 81, "display_value": "81", "as_of": "2026-12-27"},
+              "collected_at": null,
+              "freshness_hours": 36,
+              "as_of": "2026-12-27",
+              "period_label": "last 7 days",
+              "period": {"start": "2026-12-21", "end": "2026-12-27"},
+              "comparison": null
+            },
+            {
+              "metric_id": "met_search_clicks",
+              "label": "Clicks",
+              "unit": "count",
+              "window_kind": "snapshot",
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": true,
+              "value": 0,
+              "display_value": "0",
+              "collected_at": "2026-12-26T22:00:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-26T22:00:00Z",
+              "period_label": "Stale · as of Dec 26",
+              "period": {"start": "2026-12-26", "end": "2026-12-26"},
+              "comparison": {"available": false},
+              "next_reading": "06:30"
+            }
+          ]
+        },
+        {
+          "group_id": "grp_newsletter_weekly",
+          "title": "Newsletter",
+          "display_status": "stale",
+          "status_label": "Stale",
+          "working_metrics": 0,
+          "total_metrics": 1,
+          "collection_cadence": "weekly",
+          "lifecycle_intent": "active",
+          "preview": "42.1% · Stale · as of Dec 19",
+          "observation": {
+            "observed_at": "2026-12-28T06:30:00Z",
+            "status": "ok",
+            "needs": [],
+            "metrics": [
+              {"metric_id": "met_nl_open_rate_weekly", "status": "ok"}
+            ]
+          },
+          "metrics": [
+            {
+              "metric_id": "met_nl_open_rate_weekly",
+              "label": "Open rate",
+              "unit": "percent",
+              "window_kind": "trailing_days",
+              "window_days": 7,
+              "reading_status": "ok",
+              "status": "ok",
+              "stale": true,
+              "value": 42.1,
+              "display_value": "42.1%",
+              "collected_at": "2026-12-19T06:30:00Z",
+              "freshness_hours": 36,
+              "as_of": "2026-12-19T06:30:00Z",
+              "period_label": "Stale · as of Dec 19",
+              "period": {"start": "2026-12-12", "end": "2026-12-18"},
+              "comparison": {"available": false},
+              "next_reading": "06:30"
+            }
+          ]
+        }
+      ],
+      "pending_groups": [],
+      "pending_section_title": "Not in this report yet",
+      "sections": [],
+      "footer": {"tracked_groups": 2},
+      "dispatch_slug": "2026-12-28",
+      "provenance": {"assembled_by": "orbit", "narrative_by": "agent:main"}
+    }
+  }
+}

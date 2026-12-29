@@ -546,11 +546,14 @@ test('navigation: Daily report + Tracking in the menu, dock stays four tabs, Fee
   const t = await bodyText(page);
   assert.match(t, /Tracking/);
   assert.match(t, /Blog traffic/);
-  const rowHref = await page.$eval('.rpt .track-row', (a) => a.getAttribute('href'));
+  // Tracking lists setting-up rows newest first; the row opens its own group detail.
+  const firstRow = await page.$eval('.rpt .track-row', (a) => ({ href: a.getAttribute('href'), title: a.querySelector('.track-name')?.textContent?.trim() || a.innerText.trim() }));
   await page.click('.rpt .track-row');
-  await page.waitForFunction((href) => location.pathname === href, { timeout: 8000 }, rowHref);
+  await page.waitForFunction((href) => location.pathname === href, { timeout: 8000 }, firstRow.href);
   await settle(page);
-  assert.match(await bodyText(page), /Blog traffic/);
+  assert.ok(firstRow.title.length > 0);
+  // The I04 stub TrackingPage showed a bare title; the I05 detail shows the same group title as its H1.
+  assert.match(await page.$eval('.rpt h1', (el) => el.textContent.trim()), new RegExp(firstRow.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   // Daily report menu link returns to /report
   await page.click('.navmenu-btn');
   await page.waitForSelector('.navmenu-panel');

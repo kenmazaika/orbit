@@ -997,6 +997,61 @@ test('retry without a fresh runner stays on the same request and hands back the 
   assert.ok(retry.body.request.instruction.includes('Track my blog traffic'));
 });
 
+test('group list rows carry per-metric views with ask_short; setup requests can be listed', async () => {
+  const db = makeDb();
+  const group = await makeGroup(db, { title: 'X audience' });
+  const followers = await makeMetric(db, group.id, { key: 'followers', label: 'Followers', unit: 'count', window_kind: 'snapshot' });
+  const impressions = await makeMetric(db, group.id, { key: 'impressions', label: 'Impressions', unit: 'count', window_kind: 'trailing_days', window_days: 7 });
+  const nowIso = new Date().toISOString();
+  const day = dayStr(-1);
+  await human(db, '/metrics/measurements', {
+    method: 'POST',
+    body: [{
+      metric_id: followers.id, window_kind: 'snapshot', period_start: day, period_end: day,
+      value: 1284, status: 'ok', source: 'X API', collected_at: nowIso,
+    }],
+  });
+  const ask = 'Sign in to X in the browser your agent uses to read your post analytics.';
+  await human(db, `/metrics/groups/${group.id}/observe`, {
+    method: 'POST',
+    body: {
+      status: 'partial', observed_at: nowIso, needs: [ask], lifecycle_intent: 'active',
+      metrics: [{ metric_id: impressions.id, status: 'needs_access' }],
+    },
+  });
+
+  const list = await human(db, '/metrics/groups');
+  assert.equal(list.status, 200);
+  const row = list.body.groups.find((g) => g.id === group.id);
+  assert.equal(row.display_status, 'partial');
+  assert.equal(row.metrics.length, 2);
+  const imp = row.metrics.find((m) => m.id === impressions.id);
+  assert.equal(imp.status, 'needs_access');
+  assert.equal(imp.ask, ask);
+  assert.equal(imp.ask_short, 'X sign-in', 'the row can show "Needs your X sign-in" without re-deriving it');
+  const fol = row.metrics.find((m) => m.id === followers.id);
+  assert.equal(fol.status, 'working');
+  assert.equal(fol.ask_short, null);
+
+  // Setup request list: human-only, newest first, same view as the single read.
+  const r1 = await human(db, '/metrics/requests', { method: 'POST', body: { prompt: 'Track my newsletter open rate' } });
+  const r2 = await human(db, '/metrics/requests', { method: 'POST', body: { prompt: 'Track my podcast downloads' } });
+  assert.equal(r1.status, 201);
+  const listed = await human(db, '/metrics/requests');
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.body.requests.map((r) => r.id).sort(), [r1.body.request_id, r2.body.request_id].sort());
+  const one = listed.body.requests.find((r) => r.id === r2.body.request_id);
+  assert.equal(one.prompt, 'Track my podcast downloads');
+  assert.equal(one.status, 'open');
+  assert.equal(one.transport, 'paste');
+  assert.ok(one.instruction.includes('orbit --version'));
+
+  // An agent token is refused, like every other setup-request route.
+  addAgentToken(db, { id: 'agent_ro', workspaceId: WS, token: 'agent-ro-token', scopes: ['objects:read', 'objects:write'] });
+  const agentList = await call(db, '/metrics/requests', { token: 'agent-ro-token' });
+  assert.equal(agentList.status, 403);
+});
+
 test('desired exposes every group with cadence fields for the agent reconciler', async () => {
   const db = makeDb();
   const group = await makeGroup(db, { title: 'Book' });

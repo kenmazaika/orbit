@@ -1,0 +1,215 @@
+/* Tracking surfaces (/tracking, /tracking/new, /tracking/:groupId).
+   Scoped under .rpt so tokens/typography come from report.css and nothing else
+   in Orbit is restyled. Every interactive target keeps a 44px hit area; small
+   text uses --dim (5.1:1), never the old muted grey. */
+
+/* ── setup steps line (M-13: two steps, the agent registers the group) ──── */
+.rpt .steps-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+  margin: 4px 0 0; font-family: var(--mono); font-size: .58rem; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--dim);
+}
+.rpt .steps-line b { color: var(--ink); font-weight: 600; margin-right: 3px; }
+.rpt .steps-line .on b { color: var(--purple); }
+.rpt .steps-line .sep { color: var(--dim); }
+
+/* ── cards ─────────────────────────────────────────────────────────────── */
+.rpt .card {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 14px 14px 16px; margin-top: 14px; min-width: 0;
+}
+.rpt .card-head { display: flex; align-items: flex-start; gap: 10px; }
+.rpt .card-icon {
+  width: 34px; height: 34px; border-radius: 9px; flex: none; display: grid; place-items: center;
+  background: var(--lav-soft); color: var(--purple-ink); font-size: 1.05rem; font-weight: 700;
+  border: 1px solid var(--purple-line);
+}
+.rpt .card-icon svg { width: 17px; height: 17px; }
+.rpt .card-icon.is-warm { background: var(--warm-bg); color: var(--warm-ink); border-color: var(--warm-line); }
+.rpt .card-icon.is-neutral { background: var(--line-soft); color: var(--dim); border-color: var(--line); }
+.rpt .card-main { flex: 1; min-width: 0; }
+.rpt .card-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rpt .card-title {
+  margin: 0; font-family: var(--serif); font-size: 1.12rem; font-weight: 700;
+  letter-spacing: -.018em; line-height: 1.24; color: var(--ink);
+}
+.rpt .card-sub { margin: 5px 0 0; font-size: .86rem; line-height: 1.48; color: var(--dim); }
+.rpt .card-sub b { color: var(--ink); }
+.rpt .elapsed { color: var(--dim); font-size: .74rem; white-space: nowrap; }
+.rpt .agent-reply {
+  margin: 10px 0 0; padding: 10px 12px; border-left: 2px solid var(--purple-line);
+  background: var(--lav-soft); border-radius: 0 8px 8px 0; font-size: .86rem;
+  line-height: 1.5; color: var(--text-2);
+}
+
+/* ── existing-group prompt (M-6 guard 2) ───────────────────────────────── */
+.rpt .prompt-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px;
+  margin: 10px 0 0; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--purple-line); background: var(--lav-soft);
+  font-size: .84rem; line-height: 1.45; color: var(--text-2);
+}
+.rpt .prompt-note b { color: var(--ink); }
+.rpt .prompt-note .hint { margin: 0; width: 100%; }
+
+/* ── copy block (instruction pre + copy + clipboard fallback) ──────────── */
+.rpt .copyblock { margin-top: 12px; }
+.rpt .copyblock pre {
+  margin: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg); color: var(--ink); font-family: var(--mono);
+  font-size: .72rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 320px; overflow: auto;
+}
+.rpt .copy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; }
+.rpt .copy-meta .hint { margin: 0; flex: 1 1 200px; }
+.rpt .copy-fallback { margin-top: 6px; }
+.rpt textarea.copyarea {
+  width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  color: var(--ink); font-family: var(--mono); font-size: .72rem; line-height: 1.55;
+  padding: 10px 11px; resize: vertical; min-height: 88px;
+}
+.rpt textarea.copyarea:focus { outline: 2px solid var(--purple); outline-offset: 1px; }
+
+/* ── disclosures (44px summary, focusable) ─────────────────────────────── */
+.rpt .disclosure { border-top: 1px solid var(--line-soft); margin-top: 12px; padding-top: 2px; }
+.rpt .disclosure > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; min-height: 44px; padding: 8px 0;
+  font-size: .82rem; font-weight: 550; color: var(--purple);
+}
+.rpt .disclosure > summary::-webkit-details-marker { display: none; }
+.rpt .disclosure > summary:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; border-radius: 6px; }
+.rpt .disclosure[open] > summary .chev { transform: rotate(180deg); }
+
+/* ── banners ───────────────────────────────────────────────────────────── */
+.rpt .banner-body { flex: 1; min-width: 0; }
+.rpt .banner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.rpt .banner--plain { border-color: var(--line); background: var(--line-soft); color: var(--text-2); }
+.rpt .banner--mint { border-color: var(--mint-line); background: var(--mint-bg); color: var(--mint-ink); }
+.rpt .banner--amber { border-color: var(--amber-line); background: var(--amber-bg); color: var(--amber); }
+.rpt .banner--warm { border-color: var(--warm-line); background: var(--warm-bg); color: var(--warm-ink); }
+.rpt .banner b { font-weight: 600; }
+.rpt .banner + .banner { margin-top: 8px; }
+
+/* ── metric list inside a group (new / detail) ─────────────────────────── */
+.rpt .metric-list { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--line-soft); }
+.rpt .metric-list li {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 10px 0; border-bottom: 1px solid var(--line-soft);
+}
+.rpt .metric-list .m-main { flex: 1; min-width: 0; }
+.rpt .metric-list .m-name { font-size: .88rem; font-weight: 600; color: var(--ink); }
+.rpt .metric-list .m-period { margin-top: 2px; font-size: .74rem; color: var(--dim); line-height: 1.4; }
+.rpt .metric-list .m-ask { margin-top: 2px; font-size: .76rem; color: var(--dim); line-height: 1.4; }
+.rpt .metric-list .m-val {
+  flex: none; text-align: right; font-size: .9rem; font-weight: 600;
+  font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.rpt .metric-list .m-val.is-missing { font-weight: 500; font-size: .82rem; color: var(--dim); white-space: normal; }
+.rpt .metric-list .m-val.is-blocked { font-weight: 500; font-size: .82rem; color: var(--warm-ink); white-space: normal; }
+.rpt .metric-list .m-val.is-error { font-weight: 500; font-size: .82rem; color: var(--red); white-space: normal; }
+.rpt .metric-list .m-val.is-stale { color: var(--amber); }
+
+/* ── group detail ──────────────────────────────────────────────────────── */
+.rpt .trk-statusline { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rpt .trk-statusline .small { color: var(--dim); font-size: .72rem; }
+.rpt .mlist .m-row-foot { margin-top: 6px; }
+.rpt .row-action {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 0 2px;
+  background: none; border: 0; cursor: pointer; font: inherit;
+  font-size: .78rem; font-weight: 550; color: var(--purple);
+}
+.rpt .row-action:hover { text-decoration: underline; text-underline-offset: 2px; }
+.rpt .row-action:disabled { opacity: .5; cursor: default; text-decoration: none; }
+.rpt .row-action:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; border-radius: 6px; }
+
+.rpt .manage {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 4px 12px 12px;
+}
+.rpt .manage-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  min-height: 48px; padding: 6px 0; border-bottom: 1px solid var(--line-soft);
+}
+.rpt .manage-row .lbl { font-size: .84rem; font-weight: 550; color: var(--ink); }
+.rpt .manage-row .val { font-size: .84rem; color: var(--dim); }
+.rpt .manage-row .report-link { margin: 0; }
+.rpt .manage-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.rpt .manage-actions .btn { flex: 1 1 120px; }
+.rpt .manage .hint { margin: 6px 0 2px; }
+
+.rpt .seg {
+  display: inline-flex; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg); overflow: hidden;
+}
+.rpt .seg button {
+  min-height: 44px; min-width: 72px; padding: 0 14px; border: 0; background: transparent;
+  font: inherit; font-size: .8rem; font-weight: 550; color: var(--dim); cursor: pointer;
+}
+.rpt .seg button[aria-pressed="true"] { background: var(--lav-soft); color: var(--purple-ink); font-weight: 650; }
+.rpt .seg button + button { border-left: 1px solid var(--line); }
+.rpt .seg button:disabled { opacity: .5; cursor: default; }
+.rpt .seg button:focus-visible { outline: 2px solid var(--purple); outline-offset: -2px; }
+
+/* switch: the input covers the whole 44px label so it is tappable and focusable */
+.rpt .switch {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 52px; min-height: 44px; cursor: pointer; flex: none;
+}
+.rpt .switch input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer;
+}
+.rpt .switch > span {
+  position: relative; width: 40px; height: 24px; border-radius: 999px;
+  background: var(--line); border: 1px solid var(--rule); transition: background .15s ease;
+}
+.rpt .switch > span:before {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+  border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, .2);
+  transition: transform .15s ease;
+}
+.rpt .switch input:checked + span { background: var(--purple); border-color: var(--purple); }
+.rpt .switch input:checked + span:before { transform: translateX(16px); }
+.rpt .switch input:focus-visible + span { outline: 2px solid var(--purple); outline-offset: 3px; }
+.rpt .switch input:disabled + span { opacity: .5; }
+
+.rpt .toggle-line {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 18px; padding: 4px 2px; border-top: 1px solid var(--line);
+}
+.rpt .toggle-line .lbl { font-size: .84rem; font-weight: 550; color: var(--ink); }
+
+.rpt .pair-list { margin: 6px 0 4px; display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; }
+.rpt .pair-list dt { font-size: .74rem; color: var(--dim); }
+.rpt .pair-list dd { margin: 0; font-size: .78rem; color: var(--text-2); overflow-wrap: anywhere; }
+.rpt .pair-list code { font-family: var(--mono); font-size: .72rem; color: var(--ink); }
+
+/* ── retire confirm dialog ─────────────────────────────────────────────── */
+.rpt .dialog-scrim {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  padding: 18px; background: rgba(23, 22, 25, .45);
+}
+.rpt .dialog {
+  width: 100%; max-width: 420px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 16px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, .28);
+}
+.rpt .dialog h3 { margin: 0 0 6px; font-family: var(--serif); font-size: 1.14rem; font-weight: 700; letter-spacing: -.015em; }
+.rpt .dialog p { margin: 0; font-size: .86rem; color: var(--dim); line-height: 1.5; }
+.rpt .dialog .btn-row { margin-top: 16px; }
+.rpt .dialog .btn-row .btn { flex: 1 1 110px; }
+
+.rpt .btn--danger { background: var(--red); color: #fff; border-color: transparent; }
+.rpt .btn--danger:hover { filter: brightness(.94); }
+@media (prefers-color-scheme: dark) { .rpt .btn--danger { color: #1B1920; } }
+
+/* ── tracking list rows ────────────────────────────────────────────────── */
+.rpt .track-item { border-bottom: 1px solid var(--line); }
+.rpt .track-item .track-row { border-bottom: 0; }
+.rpt .track-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 0 0 12px; }
+.rpt .track-ask { display: block; margin-top: 4px; font-size: .8rem; line-height: 1.42; color: var(--warm-ink); }
+.rpt .track-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; }
+.rpt .track-metrics .tm { font-size: .74rem; color: var(--dim); line-height: 1.4; }
+.rpt .elapsed-inline { font-size: .74rem; color: var(--dim); }
+.rpt .track-row { min-height: 56px; }
+.rpt .track-row .chev { margin-top: 2px; }

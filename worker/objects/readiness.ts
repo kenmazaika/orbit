@@ -45,6 +45,14 @@ export type ReadinessReport = {
   install: InstallMode;
   installDetail: InstallDetail | null;
   workflows: number | null;
+  /**
+   * M-11 capability handshake: whether the paired agent's CLI has the
+   * `orbit metrics` commands. `null` means the bridge never reported it, which
+   * is "unknown", never "supported".
+   */
+  metricsSupport: boolean | null;
+  /** The CLI version the bridge reported (`orbit --version`), if it reported one. */
+  cliVersion: string | null;
 };
 
 export type DurabilityReason =
@@ -84,6 +92,10 @@ export type ConnectionReadiness = {
   /** Why `durable` has that value. `not_verified` is the honest "service installed, reboot not observed". */
   durability: DurabilityReason;
   workflows: number | null;
+  /** M-11: whether the agent's CLI has the metrics commands (null = not reported). */
+  metricsSupport: boolean | null;
+  /** CLI version the bridge reported, if any. */
+  cliVersion: string | null;
   /** Which checks actually ran. A claim is never shown if its check did not run. */
   ran: { connected: boolean; communication: boolean; capabilities: boolean };
   claims: { connected: boolean; communication: boolean; capabilities: boolean };
@@ -101,6 +113,14 @@ function asCount(v: any): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v)) return null;
   if (v < 0) return null;
   return Math.min(Math.floor(v), 1_000_000);
+}
+
+const VERSION_RE = /^[0-9A-Za-z.+_-]{1,24}$/;
+
+function asVersion(v: any): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return VERSION_RE.test(s) ? s : null;
 }
 
 const SUPERVISORS = new Set<InstallSupervisor>(['systemd-user', 'systemd-system', 'systemd', 'launchd', 'none']);
@@ -138,6 +158,12 @@ export function normalizeReport(body: any, now = Date.now()):
   let at = new Date(String(body.at || '')).getTime();
   if (!Number.isFinite(at) || at > now + 5 * 60 * 1000) at = now;
 
+  // M-11: optional capability handshake. A bridge that predates the metrics
+  // commands sends neither field, so both stay null ("unknown").
+  const rawMetrics = body.metrics_support !== undefined ? body.metrics_support : body.checks?.metrics?.ok;
+  const metricsSupport = asBool(rawMetrics);
+  const cliVersion = asVersion(body.cli_version !== undefined ? body.cli_version : body.checks?.metrics?.cli_version);
+
   return {
     report: {
       at: new Date(at).toISOString(),
@@ -146,6 +172,8 @@ export function normalizeReport(body: any, now = Date.now()):
       install,
       installDetail: asInstallDetail(body.install_detail),
       workflows: asCount(body.workflows),
+      metricsSupport,
+      cliVersion,
     },
   };
 }
@@ -178,6 +206,8 @@ export async function readReadiness(db: Db, keyId: string): Promise<ReadinessRep
     install: data.install === 'service' || data.install === 'manual' ? data.install : 'unknown',
     installDetail: asInstallDetail(data.installDetail ?? data.install_detail),
     workflows: asCount(data.workflows),
+    metricsSupport: asBool(data.metricsSupport ?? data.metrics_support),
+    cliVersion: asVersion(data.cliVersion ?? data.cli_version),
   };
 }
 
@@ -231,6 +261,8 @@ export function connectionReadiness(
     state: 'none', runner: null, lastUsedAt: null, checkedAt: null, install: null,
     installDetail: null, durable: null, durability: null,
     workflows: null,
+    metricsSupport: null,
+    cliVersion: null,
     ran: { connected: false, communication: false, capabilities: false },
     claims: { connected: false, communication: false, capabilities: false },
     next: null,
@@ -284,6 +316,8 @@ export function connectionReadiness(
     durable,
     durability,
     workflows,
+    metricsSupport: report.metricsSupport ?? null,
+    cliVersion: report.cliVersion ?? null,
     ran: { connected: apiOk, communication: true, capabilities: hasCount },
     claims: {
       connected: apiOk,

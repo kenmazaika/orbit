@@ -365,7 +365,8 @@
 .rpt .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
 .rpt .chip {
   display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--surface); color: var(--text-2); font: inherit; font-size: .78rem;
+  background: var(--surface); color: var(--text-2); font: inherit; font-family: inherit;
+  font-size: .78rem; letter-spacing: 0; text-transform: none;
   padding: 0 13px; min-height: 44px; cursor: pointer; white-space: nowrap;
 }
 .rpt .chip:hover { border-color: var(--purple-line); color: var(--purple); }

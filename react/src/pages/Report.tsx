@@ -384,7 +384,9 @@ const STARTER_CHIPS = [
   'A social audience', "A project's GitHub", "Your app's users",
 ];
 
-export function TrackSetupPanel({ connected, onDone }: { connected: boolean; onDone?: () => void }) {
+export function TrackSetupPanel({ connected, onDone, onCreated }: {
+  connected: boolean; onDone?: () => void; onCreated?: (requestId: string) => void;
+}) {
   const [prompt, setPrompt] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [sent, setSent] = React.useState(false);
@@ -399,8 +401,11 @@ export function TrackSetupPanel({ connected, onDone }: { connected: boolean; onD
         credentials: 'same-origin', body: JSON.stringify({ prompt: text }),
       });
       if (!res.ok) throw new Error('request failed');
+      let created: any = null;
+      try { created = await res.json(); } catch { created = null; }
       setSent(true); setPrompt('');
       onDone?.();
+      if (created?.request_id) onCreated?.(String(created.request_id));
     } catch {
       setErr('That did not go through. Try again in a moment.');
     } finally {
@@ -653,120 +658,6 @@ export function ReportHistoryPage() {
           <p className="quiet-line">Days with no report are not listed here. Opening one shows the last report before it.</p>
         </>
       ) : null}
-    </div>
-  );
-}
-
-// ──────────────────────────────────────── minimal Tracking surfaces ─────
-
-export function TrackingPage() {
-  const [groups, setGroups] = React.useState<any[] | null>(null);
-  const [connected, setConnected] = React.useState<boolean | null>(null);
-  const [failed, setFailed] = React.useState(false);
-  const load = React.useCallback(() => {
-    getJson('/api/v1/metrics/groups').then((r) => {
-      if (r.ok && Array.isArray(r.body?.groups)) setGroups(r.body.groups);
-      else setFailed(true);
-    });
-  }, []);
-  React.useEffect(() => {
-    load();
-    getJson('/api/v1/onboarding').then((r) => setConnected(Boolean(r.body?.connected)));
-  }, [load]);
-  if (groups && groups.length === 0) {
-    return (
-      <div className="rpt">
-        <h1 className="report-title" style={{ marginTop: 4 }}>Your Daily Report</h1>
-        {connected === null ? <p className="quiet-line">Loading…</p> : <TrackSetupPanel connected={connected} onDone={load} />}
-      </div>
-    );
-  }
-  return (
-    <div className="rpt">
-      <h1 className="report-title">Tracking</h1>
-      <p className="report-summary">The numbers your agent is watching. Open a group to see its metrics.</p>
-      {failed ? <p className="quiet-line">Tracking is unavailable right now.</p> : null}
-      {groups === null && !failed ? <p className="quiet-line">Loading tracked groups…</p> : null}
-      {groups && groups.length > 0 ? (
-        <div className="track-list">
-          {groups.map((g: any) => (
-            <Link className="track-row" key={g.id} to={`/tracking/${encodeURIComponent(g.id)}`}>
-              <span className="track-row-main">
-                <span className="track-top">
-                  <span className="track-name">{g.title}</span>
-                  <span className={`pill ${pillClass(g.display_status)}`.trim()}>{g.status_label}</span>
-                </span>
-                {g.purpose ? <span className="track-purpose">{g.purpose}</span> : null}
-                {g.latest?.display_value ? (
-                  <span className="track-preview">{g.latest.display_value} · as of {formatShortDate(String(g.latest.collected_at || '').slice(0, 10))}</span>
-                ) : null}
-              </span>
-              <Chevron />
-            </Link>
-          ))}
-        </div>
-      ) : null}
-      <div className="btn-row">
-        <Link className="btn btn--ghost btn--small" to="/tracking/new">Add something to track</Link>
-      </div>
-    </div>
-  );
-}
-
-export function TrackingGroupPage() {
-  const { groupId } = useParams();
-  const [data, setData] = React.useState<any>(null);
-  const [notFound, setNotFound] = React.useState(false);
-  React.useEffect(() => {
-    let alive = true;
-    if (!groupId) { setNotFound(true); return; }
-    getJson(`/api/v1/metrics/groups/${encodeURIComponent(groupId)}`).then((r) => {
-      if (!alive) return;
-      if (r.ok && r.body?.group) setData(r.body);
-      else setNotFound(true);
-    });
-    return () => { alive = false; };
-  }, [groupId]);
-  if (notFound) {
-    return (
-      <div className="rpt">
-        <h1 className="report-title">Tracked group not found</h1>
-        <div className="btn-row btn-row--inline"><Link className="btn btn--quiet btn--small" to="/tracking">Back to Tracking</Link></div>
-      </div>
-    );
-  }
-  if (!data) return <div className="rpt"><p className="quiet-line">Loading tracked group…</p></div>;
-  const g = data.group;
-  const metrics = Array.isArray(data.metrics) ? data.metrics : [];
-  return (
-    <div className="rpt">
-      <Link className="report-link" to="/tracking">← Tracking</Link>
-      <h1 className="report-title">{g.title}</h1>
-      <div className="group-statusline" style={{ marginBottom: 8 }}>
-        <span className={`pill ${pillClass(g.display_status)}`.trim()}>{g.status_label}</span>
-        {g.attention?.line ? <span className="group-attention">{g.attention.line}</span> : null}
-      </div>
-      {g.purpose ? <p className="report-summary">{g.purpose}</p> : null}
-      {g.observation?.needs?.[0] ? <p className="quiet-line">{g.observation.needs[0]}</p> : null}
-      <div className="mlist">
-        {metrics.map((m: any) => (
-          <div className="m-row" key={m.id}>
-            <div className="m-row-top">
-              <span className="m-name">{m.label}</span>
-              <span className="m-val">{m.latest?.display_value || m.status_label}</span>
-            </div>
-            <div className="m-row-meta">
-              <span>{m.status_label}</span>
-              {m.source ? <span>{m.source}</span> : null}
-              {m.collected_at ? <span>as of {formatShortDate(String(m.collected_at).slice(0, 10))}</span> : null}
-            </div>
-            {m.ask || m.next_step_resolved ? <p className="m-row-next">{m.ask || m.next_step_resolved}</p> : null}
-          </div>
-        ))}
-      </div>
-      <div className="btn-row">
-        <Link className="btn btn--quiet btn--small" to="/report">Open the Daily Report</Link>
-      </div>
     </div>
   );
 }

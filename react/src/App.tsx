@@ -4,8 +4,8 @@ import Feed from './pages/Content';
 import { Archive, NotePage, Saved } from './pages/Content';
 import {
   LatestReportPage, ReportHistoryPage, ReportSlugPage,
-  TrackingPage, TrackingGroupPage,
 } from './pages/Report';
+import { TrackingGroupPage, TrackingNewPage, TrackingPage } from './pages/Tracking';
 import Artifacts from './pages/Artifacts';
 import ArtifactDetail from './pages/ArtifactDetail';
 import Inbox from './pages/Inbox';
@@ -70,7 +70,7 @@ export default function App() {
         <Route path="/report/history" element={<ReportHistoryPage />} />
         <Route path="/report/:param" element={<ReportSlugPage />} />
         <Route path="/tracking" element={<TrackingPage />} />
-        <Route path="/tracking/new" element={<TrackingPage />} />
+        <Route path="/tracking/new" element={<TrackingNewPage />} />
         <Route path="/tracking/:groupId" element={<TrackingGroupPage />} />
         <Route path="/notes/:slug" element={<NotePage />} />
         <Route path="/artifacts" element={<Artifacts />} />

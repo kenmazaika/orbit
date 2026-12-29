@@ -117,6 +117,41 @@ test('a human session cannot write readiness', async () => {
   assert.equal(res.status, 403);
 });
 
+test('readiness reports the metrics capability handshake (M-11) and defaults it to unknown', async () => {
+  const db = makeDb();
+  // An older bridge sends neither field: unknown, never assumed supported.
+  await request(db, '/connections/readiness', { method: 'POST', token: BRIDGE_TOKEN, body: report() });
+  let payload = await onboardingPayload(db, WS);
+  assert.equal(payload.readiness.metricsSupport, null);
+  assert.equal(payload.readiness.cliVersion, null);
+
+  // A bridge that checked its CLI reports both; the welcome payload repeats them.
+  await request(db, '/connections/readiness', {
+    method: 'POST', token: BRIDGE_TOKEN,
+    body: report({ metrics_support: true, cli_version: '0.4.2' }),
+  });
+  payload = await onboardingPayload(db, WS);
+  assert.equal(payload.readiness.metricsSupport, true);
+  assert.equal(payload.readiness.cliVersion, '0.4.2');
+
+  // A CLI that predates the metrics commands says so, so /tracking/new can hide the form.
+  await request(db, '/connections/readiness', {
+    method: 'POST', token: BRIDGE_TOKEN,
+    body: report({ checks: { orbit_api: { ok: true }, agent_reply: { ok: true }, metrics: { ok: false, cli_version: '0.3.9' } } }),
+  });
+  payload = await onboardingPayload(db, WS);
+  assert.equal(payload.readiness.metricsSupport, false);
+  assert.equal(payload.readiness.cliVersion, '0.3.9');
+
+  // A version string is sanitized to a short token (never free text).
+  await request(db, '/connections/readiness', {
+    method: 'POST', token: BRIDGE_TOKEN,
+    body: report({ metrics_support: true, cli_version: '<script>alert(1)</script>' }),
+  });
+  payload = await onboardingPayload(db, WS);
+  assert.equal(payload.readiness.cliVersion, null);
+});
+
 test('readiness is not readable without authentication', async () => {
   const db = makeDb();
   const res = await request(db, '/onboarding', { authed: false });

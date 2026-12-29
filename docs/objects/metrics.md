@@ -63,7 +63,7 @@ bodies follow `design/B01-information-architecture.md` §6.1.
 
 | Route | Notes |
 |---|---|
-| `GET /metrics/groups` | `{groups:[…group, display_status, status_label, attention, latest]}` |
+| `GET /metrics/groups` | `{groups:[…group, display_status, status_label, attention, latest, metrics]}` — each row also carries its derived per-metric views (additive, I05: the Tracking list shows `Tracking M of N metrics` with the blocked metrics' own status words in one read) |
 | `POST /metrics/groups` | `{title, purpose?, slug?, request_id?}`; title/slug normalized; normalized title-or-slug match returns `200 {group, existing:true}` (never a second group); `lifecycle_intent` defaults to `setup` |
 | `GET /metrics/groups/:id` | id or slug; `{group, metrics (with derived status), observations:[latest], measurements:{latest, series}}` |
 | `PATCH /metrics/groups/:id` | `title`, `lifecycle_intent`, `collection_cadence`, `collection_time`, `include_in_report`, `glance_metric_ids`; `active` requires an existing `ok` measurement |
@@ -75,6 +75,7 @@ bodies follow `design/B01-information-architecture.md` §6.1.
 | `GET /metrics/measurements` | `?metric_id&from&to&current=1`; workspace filter first |
 | `GET /metrics/desired` | reconciler view of every group (state + cadence fields + `collection_marker: orbit-metrics:<group_id>`) |
 | `POST /metrics/requests` | human-only; `{prompt}` 1–500 chars; open/working dedupe by normalized prompt across the workspace; `existing_groups` snapshot; enqueues exactly one `metrics.setup` action only when the runner is ready (readiness report + live window); `transport: action|paste` |
+| `GET /metrics/requests` | human-only (I05); the in-flight setup requests for `/tracking`, newest first, same `requestView` shape as the single read |
 | `GET /metrics/requests/:id` | human-only; effective status derived from the linked action (`open|working|needs_input|done|failed|cancelled`) |
 | `POST /metrics/requests/:id/retry` | human-only; same request id, refreshed `existing_groups` + instruction, one new `metrics.setup` action per attempt when the runner is ready, else the paste instruction |
 
@@ -87,6 +88,21 @@ X sign-in`, or `{B} of {N} metrics need attention · {k} need your X sign-in`).
 The hosted overlay maps `/metrics/*` to `objects:read` (GET) / `objects:write`
 (mutations) and `/metrics/requests*` to `human-only` in `cloud/cloud.js`
 `requiredScope()` (pinned by `orbit-cloud/tests/metrics-scope.test.mjs`).
+
+### Additive fields for the Tracking UI (card I05)
+
+- `metricViews[].ask_short` — the short phrase the server already puts in the
+  attention line (`X sign-in`, `TikTok sign-in`, …), so a blocked metric row can
+  read `Needs your X sign-in` without re-deriving it in the browser. `null` when
+  the metric has no ask.
+- Readiness capability handshake (M-11): `POST /connections/readiness` accepts
+  optional `metrics_support` (boolean, or `checks.metrics.ok`) and `cli_version`
+  (sanitized `^[0-9A-Za-z.+_-]{1,24}$`), stored on the report and repeated in
+  `GET /onboarding` as `readiness.metricsSupport` / `readiness.cliVersion`. A
+  bridge that predates the metrics commands sends neither, so both read `null`
+  ("unknown", never assumed supported). `/tracking/new` hides the form under
+  "Your agent needs an update — re-pair to add tracking" only when the handshake
+  says `false` (`worker/objects/readiness.ts`).
 
 ## Rollback
 

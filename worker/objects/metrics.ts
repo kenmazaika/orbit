@@ -436,6 +436,7 @@ function metricViewFor(input: {
         : state)
       : lifecycle,
     ask: ask || null,
+    ask_short: ask ? askShortPhrase(ask) : null,
     next_step_resolved: nextStep,
     observation_note: mark?.note || null,
     latest: latestView,
@@ -1054,7 +1055,14 @@ export async function handleMetricsApi(
     const groups = await workspaceMetricRows(db, ws, GROUP);
     const metrics = await workspaceMetricRows(db, ws, METRIC);
     const measurements = await currentMeasurements(db, ws);
-    const views = groups.map((g) => buildGroupBundle({ groupRow: g, metricRows: metrics, currentMeasurements: measurements, now }).group);
+    // Each row also carries its derived per-metric views so `/tracking` can show
+    // "Tracking M of N metrics" with the blocked metrics' own status words in one
+    // read (additive to the IA §6.1 group shape; the detail route still returns
+    // `{group, metrics, observations, measurements}`).
+    const views = groups.map((g) => {
+      const bundle = buildGroupBundle({ groupRow: g, metricRows: metrics, currentMeasurements: measurements, now });
+      return { ...bundle.group, metrics: bundle.metricViews };
+    });
     return ok({ groups: views });
   }
 
@@ -1762,6 +1770,17 @@ export async function handleMetricsApi(
   }
 
   const requestOne = rest.match(/^\/requests\/([^/]+)$/);
+  if (rest === '/requests' && request.method === 'GET') {
+    // In-flight setup requests for `/tracking`: the same requestView the single
+    // read returns, newest first. Human-only like every other request route.
+    if (!humanOnly) return bad('human_only', 403);
+    const rows = (await workspaceMetricRows(db, ws, REQUEST))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+    const requests: any[] = [];
+    for (const row of rows) requests.push(await requestView(db, ws, row));
+    return ok({ requests });
+  }
+
   if (requestOne && request.method === 'GET') {
     if (!humanOnly) return bad('human_only', 403);
     const id = decodeURIComponent(requestOne[1]);

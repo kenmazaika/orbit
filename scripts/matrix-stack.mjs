@@ -27,6 +27,12 @@ import {
 import { getWork, applyAgentResult } from '../worker/objects/work.ts';
 import { backfillArtifacts } from '../worker/objects/migrate.ts';
 import { setEvaluationEnabled, createEvaluationBatch, submitEvaluationItem, submitEvaluationPair } from '../worker/objects/evaluation.ts';
+// The shipped WORKFLOW_CATALOG is intentionally empty since the Daily Report sprint
+// retired the default proactive workflows. This review stack still exercises the
+// generic workflow-installation UI, so it pushes the process-local fixture
+// definitions (the same pattern tests/objects/fixtures/workflow-catalog-fixture.mjs
+// uses); nothing retired ships in the product.
+import { seedWorkflowCatalog } from '../tests/objects/fixtures/workflow-catalog-fixture.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DIST = join(ROOT, 'react', 'dist');
@@ -303,6 +309,7 @@ nextMorning.setDate(nextMorning.getDate() + 1);
 nextMorning.setHours(7, 30, 0, 0);
 const iso = (ms) => new Date(Date.now() + ms).toISOString();
 
+seedWorkflowCatalog();
 await api('/workflow-installations', { token: TOKEN });
 await api('/connections/readiness', {
   method: 'POST', token: TOKEN,

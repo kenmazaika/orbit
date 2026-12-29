@@ -49,6 +49,17 @@
       "bytes": 79398,
       "dpr": 2,
       "sha256": "6b866c577abdc8d7af9abec01b726efa12898e29b90bd28e0ed5bc2e92ca8c7a"
+    },
+    "report": {
+      "src": "/screens/report-390.webp",
+      "route": "/report",
+      "width": 390,
+      "height": 760,
+      "pixelWidth": 780,
+      "pixelHeight": 1520,
+      "bytes": 51774,
+      "dpr": 2,
+      "sha256": "225f68a2b6e27a20069b6d2a4a185b5124201af8c37e682bf600683e5f559330"
     }
   }
 }

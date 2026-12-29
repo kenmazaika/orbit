@@ -14,17 +14,25 @@ type Check = { ok: boolean; label: string; detail: string };
 
 /* The workspace page introduces the Daily Report instead of a catalog of
    proactive skills. The tracked state comes from the same metrics API the
-   Daily Report and Tracking pages use; before it loads the button is still the
-   one action worth taking. */
-function useTrackedGroupCount() {
+   Daily Report and Tracking pages use: the server's own display status and
+   status label, never a status derived in the browser. Before it loads the
+   button is still the one action worth taking. */
+function useTrackedGroups() {
   const q = useQuery({
     queryKey: ['metrics-groups-welcome'],
     queryFn: () => api('/metrics/groups') as Promise<any>,
     retry: 1,
   });
-  const groups: any[] = Array.isArray(q.data?.groups) ? q.data.groups : [];
-  const tracked = groups.filter((g) => g && g.display_status !== 'retired').length;
-  return { loading: q.isLoading, tracked };
+  const all: any[] = Array.isArray(q.data?.groups) ? q.data.groups : [];
+  const groups = all
+    .filter((g) => g && g.display_status !== 'retired')
+    .map((g) => ({
+      id: String(g.id || g.slug || g.title),
+      title: String(g.title || 'Tracked group'),
+      status: String(g.status_label || g.display_status || ''),
+      display: String(g.display_status || ''),
+    }));
+  return { loading: q.isLoading, groups };
 }
 
 function ago(iso?: string | null) {
@@ -41,7 +49,7 @@ function ago(iso?: string | null) {
 
 export default function Welcome() {
   const nav = useNavigate();
-  const reportState = useTrackedGroupCount();
+  const reportState = useTrackedGroups();
   const [agent, setAgent] = React.useState<'OpenClaw' | 'Hermes'>('OpenClaw');
   const [instruction, setInstruction] = React.useState('');
   const [expires, setExpires] = React.useState('');
@@ -271,19 +279,28 @@ export default function Welcome() {
 
       <section className="wel-start" aria-labelledby="wel-start-title">
         <h2 id="wel-start-title">Your Daily Report</h2>
-        <p className="wel-start-intro">A short report each morning on the numbers you asked your agent to watch. Say what you want to keep an eye on in one sentence — your agent checks what it can measure and sets it up.</p>
-        <p className="wel-note wel-report-state">
-          {reportState.loading
-            ? 'Checking what you track…'
-            : reportState.tracked === 0
-              ? 'Nothing tracked yet'
-              : `${reportState.tracked} ${reportState.tracked === 1 ? 'group' : 'groups'} tracked`}
-        </p>
+        <p className="wel-start-intro">A short report each morning on the numbers you asked your agent to watch: the latest reading, what changed, and anything that needs your attention. Say what you want to keep an eye on in one sentence — your agent checks what it can measure and sets it up.</p>
+        {reportState.loading
+          ? <p className="wel-note wel-report-state">Checking what you track…</p>
+          : reportState.groups.length === 0
+            ? <p className="wel-note wel-report-state">Not set up yet — nothing is tracked. Add the first thing you want to keep an eye on and the report starts arriving each morning.</p>
+            : <>
+              <p className="wel-note wel-report-state">{reportState.groups.length === 1 ? 'Set up — tracking one group:' : `Set up — tracking ${reportState.groups.length} groups:`}</p>
+              <ul className="wel-start-list" aria-label="What you track">
+                {reportState.groups.slice(0, 5).map((g) => <li key={g.id}>
+                  <span className="wel-start-top"><b>{g.title}</b><span className="wel-start-status">{g.status}</span></span>
+                </li>)}
+                {reportState.groups.length > 5 && <li><span className="wel-start-what">and {reportState.groups.length - 5} more</span></li>}
+              </ul>
+            </>}
         <div className="wel-row">
-          <Link className="wel-btn" to="/tracking/new">Set up your report</Link>
+          <Link className="wel-btn" to="/tracking/new">{reportState.groups.length === 0 ? 'Set up your report' : 'Add something to track'}</Link>
           <Link className="wel-btn ghost" to="/report">Open Daily report</Link>
         </div>
-        <p className="wel-note">Your report arrives in Feed and under Daily report in the menu. You can add, pause or retire anything later.</p>
+        <p className="wel-note">
+          Your report arrives in Feed and under Daily report in the menu.
+          {reportState.groups.length > 0 && <> Pause, resume or retire anything under Tracking in the menu.</>}
+        </p>
       </section>
     </div>
   </div>;

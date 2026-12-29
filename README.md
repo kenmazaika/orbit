@@ -38,7 +38,15 @@ messages; this repo owns the workspace and workflow surfaces.
   hosted repo (`orbit-cloud/cloud/early-access.ts`, `orbit-cloud/cloud/cloud.js`
   `pairingInstruction()`), which carries the full surface table.
 - Agent guidance and install docs: `orbit-bridge/skills/orbit/SKILL.md`, `orbit-bridge/README.md`
-- Product docs and screenshots: `docs/`, `react/public/screens/`
+- Product docs and screenshots: `docs/screenshots.md` (the index and capture scripts),
+  `react/public/screens/` (landing captures + manifest); Daily Report and Tracking evidence
+  scripts live in `scripts/{report-landing-shot,report-screens,tracking-screens,welcome-screens}.mjs`
+- CLI install docs and harness guidance live in the sibling repos (`orbit-cli/README.md`,
+  `orbit-bridge/README.md`, `orbit-bridge/skills/orbit/SKILL.md`).
+
+Record the outcome for every surface above as **updated** (where) or **not required** (one line
+why) in the sprint completion handoff / acceptance notes / `00-START-HERE.md` before calling a
+sprint done.
 
 New installations provision no default proactive workflows and create no workflow cron; the
 Daily Report and tracked metrics are built-in product capability, not a workflow package.

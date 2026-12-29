@@ -1,17 +1,27 @@
 # Screenshots
 
-Every product screenshot ships from one pipeline: `scripts/marketing-screens.mjs`.
-It renders the real React build against a synthetic demonstration workspace and
-writes two canonical sets:
+Product screenshots are captured from the real React build served over the real
+`/api/v1` handler with synthetic fixtures; there are no mock-ups, HTML
+recreations, AI-generated screens, desktop captures stretched into a phone frame,
+or private workspace data anywhere in either set.
 
-- **Marketing** — the four mobile screens the public landing page uses, as
-  optimised WebP with intrinsic sizes in `react/public/screens/`.
-- **Evidence** — the in-product states the report cites (workflow library and
-  detail, setup authorization, create-a-workflow guide, no-agent states), in
-  `docs/screenshots/`.
+The public landing page uses five mobile captures in `react/public/screens/`
+(with `manifest.json` recording dimensions, bytes and hashes):
 
-There are no mock-ups, HTML recreations, AI-generated screens, desktop captures
-stretched into a phone frame, or private workspace data anywhere in either set.
+- **Feed, Inbox, Work, Artifact** — `scripts/marketing-screens.mjs`, rendered at
+  390×760 from the synthetic `ws_orbit_demo` workspace (see "The workspace seed").
+- **Daily Report** — `scripts/report-landing-shot.mjs`, rendered at 390×760 from
+  the seeded report stack (`scripts/report-stack.mjs`: the I04 report fixtures,
+  real `/api/v1` handler). It runs separately because the Daily Report seed comes
+  from those fixtures rather than the marketing workspace seed.
+
+The **Daily Report and Tracking evidence** sets (390×844 and 1280×900) are
+captured by `scripts/report-screens.mjs` and `scripts/tracking-screens.mjs` into
+the sprint evidence directory; `scripts/welcome-screens.mjs` captures `/welcome`
+(connected with tracked groups, first run, disconnected). The old **workflow
+evidence** captures in `docs/screenshots/` (workflow library/detail, setup
+authorization, create-a-workflow guide) are historical records of the retired
+default workflows; they are kept for history and are not current product state.
 
 ## Regenerate
 
@@ -82,7 +92,7 @@ wall-clock fields, and dynamic ids are recorded as route templates
 
 ## Canonical set
 
-Marketing (used by the landing page; `react/public/screens/manifest.json`):
+Landing page (used by `cloud/early-access.ts`; `react/public/screens/manifest.json`):
 
 | File | Screen |
 |---|---|
@@ -90,8 +100,17 @@ Marketing (used by the landing page; `react/public/screens/manifest.json`):
 | `react/public/screens/inbox-390.webp` | Inbox: one decision with Move to Work, one overnight update |
 | `react/public/screens/work-390.webp` | Work: instruction, plan with progress, agent reply |
 | `react/public/screens/artifact-390.webp` | Artifact chat: the feedback, the revision it produced, the follow-up |
+| `react/public/screens/report-390.webp` | Daily Report: the day's headline, attention state, at-a-glance numbers and group rows |
 
-Evidence (report; `docs/screenshots/manifest.json`):
+Re-capture the Daily Report capture after a report UI change:
+
+```bash
+npm --prefix react run build
+node scripts/report-landing-shot.mjs     # writes report-390.webp + manifest entry
+```
+
+Evidence — historical workflow surfaces (`docs/screenshots/manifest.json`; retired
+default workflows, kept as historical records, not regenerated):
 
 | File | Screen |
 |---|---|
@@ -108,11 +127,12 @@ DPR and a SHA-256 of the captured pixels. The landing page sets `width`/`height`
 from the manifest, so the images reserve their space and cause no layout shift;
 they are lazy-loaded below the fold.
 
-The four marketing screens tell one story, in the order the page uses them:
+The landing captures tell one story, in the order the page uses them:
 the agent's overnight dispatch lands in Feed, raises a decision in Inbox, the
-decision moves to Work with a plan and progress, and the brief returns as an
-artifact revised after your feedback. The landing page labels the example
-content as illustrative.
+decision moves to Work with a plan and progress, the brief returns as an artifact
+revised after your feedback, and the Daily Report shows the numbers the person
+asked the agent to watch. The landing page labels the example content as
+illustrative.
 
 ## Adding or changing a shot
 

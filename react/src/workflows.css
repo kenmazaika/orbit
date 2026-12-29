@@ -515,11 +515,13 @@
   letter-spacing: -.01em;
 }
 .wel-start-intro { margin: 0 0 12px; color: var(--dim); font-size: .9rem; line-height: 1.5; }
+.wel-start .wel-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
 .wel-start-list { list-style: none; margin: 0 0 12px; padding: 0; }
 .wel-start-list li { padding: 11px 0; border-top: 1px solid var(--line); }
 .wel-start-list li:last-child { border-bottom: 1px solid var(--line); }
 .wel-start-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .wel-start-top b { font-size: .9rem; font-weight: 600; }
+.wel-start-status { flex: 0 0 auto; font-size: .78rem; color: var(--dim); text-align: right; }
 .wel-start-where {
   flex: 0 0 auto;
   font-family: var(--mono);

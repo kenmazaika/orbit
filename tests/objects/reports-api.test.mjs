@@ -735,20 +735,26 @@ test('workspace isolation: a report date from another workspace is a 404 and no 
   // B's own report for the same date is separate and lists no A ids or titles
   const bGroup = await makeGroup(db, { title: 'B private project' }, OTHER);
   const bMetric = await makeMetric(db, bGroup.id, { key: 'stars', label: 'Stars', unit: 'count', window_kind: 'snapshot' }, OTHER);
-  await measure(db, [{ metric_id: bMetric.id, window_kind: 'snapshot', period_start: '2026-12-28', period_end: '2026-12-28', value: 77, status: 'ok', source: 'GitHub', collected_at: hoursAgo(1) }], OTHER);
+  // Sentinel value 770077 cannot occur inside a generated hex id or millisecond timestamp,
+  // so substring absence checks below cannot collide with ids/timestamps (I12 defect 6.1).
+  await measure(db, [{ metric_id: bMetric.id, window_kind: 'snapshot', period_start: '2026-12-28', period_end: '2026-12-28', value: 770077, status: 'ok', source: 'GitHub', collected_at: hoursAgo(1) }], OTHER);
   await observe(db, bGroup.id, { status: 'ok', observed_at: hoursAgo(0), needs: [], metrics: [{ metric_id: bMetric.id, status: 'ok' }], lifecycle_intent: 'active' }, OTHER);
   const postedB = await publishReport(db, { report_date: '2026-12-28', summary: 'Workspace B report.', sections: [] }, OTHER);
   assert.equal(postedB.status, 200, JSON.stringify(postedB.body));
   const rawB = JSON.stringify(postedB.body.report);
   assert.equal(rawB.includes('Blog traffic'), false);
-  assert.equal(rawB.includes('318'), false);
+  assert.equal(rawB.includes('"display_value":"318"'), false);
+  assert.equal(rawB.includes('770077'), true);
   assert.equal(rawB.includes('B private project'), true);
 
   const gotA = await human(db, '/reports/2026-12-28');
   assert.equal(gotA.status, 200);
   const rawA = JSON.stringify(gotA.body.report);
   assert.equal(rawA.includes('B private project'), false);
-  assert.equal(rawA.includes('77'), false);
+  assert.equal(rawA.includes('"Stars"'), false);
+  assert.equal(rawA.includes(bGroup.id), false);
+  assert.equal(rawA.includes(bMetric.id), false);
+  assert.equal(rawA.includes('770077'), false);
   assert.equal(countReportObjects(db), 2, 'one report per workspace for the same date');
 });
 

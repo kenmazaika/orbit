@@ -87,7 +87,7 @@ async function reportReadiness({ metricsSupport, cliVersion = '0.4.2', hoursAgo 
   const body = {
     at: isoAgo(hoursAgo), install: 'service',
     install_detail: { supervisor: 'systemd-user', linger: true, reboot_verified: true },
-    workflows: 4,
+    workflows: 0, // product workflow catalog is empty since I08
     checks: { orbit_api: { ok: true }, agent_reply: { ok: true } },
   };
   if (metricsSupport !== undefined && metricsSupport !== null) body.metrics_support = metricsSupport;

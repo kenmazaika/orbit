@@ -18,7 +18,11 @@ The public landing page uses five mobile captures in `react/public/screens/`
 The **Daily Report and Tracking evidence** sets (390×844 and 1280×900) are
 captured by `scripts/report-screens.mjs` and `scripts/tracking-screens.mjs` into
 the sprint evidence directory; `scripts/welcome-screens.mjs` captures `/welcome`
-(connected with tracked groups, first run, disconnected). The old **workflow
+(connected with tracked groups, first run, disconnected). The **integration
+evidence** set (`i11-*.png`) is captured by `scripts/i11-screens.mjs` from the
+comprehensive fixture workspace in `scripts/integration-stack.mjs` (including the
+legacy Markdown fallback and the first-run / outdated states), together with
+`scripts/i11-journey.mjs` for the live bridge + CLI journey. The old **workflow
 evidence** captures in `docs/screenshots/` (workflow library/detail, setup
 authorization, create-a-workflow guide) are historical records of the retired
 default workflows; they are kept for history and are not current product state.

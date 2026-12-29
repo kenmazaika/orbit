@@ -199,3 +199,36 @@ attention rules vs narrative, section toggles, historical snapshot, isolation,
 finalize idempotency, history, Markdown mirror, validation). Run
 `node --test tests/objects/reports-api.test.mjs`; the full object suite is
 `npm run test:objects`.
+
+## Local end-to-end integration stack (I11)
+
+The integrated fixture stack for the Daily Report + tracking + agent flow lives in
+`scripts/integration-stack.mjs`: it serves the built React app over the real
+`/api/v1` handler backed by the in-memory node:sqlite D1 shim, seeds one workspace
+through the real `/api/v1/metrics/*` and `/api/v1/reports` API, and adds a second
+workspace (with its own API token) for isolation checks. Modes: `full` (full 3/3,
+partial X audience 1/5, 0/3 needs-access, setting-up, stale, failed, zero value,
+unknown reading, 28-day historical comparison, weekly cadence, paused, retired,
+narrative report + history, legacy Markdown dispatches), `journey` (empty workspace
+for the real bridge), `paste` (paired agent offline → paste fallback),
+`empty-connected`, `empty-disconnected`, `outdated`.
+
+```bash
+npm --prefix react run build
+# 1. end-to-end journey: paste fallback, real orbit-bridge + real orbit CLI action
+#    path, partial -> Check again -> completed, lifecycle, idempotency, isolation
+node scripts/i11-journey.mjs \
+  --cli /path/to/orbit-cli/src/orbit.mjs \
+  --bridge /path/to/orbit-bridge/bridge.mjs \
+  --out ../evidence/i11-journey --shots ../evidence/implementation-screenshots
+# 2. screenshots + UI checks (390x844, 1280x900) for the fixture workspace and states
+node scripts/i11-screens.mjs --out ../evidence/implementation-screenshots
+# 3. serve it for manual review
+node scripts/integration-stack.mjs --port 4432 --mode=full
+```
+
+`i11-journey.mjs` runs the bridge in a clean-room temp root (it never reads the
+operator's Orbit config, credentials or state), uses a local fixture bridge token,
+and stops every server it starts. `i11-screens.mjs` checks horizontal overflow,
+console errors, external requests, 44px targets and small muted text on the `.rpt`
+surfaces, plus the Daily report / Tracking menu entries and the four-tab dock.

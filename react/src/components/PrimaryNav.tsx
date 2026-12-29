@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import { attentionCount, useWorkIndex } from '../work-index';
 
 // The four primary destinations. This list is the single source used by the
@@ -56,17 +56,17 @@ export function WorkBadge() {
 export function MastheadNav({ className = '' }: { className?: string }) {
   const { pathname } = useLocation();
   return <nav className={`masthead-nav ${className}`.trim()} aria-label="Orbit">
-    {PRIMARY_ITEMS.map((item) => (
-      <NavLink
-        key={item.to}
-        to={item.to}
-        end={item.to === '/'}
-        aria-current={item.to === '/' ? (feedActive(pathname) ? 'page' : undefined) : undefined}
-      >
-        {item.label}
-        {item.to === '/work' && <WorkBadge />}
-      </NavLink>
-    ))}
+    {PRIMARY_ITEMS.map((item) => {
+      const current = item.to === '/'
+        ? (feedActive(pathname) ? 'page' : undefined)
+        : (pathname === item.to || pathname.startsWith(`${item.to}/`) ? 'page' : undefined);
+      return (
+        <Link key={item.to} to={item.to} aria-current={current}>
+          {item.label}
+          {item.to === '/work' && <WorkBadge />}
+        </Link>
+      );
+    })}
   </nav>;
 }
 

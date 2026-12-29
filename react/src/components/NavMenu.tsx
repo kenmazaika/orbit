@@ -1,7 +1,11 @@
 import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 
+// IA-3: Daily report and Tracking live in the menu (not the dock); Workflows
+// is demoted below them. The four primary destinations are unchanged.
 const LINKS: { to: string; label: string; end?: boolean }[] = [
+  { to: '/report', label: 'Daily report' },
+  { to: '/tracking', label: 'Tracking' },
   { to: '/workflows', label: 'Workflows' },
   { to: '/saved', label: 'Saved' },
   { to: '/settings', label: 'Settings' },

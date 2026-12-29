@@ -193,8 +193,9 @@ export function NotePage() {
   );
 }
 
-export function ReportPage() {
-  const { slug } = useParams();
+export function ReportPage({ slug: slugProp }: { slug?: string } = {}) {
+  const params = useParams();
+  const slug = slugProp ?? params.slug;
   // Reports are dispatches too: same workspace-scoped read, same not-found honesty.
   const [remote, setRemote] = React.useState<any>(null);
   const [failed, setFailed] = React.useState(false);

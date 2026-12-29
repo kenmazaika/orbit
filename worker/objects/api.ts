@@ -35,6 +35,7 @@ import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifac
 import { handleWorkflowApi } from './workflows.ts';
 import { handleWorkflowInstallationApi } from './workflow-installations.ts';
 import { handleMetricsApi } from './metrics.ts';
+import { handleReportsApi } from './reports.ts';
 import { handleEvaluationApi } from './evaluation-api.ts';
 import { saveReadiness, onboardingPayload, setWorkspaceSettings, touchRunnerActivity } from './readiness.ts';
 import { createFeedbackRating, listFeedbackRatings, feedbackTagCatalog } from './feedback.ts';
@@ -268,6 +269,12 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   // setup requests. Additive; every query filters on principal.workspaceId.
   const metrics = await handleMetricsApi(request, { db, principal, agent, url, route, env });
   if (metrics) return metrics;
+
+  // Daily Report (Baijie): structured report objects, attention/comparison and
+  // the Markdown mirror. Additive; workspaces with only Markdown dispatches are
+  // untouched (no report object -> GET /reports/:date is 404).
+  const reports = await handleReportsApi(request, { db, principal, agent, url, route, env });
+  if (reports) return reports;
 
   // ---- connection readiness (shared by both editions) --------------------
   // The bridge reports what its startup self-check actually proved. Only an agent

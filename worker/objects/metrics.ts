@@ -179,7 +179,7 @@ function plainObject(v: unknown): boolean {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
-async function workspaceDefaults(db: Db, workspaceId: string) {
+export async function workspaceDefaults(db: Db, workspaceId: string) {
   const row: any = await first(db, 'SELECT settings_json FROM obj_workspaces WHERE id = ?', workspaceId);
   let settings: any = {};
   try { settings = JSON.parse(row?.settings_json || '{}'); } catch { settings = {}; }
@@ -444,7 +444,7 @@ function metricViewFor(input: {
   };
 }
 
-function buildGroupBundle(input: {
+export function buildGroupBundle(input: {
   groupRow: any;
   metricRows: any[];
   currentMeasurements: any[];
@@ -527,13 +527,13 @@ function buildGroupBundle(input: {
   return { group, metricViews, measurementViews: new Map([...seriesByMetric].map(([k, rows]) => [k, rows.map(measurementView)])), observation };
 }
 
-async function workspaceMetricRows(db: Db, workspaceId: string, kind: string) {
+export async function workspaceMetricRows(db: Db, workspaceId: string, kind: string) {
   return await all(db,
     'SELECT * FROM obj_objects WHERE workspace_id = ? AND kind = ? AND deleted_at IS NULL ORDER BY created_at ASC, id ASC',
     workspaceId, kind) as any[];
 }
 
-async function currentMeasurements(db: Db, workspaceId: string) {
+export async function currentMeasurements(db: Db, workspaceId: string) {
   return await all(db,
     `SELECT * FROM obj_measurements
       WHERE workspace_id = ? AND superseded_at IS NULL
@@ -951,7 +951,7 @@ async function actionRowFor(db: Db, workspaceId: string, actionId: string | null
     'SELECT * FROM obj_agent_actions WHERE workspace_id = ? AND id = ?', workspaceId, actionId) as any;
 }
 
-async function requestView(db: Db, workspaceId: string, row: any) {
+export async function requestView(db: Db, workspaceId: string, row: any) {
   const data = json(row.data_json);
   const action = await actionRowFor(db, workspaceId, data.action_id || null);
   const eff = requestEffective(data, action);

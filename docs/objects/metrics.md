@@ -119,3 +119,67 @@ checks the shared vocabulary agrees. `metrics-api.test.mjs` drives the metric ro
 through `handleObjectsApi` (derivation precedence, weekly budgets, measurement
 validation/idempotency/supersede, cross-workspace 404 isolation, group/request dedupe,
 instruction content and the human-only gate).
+
+## Daily Report API (card I03, `worker/objects/reports.ts`)
+
+Additive `/api/v1/reports` contract from `design/B01-information-architecture.md`
+§6.1 and `design/B01-metric-report-requirements.md` §2–§8. One `obj_objects` row
+per workspace per local date: `kind = 'orbit.daily_report'`,
+`external_id = 'rpt_<YYYY-MM-DD>'`, `slug = 'YYYY-MM-DD'`, `status =
+'generated' | 'finalized'`; `data_json` is the `orbit.daily_report/v1` object.
+
+| Route | Notes |
+|---|---|
+| `GET /reports?limit` | `{reports:[{report_date, headline, generated_at}]}`, newest first; `limit` clamped 1–100 (default 20) |
+| `GET /reports/:date` | the stored report (`finalized` is returned frozen). A `generated` row is re-assembled from current metric state keeping the publisher narrative. With no report object, the workspace's current local date is assembled read-only from metric state (no persist); any other date is `404 not_found` (honest "No report for this day") |
+| `POST /reports` | `{report_date, summary, headline?, sections?, attention_notes?}` → `200 {report, warnings}`. Creates and finalizes the day's report, or finalizes an existing `generated` one. Reposting the identical narrative to a finalized report is an idempotent `200`; a different narrative is `409 report_finalized` (MR §8) |
+
+Scope: `objects:read` / `objects:write` (pinned in the hosted overlay's
+`requiredScope` and `tests/reports-scope.test.mjs`). Every read/write filters on
+`principal.workspaceId`; a report date from another workspace is a `404`.
+
+Assembly (pure `buildReportObject`, exported for tests):
+
+- **Sections** (MR §5.1): header (date/headline/summary), attention state,
+  **At a glance** (`glance_metric_ids`, 0–2 per group, fallback to `glance`
+  metrics; only `ok` readings; max 4 cards; omitted when empty), **More detail**
+  (`groups[]`: every group with a working/failing/stale row, including partial
+  groups with `Tracking M of N metrics` + `needs_attention` and blocked rows with
+  their own status word and next step), **Not in this report yet**
+  (`pending_groups[]`: only `needs_access` 0-of-N and `awaiting_setup` groups),
+  `pending_requests[]` (in-flight setup requests with no group yet), narrative
+  `sections[]` (known kinds only; empty ones omitted; `collapsed` iff > 1 item;
+  workspace `daily_report.sections: {kind: false}` toggles), `attention[]`
+  (omitted/empty when clear), footer `{tracked_groups}`.
+- **Comparisons** (MR §2): computed at read time only from stored `ok`
+  measurements of the same metric and the same `window_kind`/`window_days`;
+  labels `vs yesterday` / `vs prior N days` / `vs prior month` /
+  `vs previous snapshot` (`short_label` `vs prior Nd`); no baseline →
+  `{available:false}`. A trailing 28-day value is never "vs yesterday".
+- **Attention** (MR §4): computed from evidence only — failed, stale,
+  needs-access (per metric in a partial group, per group when 0-of-N) and the
+  metric's optional `attention_rules` (`value_at_most`, `value_below`,
+  `delta_pct_below`, `status_is`). The publisher narrative cannot invent or
+  suppress a machine item; `attention_notes` only appends `kind: 'note'` items
+  (`source: 'agent'`).
+- **Missing values** (MR §3): a genuine `0` renders `0`; `unknown` →
+  `Not collected yet` / `Waiting for first reading`; `unavailable` →
+  `Not available from <source>`; `failed` → `Couldn't collect` + reason +
+  secondary `last_good`; stale → the last value marked `Stale · as of <date>`
+  with `next_reading`. Null is never rendered as a number.
+- **Summaries**: POST returns `warnings` (does not reject) including
+  `summary_restates_values` when the summary repeats 3+ glance values (MR §5.1,
+  AC-D7).
+- **Markdown mirror** (MR §6.3): `renderReportMarkdown(report)` is a pure
+  function of the report JSON; on finalization it is published/updated as the
+  `dispatch` with `slug = report_date`, tag `Daily report`, title = headline,
+  summary = report summary. `/dispatches/:slug` and `/report/:slug` keep working;
+  a workspace with only Markdown dispatches has no report object, so
+  `/reports/:date` is a `404` and the old path is authoritative.
+
+Tests: `tests/objects/reports-api.test.mjs` (16 tests: full, partial,
+needs-access, setting-up, failed/stale M-4 rule, window labels/comparisons,
+attention rules vs narrative, section toggles, historical snapshot, isolation,
+finalize idempotency, history, Markdown mirror, validation). Run
+`node --test tests/objects/reports-api.test.mjs`; the full object suite is
+`npm run test:objects`.

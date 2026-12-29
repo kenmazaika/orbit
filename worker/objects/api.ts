@@ -34,6 +34,7 @@ import { createContextHandoff, buildContextPack, ensureHandoffForWork } from './
 import { handleWorkApi, moveInboxToWork, resolveWorkGenesisArtifact, workArtifactIdentityConflict, settleWorkSession } from './work.ts';
 import { handleWorkflowApi } from './workflows.ts';
 import { handleWorkflowInstallationApi } from './workflow-installations.ts';
+import { handleMetricsApi } from './metrics.ts';
 import { handleEvaluationApi } from './evaluation-api.ts';
 import { saveReadiness, onboardingPayload, setWorkspaceSettings, touchRunnerActivity } from './readiness.ts';
 import { createFeedbackRating, listFeedbackRatings, feedbackTagCatalog } from './feedback.ts';
@@ -262,6 +263,11 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   // reconciliation. Mounted here so both editions share one surface.
   const installations = await handleWorkflowInstallationApi(request, { db, principal, agent, url, route, env });
   if (installations) return installations;
+
+  // Metrics platform (Baijie): groups, metrics, observations, measurements,
+  // setup requests. Additive; every query filters on principal.workspaceId.
+  const metrics = await handleMetricsApi(request, { db, principal, agent, url, route, env });
+  if (metrics) return metrics;
 
   // ---- connection readiness (shared by both editions) --------------------
   // The bridge reports what its startup self-check actually proved. Only an agent

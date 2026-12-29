@@ -444,6 +444,23 @@ export async function queueForBridge(db: Db, principal: Principal, limit = 5) {
       continue;
     }
 
+    // Metrics setup requests carry their own payload (Baijie sprint 11). They
+    // never touch the artifact tables, so they must not fall through to the
+    // artifact projection below.
+    if (String(a.action || '') === 'metrics.setup') {
+      out.push({
+        id: a.id,
+        action: 'metrics.setup',
+        kind: 'metrics',
+        object_id: a.object_id,
+        request_id: input.request_id || a.object_id,
+        status: a.status,
+        attempts: a.attempts || 0,
+        input: { ...input },
+      });
+      continue;
+    }
+
     // Workflow installations carry their own payload. They never touch the
     // artifact tables, so they must not fall through to the artifact projection
     // below (which would treat the installation id as an artifact id).

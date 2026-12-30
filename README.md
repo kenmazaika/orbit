@@ -185,8 +185,8 @@ The self-hosted edition deploys the shared Worker + React build against one D1 d
    `ORBIT_ARTIFACT_BRIDGE_TOKEN` on the machine running `orbit-bridge`.
 4. Files with binary content store blobs in R2 through an `ORBIT_FILES_BUCKET` binding
    (`"r2_buckets": [{ "binding": "ORBIT_FILES_BUCKET", "bucket_name": "<bucket>" }]` in your Wrangler
-   config). There is no D1 fallback for binary blobs: without the binding, binary uploads answer
-   `503 storage_unavailable`. Text-only features work without it.
+   config). There is no D1 fallback for binary blobs: without the binding, blob storage fails with
+   `storage_unavailable`. Text versions and the rest of the workspace work without it.
 
 ## Documentation
 

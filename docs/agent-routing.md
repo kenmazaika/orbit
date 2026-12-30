@@ -1,10 +1,11 @@
 # Agent routing — where output goes
 
 The canonical delivery guidance for agents connected to Orbit is the `orbit` skill shipped
-from `orbit-bridge` (`skills/orbit/SKILL.md`, version 2.0.0), which onboarding installs into
-every Hermes/OpenClaw agent. This file mirrors its routing block verbatim; `orbit-cli/README.md`
-and `orbit --help` carry the same sentences, and `orbit-cloud/scripts/check-bridge-parity.mjs`
-fails when any copy drifts. Long worked examples live in `skills/orbit/references/scenarios.md`.
+from `orbit-bridge` (`skills/orbit/SKILL.md`; its front matter carries the current version),
+which onboarding installs into every Hermes/OpenClaw agent. This file mirrors its routing
+block verbatim; `orbit-cli/README.md` and `orbit --help` carry the same sentences, and
+`orbit-cloud/scripts/check-bridge-parity.mjs` fails when any copy drifts. Long worked examples
+live in `orbit-bridge/skills/orbit/references/scenarios.md`.
 
 <!-- orbit-routing:start -->
 ## Where output goes

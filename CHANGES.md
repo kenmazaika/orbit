@@ -1,3 +1,24 @@
+# CHANGES — Sun Wukong S05: public README and documentation alignment
+
+Docs only. No worker, API, UI, migration or test-suite behavior change.
+
+- `README.md` now covers Orbit Cloud (hosted, private beta) and the self-hosted edition, the
+  `orbit-cli` / `orbit-bridge` ecosystem, the OpenClaw/Hermes adapters and the Bridge's
+  stdin/stdout JSON contract for other shell-capable agents, the product walkthrough link,
+  practical agent delivery examples, and the Daily Report / tracked-metrics capability. The
+  self-hosted deploy steps now apply every shipped object migration (`migrations/objects/*.sql`,
+  `0001`–`0007` + `0018`–`0029`) instead of stopping at `0007`, document the
+  `ORBIT_ARTIFACT_BRIDGE_TOKEN` secret, and note that Files binary blobs require the
+  `ORBIT_FILES_BUCKET` R2 binding.
+- `docs/agent-routing.md` drops the stale pinned guidance-skill version; the routing block
+  itself is unchanged (parity-checked against `orbit-bridge`).
+- `docs/objects/README.md` is labelled as the historical phase-1 design record.
+- `tests/objects/docs-consistency.test.mjs` prevents the old gaps from returning (link targets
+  exist, no `orbit-blog` reference, migration loop covers every shipped migration, routing
+  markers intact).
+
+---
+
 # CHANGES — Kongming Lantern K19: validation defect fixes (K17/K18)
 
 Fixes for the defects K17 (round 1) and K18 (round 2) reported. No migration, no new

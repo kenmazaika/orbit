@@ -1,6 +1,12 @@
 # Orbit object model — phase 1
 
-Status: **Artifacts and Inbox run on `obj_*` in production.** The Worker uses the shared D1 binding.
+> **Historical record.** This is the phase-1 object-model design and migration log, kept for
+> provenance. It describes an earlier state, not the current product: the current workspace runs
+> on the `obj_*` object model end to end, and the `cards` / `actions` / `poc_*` legacy tables
+> described below were replaced at cutover. For current behavior see the root `README.md` and the
+> per-surface docs in this directory.
+
+Status at the time of writing: **Artifacts and Inbox run on `obj_*` in production.** The Worker uses the shared D1 binding.
 The generic bridge consumes `obj_agent_actions` through `/api/v1/agent/actions`.
 
 Files (folders, files, versions, blobs, ZIP): [`files.md`](./files.md).

@@ -62,10 +62,17 @@ account acting inside an external workspace) counts in neither branch.
 
 Bare object, `schema_version: 1`, `generated_at` / `as_of` (UTC ISO),
 `scope: "external"`, `windows` (`day: 24h`, `week: 7d`, `month: 30d`,
-`engaged: 28d`), `population`, `metrics`, `excluded`, `data_completeness`.
+`engaged: 28d`), `population`, `metrics`, `product_metrics`, `excluded`,
+`data_completeness`.
 Every metric carries `{ external, owner, unit, status }` plus an optional
 `denominator` and feature-specific fields. `external` is the default branch
 (excludes owner and test); `owner` is Ken's own activity.
+
+`product_metrics` is the additive beta product-metrics block defined in
+[product-metrics.md](product-metrics.md): the `engaged_beta_users_7d` goal
+(`X of 5`), last-meaningful-activity buckets, surface usage with human vs agent
+attribution, adoption depth, movements and the explicit limitations list. It is
+aggregate-only and never carries emails, names, ids or content.
 
 ### Population
 
@@ -120,6 +127,50 @@ Every metric carries `{ external, owner, unit, status }` plus an optional
   and `COALESCE(data_json.completed_at, updated_at)` in window.
 - `failed_agent_actions_30d` — `obj_agent_actions` `status='failed'` with
   `COALESCE(completed_at, created_at)` in window.
+
+### Product / beta metrics (Requirement 6, additive)
+
+Definitions, formulas, exclusions and limitations are in
+[product-metrics.md](product-metrics.md). Headline additions to `metrics`:
+
+- `users_with_connected_agent` — used, non-revoked runner credential (same
+  definition as `agent_connected_users`, kept).
+- `users_with_genuine_agent_deliverable` — external users whose workspace
+  received a genuine agent-generated deliverable (published Dispatch, Inbox
+  item, decision, or Artifact creation/revision authored by an agent principal;
+  never `early-access`/system).
+- `activated_users` — connected agent AND genuine agent deliverable;
+  `components` reports both sets. Denominator: `registered_users`.
+- `signup_to_activation_conversion` — `activated_users / registered_users`
+  with `numerator` and `denominator`.
+- `active_3_days_7d` — external users with qualifying human activity on ≥ 3
+  distinct UTC days in the trailing 7 days. Denominator: `wau`.
+- `returned_7d` — active in trailing 7 d with earliest observed activity
+  before the 7-day window (30-day lookback). Separate from `returning_users_30d`.
+- `new_activations_7d` — activation time in the trailing 7 days.
+- `engaged_beta_users_7d` — connected agent + genuine agent deliverable +
+  qualifying human activity on ≥ 3 distinct UTC days in the rolling 7 days;
+  carries `goal: 5` and `components`. Distinct from `engaged_users_28d`.
+- `invitations_outstanding` / `invitations_accepted` / `invitations_expired` —
+  live unused `obj_invitations` / `obj_workspace_invitations` semantics over
+  external emails only; `early_access_invited_without_live_invitation` reports
+  stale `obj_early_access.status='invited'` rows separately.
+
+`product_metrics` carries the surface splits (Dispatches delivered with
+`human`/`agent`/`other` authorship and reader reactions, honest
+`dispatches.read.status='not_instrumented'`; Inbox delivered/acted/read;
+Artifacts created/revised; Work initiated/completed), adoption depth
+(`users_multi_surface_7d`, `users_initiated_work_7d`, `users_full_loop_7d`,
+`users_with_recurring_workflow`), movements (`24h`, `7d`),
+`last_meaningful_activity` buckets and the `engaged_beta` goal block.
+
+Dispatches delivered counts published dispatches (no per-recipient delivery
+table). Dispatch read is not instrumented and is returned as
+`{ status: 'not_instrumented', external: null, owner: null }` — never
+estimated. `obj_early_access.status='invited'` is not a live invitation.
+Recurring-workflow counts cover Orbit-managed `obj_workflow_installations` only
+(native `openclaw cron` / `hermes cron` schedules are invisible and never
+estimated).
 
 ### History completeness (`status`)
 

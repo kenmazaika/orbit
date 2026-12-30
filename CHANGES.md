@@ -1,3 +1,36 @@
+# CHANGES — Sun Wukong S06: product metrics definitions and admin metrics extension
+
+Additive product/beta metrics on the admin analytics API. No breaking change:
+`GET /api/v1/admin/kpis` keeps `schema_version: 1` and every existing metric
+key/value; `GET /api/v1/admin/*` stays GET-only, read-only and PII-free.
+
+- `worker/objects/admin-product-metrics.ts` (new) implements the Requirement 6
+  definitions: external/activated user, connected agent, genuine
+  agent-generated deliverable, DAU/WAU, active ≥ 3 distinct days in rolling 7 d,
+  returning (`returned_7d` separate from `returning_users_30d`), last meaningful
+  activity buckets, signup-to-activation conversion, engaged beta user
+  (`engaged_beta_users_7d`, goal 5, with component counts), live-invitation
+  outstanding/accepted/expired, surface usage with human vs agent authorship
+  (Dispatches delivered + reader reactions with honest
+  `not_instrumented` read, Inbox delivered/acted/read, Artifacts
+  created/revised, Work initiated/completed), adoption depth (multi-surface,
+  work initiation, full loop, recurring workflows), and 24 h / 7 d movements.
+- `worker/objects/admin-metrics.ts` adds the new `metrics` entries and a
+  `product_metrics` block to `/admin/kpis`, and records first credential use
+  per workspace for activation timing. Owner accounts, test/synthetic/
+  clean-room classifications, synthetic/maintenance events, agent-only
+  background activity and `early-access`/system records are excluded.
+- `docs/product-metrics.md` (new) documents definitions, formulas, exclusions
+  and limitations; `docs/admin-api.md` links it and describes the additive
+  fields.
+- `tests/objects/admin-product-metrics.test.mjs` (new) proves the definitions,
+  attribution, exclusions/contamination toggling, PII-free output, HTTP
+  exposure and empty-install `insufficient_history`; the existing contract test
+  in `tests/objects/admin-metrics.test.mjs` keeps its assertions with the
+  additive key list.
+
+---
+
 # CHANGES — Sun Wukong S05: public README and documentation alignment
 
 Docs only. No worker, API, UI, migration or test-suite behavior change.

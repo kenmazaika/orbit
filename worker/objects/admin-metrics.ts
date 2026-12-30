@@ -15,6 +15,7 @@ import {
   hasColumn, loadClassification, userClass, emailClass, workspaceClass,
   type ClassificationContext, type EmailClass, type WorkspaceClass,
 } from './admin-classify.ts';
+import { computeProductMetrics } from './admin-product-metrics.ts';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -260,29 +261,37 @@ async function loadMeaningfulActions(db: Db, model: Model): Promise<MeaningfulAc
 }
 
 type AgentCreds = {
-  byWs: Map<string, { any: boolean; used: boolean; runnerUsed: number; runnerNeverUsed: number }>;
+  byWs: Map<string, { any: boolean; used: boolean; runnerUsed: number; runnerNeverUsed: number; firstUsedAt: string | null }>;
   anyRows: boolean;
+  ids: Set<string>;
 };
 
 async function loadAgentCreds(db: Db, model: Model): Promise<AgentCreds> {
-  const byWs = new Map<string, { any: boolean; used: boolean; runnerUsed: number; runnerNeverUsed: number }>();
+  const byWs = new Map<string, { any: boolean; used: boolean; runnerUsed: number; runnerNeverUsed: number; firstUsedAt: string | null }>();
   const get = (wsId: string) => {
-    if (!byWs.has(wsId)) byWs.set(wsId, { any: false, used: false, runnerUsed: 0, runnerNeverUsed: 0 });
+    if (!byWs.has(wsId)) byWs.set(wsId, { any: false, used: false, runnerUsed: 0, runnerNeverUsed: 0, firstUsedAt: null });
     return byWs.get(wsId)!;
   };
   let anyRows = false;
+  const ids = new Set<string>();
+  const markUsedAt = (slot: { firstUsedAt: string | null }, at: unknown) => {
+    if (!at) return;
+    const value = String(at);
+    if (!slot.firstUsedAt || value < slot.firstUsedAt) slot.firstUsedAt = value;
+  };
 
   if (model.ctx.tables.has('obj_api_tokens')) {
     const hasLastUsed = await hasColumn(db, 'obj_api_tokens', 'last_used_at');
     const hasKind = await hasColumn(db, 'obj_api_tokens', 'kind');
     const hasRevoked = await hasColumn(db, 'obj_api_tokens', 'revoked_at');
     const rows = await all(db,
-      `SELECT workspace_id,
+      `SELECT id, workspace_id,
               ${hasRevoked ? 'revoked_at' : 'NULL AS revoked_at'},
               ${hasLastUsed ? 'last_used_at' : 'NULL AS last_used_at'},
               ${hasKind ? 'kind' : "'runner' AS kind"}
          FROM obj_api_tokens`).catch(() => []);
     for (const r of rows) {
+      if (r.id) ids.add(String(r.id));
       if (r.revoked_at) continue;
       const wsId = String(r.workspace_id || '');
       if (!wsId) continue;
@@ -290,7 +299,7 @@ async function loadAgentCreds(db: Db, model: Model): Promise<AgentCreds> {
       const slot = get(wsId);
       slot.any = true;
       const used = Boolean(r.last_used_at);
-      if (used) slot.used = true;
+      if (used) { slot.used = true; markUsedAt(slot, r.last_used_at); }
       const isRunner = String(r.kind || 'runner') === 'runner';
       if (isRunner) {
         if (used) slot.runnerUsed++; else slot.runnerNeverUsed++;
@@ -307,11 +316,12 @@ async function loadAgentCreds(db: Db, model: Model): Promise<AgentCreds> {
       const slot = get(wsId);
       slot.any = true;
       slot.used = true;
+      markUsedAt(slot, r.last_used_at);
       slot.runnerUsed++;
     }
   }
 
-  return { byWs, anyRows };
+  return { byWs, anyRows, ids };
 }
 
 async function minIso(db: Db, sql: string, ...args: any[]): Promise<string | null> {
@@ -621,6 +631,13 @@ export async function buildKpis(db: Db, env: any, opts: { now?: string } = {}) {
     failed_agent_actions_30d: withStatus(failedActions.external, failedActions.owner, 'actions', actionsSource, since30d),
   };
 
+  // Product / beta metrics (R6, docs/product-metrics.md). Additive: existing
+  // metric keys and their values are unchanged.
+  const product = await computeProductMetrics({
+    db, model, earliest, creds, activity, now, nowMs, since24h, since7d, since30d,
+  });
+  Object.assign(metrics, product.metrics);
+
   return {
     schema_version: 1,
     generated_at: now,
@@ -636,6 +653,7 @@ export async function buildKpis(db: Db, env: any, opts: { now?: string } = {}) {
       },
     },
     metrics,
+    product_metrics: product.product_metrics,
     excluded: {
       test_users: identityCounts.test,
       test_workspaces: wsCounts.test,

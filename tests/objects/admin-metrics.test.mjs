@@ -311,6 +311,11 @@ test('GET /admin/kpis returns the documented shape with hand-checked counts and 
     'dispatches_delivered_30d', 'inbox_items_acted_30d', 'inbox_items_read_30d',
     'artifacts_created_30d', 'artifact_revisions_30d',
     'work_sessions_started_30d', 'work_sessions_completed_30d', 'failed_agent_actions_30d',
+    // Additive product / beta metrics (R6, docs/product-metrics.md).
+    'users_with_connected_agent', 'users_with_genuine_agent_deliverable', 'activated_users',
+    'signup_to_activation_conversion', 'active_3_days_7d', 'returned_7d', 'new_activations_7d',
+    'engaged_beta_users_7d', 'invitations_outstanding', 'invitations_accepted',
+    'invitations_expired', 'early_access_invited_without_live_invitation',
   ];
   assert.deepEqual(Object.keys(m).sort(), expectedMetrics.slice().sort());
   for (const key of expectedMetrics) {

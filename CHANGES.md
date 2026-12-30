@@ -1,3 +1,40 @@
+# CHANGES — Sun Wukong S07: minimal human-session dispatch read instrumentation
+
+Additive only; no migration, no breaking change to existing behavior events or
+admin API keys. `/admin/*` stays GET-only and PII-free.
+
+- `worker/objects/behavior.ts` adds the `dispatch_read` behavioral signal (raw
+  observation with its explicit "does not mean" rule; never a rating).
+- `worker/objects/api.ts`: `POST /api/v1/objects/:id/behavior` with
+  `signal: 'dispatch_read'` is accepted only from a signed-in `user` principal
+  and only for a published `orbit.dispatch` in the caller's workspace; agent /
+  Bridge / other principals get `403 human_only`, any other object `404`.
+- `react/src/dispatch-read.ts` + `react/src/pages/Content.tsx`: opening a
+  Dispatch detail in the Feed (note or report) records one read observation,
+  idempotent per browser session via a `sessionStorage` token and an
+  idempotency key (`dispatch-read:<objectId>:<token>`). Reloads, re-renders and
+  repeated clicks in the same session send nothing new; the Feed list itself is
+  not a read; failures never break the page.
+- `worker/objects/admin-product-metrics.ts`: `product_metrics.surfaces.dispatches.read`
+  replaces the `not_instrumented` placeholder with 24 h / 7 d human/agent/other
+  splits, `users_7d`, `dispatches_read_7d` (distinct reader–Dispatch pairs),
+  `readers_7d`, `instrumented_since` and `status`; adds metrics
+  `dispatches_read_7d` (with `readers` and `read_events_7d`); reads count as a
+  `dispatches` surface action for multi-surface adoption and as qualifying
+  human activity (all `behavior.*` events already were). Owner/test/agent/
+  cross-branch rows are excluded by the existing rules.
+- `docs/product-metrics.md`, `docs/admin-api.md`: document the signal, counting
+  and the honest limitations (no backfill; zero can mean nobody opened a
+  Dispatch; opening is not endorsement).
+- Tests: `tests/objects/provenance-feedback-api.test.mjs` (human-only route,
+  published-dispatch requirement, idempotent duplicate POST),
+  `tests/objects/admin-product-metrics.test.mjs` (read counts, exclusions,
+  `partial_history`, updated read assertions) and
+  `tests/browser/dispatch-read.test.mjs` (real built bundle + real API: one
+  event per session, no duplicate on reload, new session records again).
+
+---
+
 # CHANGES — Sun Wukong S06: product metrics definitions and admin metrics extension
 
 Additive product/beta metrics on the admin analytics API. No breaking change:

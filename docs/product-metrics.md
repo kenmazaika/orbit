@@ -23,8 +23,8 @@ metric carries the existing `{ external, owner, unit, status }` shape with
   - `last_meaningful_activity` — aggregate recency buckets and quiet activated
     users,
   - `surfaces` — Dispatches / Inbox / Artifacts / Work, 24 h and 7 d, split by
-    human vs agent authorship, plus dispatch reader reactions and the honest
-    `not_instrumented` read status,
+    human vs agent authorship, plus dispatch reader reactions and the
+    human-session dispatch read signal,
   - `adoption` — multi-surface users, users initiating work, full-loop users,
     recurring-workflow users,
   - `movements` — changes over the last 24 h and 7 d,
@@ -168,12 +168,14 @@ that received an agent-authored item).
 - **Dispatches** — `delivered`: published `orbit.dispatch` objects whose
   `data_json.published_at` (fallback `updated_at`, `created_at`) is in the
   window. There is no per-recipient delivery table, so published = delivered.
-  `read`: `{ status: 'not_instrumented', external: null, owner: null }` — no
-  human dispatch-read signal exists (Feed openings are not recorded) and none is
-  estimated. `feedback`: `orbit.dispatch_feedback` objects by
-  `data_json.type` — `useful`, `already_knew`, `not_relevant`, `acted_on`
-  (plus `other`, `total`, `external_users` distinct human reactors) in external
-  workspaces, 24 h and 7 d.
+  `read`: human-session reads recorded by the Feed (see **Dispatch read**
+  below), with 24 h / 7 d `total`/`human`/`agent`/`other` splits,
+  `users_7d`, `dispatches_read_7d` (distinct human reader–Dispatch pairs in
+  the trailing 7 d), `readers_7d` (distinct external human readers),
+  `instrumented_since` and `status`. `feedback`: `orbit.dispatch_feedback`
+  objects by `data_json.type` — `useful`, `already_knew`, `not_relevant`,
+  `acted_on` (plus `other`, `total`, `external_users` distinct human reactors)
+  in external workspaces, 24 h and 7 d.
 - **Inbox** — `delivered`: `orbit.inbox` objects created in the window.
   `acted`: `obj_inbox_executions` with `outcome IN ('work','execute')` and
   `status IN ('queued','running','succeeded')`, attributed by `actor_kind`
@@ -189,14 +191,48 @@ that received an agent-authored item).
   `COALESCE(data_json.completed_at, updated_at)` in the window, split by who
   initiated it.
 
+### Dispatch read (human-session signal)
+
+A Dispatch is "read" when a signed-in person opens its detail view in the Feed
+(the Feed list itself is not a read). The browser then posts one behavioral
+observation: `POST /api/v1/objects/:id/behavior` with
+`signal: 'dispatch_read'`, `source: 'orbit-feed'`, and an idempotency key
+`dispatch-read:<object id>:<session token>`, stored as
+`obj_events.type = 'behavior.dispatch_read'` with the person's user id as
+`actor`. The observation is a raw behavioral event, never a rating or
+preference label.
+
+- **Once per session.** The first open of a Dispatch in a browser session
+  stores a token in `sessionStorage`; reloads, re-renders and repeated clicks
+  in that session send nothing new (and the idempotency key makes a duplicate
+  POST a no-op). A later session records a fresh observation.
+- **Human only.** The write route refuses any non-`user` principal (agent keys,
+  Bridge, background callers) with `403 human_only`, and only accepts a
+  published `orbit.dispatch` in the caller's workspace. Attribution in the
+  metrics still classifies the actor, so any unexpected actor appears in the
+  `agent`/`other` split and never as a human reader.
+- **Counting.** `product_metrics.surfaces.dispatches.read` reports 24 h / 7 d
+  splits (`total`/`human`/`agent`/`other` per branch), `users_7d`,
+  `dispatches_read_7d` (distinct human reader–Dispatch pairs in the trailing
+  7 d — repeat sessions collapse), `readers_7d` (distinct external human
+  readers), `instrumented_since` and `status` (`partial_history` while the
+  7-day window starts before the first recorded read, `insufficient_history`
+  without an events source). `metrics.dispatches_read_7d` carries the same
+  pair count with its `readers` block and `read_events_7d` split.
+- **Qualifying human activity.** Like every `behavior.*` event, a read is
+  qualifying human activity for DAU/WAU/active-days/`engaged_beta_users_7d`
+  when the actor is a human in the matching workspace branch; it is also a
+  `dispatches` surface action for multi-surface adoption.
+- **No backfill.** Reads before `instrumented_since` were never recorded and
+  are never estimated.
+
 ### Adoption depth (trailing 7 days, external)
 
 - `users_multi_surface_7d` — external users with human activity on ≥ 2 distinct
   surfaces. Surfaces: Inbox (human inbox execution), Work (human-created Work or
   human inbox `work`/`execute`), Artifacts (human artifact creation or
   revision), Files (human file creation), Dispatches (human-authored published
-  dispatch or human dispatch reaction). Dispatch reading is not a surface
-  because it is not instrumented.
+  dispatch, human dispatch read or human dispatch reaction).
 - `users_initiated_work_7d` — external users who created a Work session or had
   a human Inbox outcome `work`/`execute` in the window.
 - `users_full_loop_7d` — external users who are members of a workspace where, in
@@ -231,9 +267,12 @@ against the 30-day lookback.
 ## Known limitations (stated, never approximated)
 
 1. **Dispatches delivered = published.** No per-recipient delivery table exists.
-2. **Dispatch read is not instrumented.** The response returns
-   `dispatches.read.status = 'not_instrumented'` and null values. The report
-   uses delivered counts and reader reactions until a human read signal exists.
+2. **Dispatch read is a minimal human-session signal, not a full read log.**
+   Only a signed-in browser session that opens a published Dispatch detail in
+   the Feed can record `behavior.dispatch_read` (once per session). Reads
+   before `instrumented_since` were never recorded and are never estimated; a
+   zero count can mean nobody opened a Dispatch; opening does not mean the
+   Dispatch was fully read or found useful.
 3. **`obj_early_access.status='invited'` is not a live invitation.** Outstanding
    and expired use live invitation rows; stale `invited` rows are reported
    separately.

@@ -316,6 +316,7 @@ test('GET /admin/kpis returns the documented shape with hand-checked counts and 
     'signup_to_activation_conversion', 'active_3_days_7d', 'returned_7d', 'new_activations_7d',
     'engaged_beta_users_7d', 'invitations_outstanding', 'invitations_accepted',
     'invitations_expired', 'early_access_invited_without_live_invitation',
+    'dispatches_read_7d',
   ];
   assert.deepEqual(Object.keys(m).sort(), expectedMetrics.slice().sort());
   for (const key of expectedMetrics) {

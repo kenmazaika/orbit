@@ -1021,6 +1021,16 @@ export async function handleObjectsApi(request: Request, env: any, url: URL, ctx
   const objBehavior = route.match(/^\/objects\/([^/]+)\/behavior$/);
   if (objBehavior && request.method === 'POST') {
     let body: any; try { body = await request.json(); } catch { return err('bad_json'); }
+    // S07 dispatch read: only a signed-in human session reading a PUBLISHED Dispatch
+    // may record this signal. Agent tokens, the Bridge and background callers are
+    // refused here, so a read count can never come from automated activity.
+    if (String(body.signal || '') === 'dispatch_read') {
+      if (principal.kind !== 'user') return err('human_only', 403);
+      const target = await getObject(db, principal, decodeURIComponent(objBehavior[1]));
+      if (!target || target.kind !== 'orbit.dispatch' || target.status !== 'published') {
+        return err('unknown_object', 404);
+      }
+    }
     const result: any = await recordBehavioralEvent(db, principal, {
       signal: String(body.signal || ''),
       objectId: decodeURIComponent(objBehavior[1]),

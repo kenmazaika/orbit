@@ -8,6 +8,7 @@ import { startWorkFromSource } from './Work';
 import { Markdown, fmtDate, useSaved } from '../lib';
 import { CopyId } from '../copy-id';
 import { appUrl } from '../appOrigin';
+import { recordDispatchRead } from '../dispatch-read';
 import '../feed.css';
 
 // No publication content is imported here. The Feed, Archive and Saved surfaces read the
@@ -149,7 +150,12 @@ export function NotePage() {
     setRemote(null); setFailed(false);
     fetch(`/api/v1/dispatches/${encodeURIComponent(slug)}`, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d) => { if (alive) setRemote(d.dispatch || null); })
+      .then((d) => {
+        if (!alive) return;
+        setRemote(d.dispatch || null);
+        // A published Dispatch opened in the Feed is one human read (once per session).
+        if (d.dispatch?.id) recordDispatchRead(d.dispatch.id);
+      })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
   }, [slug]);
@@ -206,7 +212,12 @@ export function ReportPage({ slug: slugProp }: { slug?: string } = {}) {
     setRemote(null); setFailed(false);
     fetch(`/api/v1/dispatches/${encodeURIComponent(slug)}`, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d) => { if (alive) setRemote(d.dispatch || null); })
+      .then((d) => {
+        if (!alive) return;
+        setRemote(d.dispatch || null);
+        // Reports are Dispatches too: opening one is a read in the same session unit.
+        if (d.dispatch?.id) recordDispatchRead(d.dispatch.id);
+      })
       .catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
   }, [slug]);

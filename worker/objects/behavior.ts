@@ -46,6 +46,13 @@ export const BEHAVIOR_SIGNALS = Object.freeze({
     means: 'The person returned to the item or one of its findings.',
     does_not_mean: 'Endorsement. Revisiting is attention and may be re-checking a doubt.',
   },
+  // S07 dispatch read (Sun Wukong R6): recorded once per signed-in human browser
+  // session when a published Dispatch detail is opened in the Feed. Never posted by
+  // an agent principal, the Bridge, a background job or a plain Feed list render.
+  dispatch_read: {
+    means: 'A signed-in person opened this published Dispatch in the Feed (one observation per browser session; reloads and repeated renders in that session add nothing).',
+    does_not_mean: 'The Dispatch was fully read, understood or found useful. Opening is attention, not endorsement, and a missing event does not prove the person never saw it (session may have been recorded earlier, or the signal may predate deployment).',
+  },
 });
 
 export const BEHAVIOR_ASSERTIONS = Object.freeze({

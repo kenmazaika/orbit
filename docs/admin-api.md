@@ -155,19 +155,26 @@ Definitions, formulas, exclusions and limitations are in
   live unused `obj_invitations` / `obj_workspace_invitations` semantics over
   external emails only; `early_access_invited_without_live_invitation` reports
   stale `obj_early_access.status='invited'` rows separately.
+- `dispatches_read_7d` — distinct (human reader, published Dispatch) pairs
+  opened in the Feed in the trailing 7 days, from the human-session
+  `behavior.dispatch_read` signal (once per browser session and Dispatch; the
+  write route refuses non-user principals). Carries `readers`
+  (`external`/`owner` distinct human readers), `read_events_7d` splits,
+  `instrumented_since` and `status`.
 
 `product_metrics` carries the surface splits (Dispatches delivered with
-`human`/`agent`/`other` authorship and reader reactions, honest
-`dispatches.read.status='not_instrumented'`; Inbox delivered/acted/read;
-Artifacts created/revised; Work initiated/completed), adoption depth
-(`users_multi_surface_7d`, `users_initiated_work_7d`, `users_full_loop_7d`,
-`users_with_recurring_workflow`), movements (`24h`, `7d`),
+`human`/`agent`/`other` authorship and reader reactions, the human-session
+`dispatches.read` signal with `dispatches_read_7d`/`readers_7d`; Inbox
+delivered/acted/read; Artifacts created/revised; Work initiated/completed),
+adoption depth (`users_multi_surface_7d`, `users_initiated_work_7d`,
+`users_full_loop_7d`, `users_with_recurring_workflow`), movements (`24h`, `7d`),
 `last_meaningful_activity` buckets and the `engaged_beta` goal block.
 
 Dispatches delivered counts published dispatches (no per-recipient delivery
-table). Dispatch read is not instrumented and is returned as
-`{ status: 'not_instrumented', external: null, owner: null }` — never
-estimated. `obj_early_access.status='invited'` is not a live invitation.
+table). Dispatch read comes from one human-session signal posted when a
+signed-in person opens a published Dispatch detail in the Feed; reads before
+`instrumented_since` were never recorded and are never estimated. No agent,
+Bridge or background caller can record a read. `obj_early_access.status='invited'` is not a live invitation.
 Recurring-workflow counts cover Orbit-managed `obj_workflow_installations` only
 (native `openclaw cron` / `hermes cron` schedules are invisible and never
 estimated).

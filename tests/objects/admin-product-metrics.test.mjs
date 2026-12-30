@@ -286,6 +286,25 @@ async function seedProductFixture() {
   inst('wi_c_removed', 'ws_c', 'weekly-review', 'removed');
   inst('wi_test', 'ws_test', 'weekly-review');
 
+  // Human-session Dispatch reads (S07): behavior.dispatch_read observations.
+  // alice reads disp_a_human twice in two sessions (pair collapses to 1);
+  // bruno reads disp_b_agent; dave reads disp_c_human. An agent actor, the owner
+  // inside an external workspace, an owner read and test/cleanroom reads must
+  // never become external human readers.
+  const rd = (id, ws, actor, objId, daysAgo, hour = 10, minute = 0) =>
+    db.raw.prepare(`INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+      VALUES (?, ?, ?, 'behavior.dispatch_read', ?, ?, ?)`)
+      .run(id, ws, objId, actor, JSON.stringify({ signal: 'dispatch_read', source: 'orbit-feed' }), at(daysAgo, hour, minute));
+  rd('rd_a_s1', 'ws_a', 'u_alice', 'disp_a_human', 0, 10, 30);
+  rd('rd_a_s2', 'ws_a', 'u_alice', 'disp_a_human', 1, 10, 30); // repeat session, same (reader, dispatch) pair
+  rd('rd_b_s1', 'ws_b', 'u_bruno', 'disp_b_agent', 2, 10, 0);
+  rd('rd_d_s1', 'ws_c', 'u_dave', 'disp_c_human', 1, 11, 0);
+  rd('rd_agent', 'ws_a', 'key_agent_bg', 'disp_a_human', 0, 11, 0); // agent actor -> agent split only
+  rd('rd_owner', 'ws_owner', 'u_ken', 'disp_owner', 0, 8, 0); // owner branch only
+  rd('rd_owner_in_ext', 'ws_a', 'u_ken', 'disp_a_human', 0, 11, 30); // cross-branch -> neither
+  rd('rd_test', 'ws_test', 'u_tina', 'disp_test', 0, 9, 0); // test -> excluded
+  rd('rd_clean', 'ws_cr', 'u_clean', 'disp_test', 0, 9, 0); // cleanroom -> excluded
+
   const env = {
     ORBIT_OBJECTS_DB: db,
     ORBIT_ADMIN_OWNER_EMAILS: 'ken@lumenthreadlabs.com',
@@ -380,6 +399,7 @@ test('product metrics implement the exact definitions with owner/test/clean-room
     'activated_users', 'users_with_connected_agent', 'users_with_genuine_agent_deliverable',
     'signup_to_activation_conversion', 'active_3_days_7d', 'returned_7d', 'new_activations_7d',
     'engaged_beta_users_7d', 'invitations_outstanding', 'invitations_accepted', 'invitations_expired',
+    'dispatches_read_7d',
   ]) {
     const metric = m[key];
     assert.ok(metric, key);
@@ -393,6 +413,7 @@ test('surface metrics split human vs agent authorship and exclude test/owner/sys
   const { db, env } = await seedProductFixture();
   const body = await buildKpis(db, env, { now: NOW });
   const s = body.product_metrics.surfaces;
+  const m_read = (b) => b.metrics.dispatches_read_7d;
 
   // Dispatches delivered (published in window).
   // 7d external: alice (human), dave (human), tok_agent_b (agent), early-access (other) = 4.
@@ -407,10 +428,24 @@ test('surface metrics split human vs agent authorship and exclude test/owner/sys
   // Test workspace dispatch never appears.
   assert.equal(s.dispatches.delivered['7d'].external.total, 4);
 
-  // Dispatch read is an honest limitation, never an estimate.
-  assert.equal(s.dispatches.read.status, 'not_instrumented');
-  assert.equal(s.dispatches.read.external, null);
-  assert.match(s.dispatches.read.note, /not recorded|No human dispatch-read signal/);
+  // Dispatch read (S07 human-session signal): 7d external = alice twice (two
+  // sessions) + bruno + dave (human 4) + one agent-actor row (agent 1). Owner read
+  // is owner branch; owner-in-external-workspace, test and cleanroom rows never
+  // appear. 24h external = alice's read + the agent row.
+  assert.deepEqual(s.dispatches.read['7d'].external, { total: 5, human: 4, agent: 1, other: 0 });
+  assert.deepEqual(s.dispatches.read['24h'].external, { total: 2, human: 1, agent: 1, other: 0 });
+  assert.equal(s.dispatches.read['7d'].owner.human, 1);
+  assert.equal(s.dispatches.read.users_7d.human_users_7d, 3); // alice, bruno, dave
+  // Alice's two sessions collapse to one (reader, dispatch) pair: 3 pairs total.
+  assert.equal(s.dispatches.read.dispatches_read_7d, 3);
+  assert.equal(s.dispatches.read.readers_7d, 3);
+  // Reads exist only from the earliest recorded read (2 days ago), so the 7d
+  // window is honestly partial, never presented as a complete week.
+  assert.equal(s.dispatches.read.instrumented_since, at(2, 10));
+  assert.equal(s.dispatches.read.status, 'partial_history');
+  assert.equal(m_read(body).external, 3);
+  assert.equal(m_read(body).readers.external, 3);
+  assert.equal(m_read(body).status, 'partial_history');
 
   // Reader reactions by type: useful 1 + acted_on 1 (24h: useful 1); test/owner excluded.
   assert.equal(s.dispatches.feedback['7d'].useful, 1);
@@ -453,8 +488,9 @@ test('adoption depth, movements and the engaged-beta goal track the definitions'
     met: p.engaged_beta.met,
   }, { goal: 5, current: 2, remaining: 3, met: false });
 
-  // Adoption: multi-surface = alice (dispatches/inbox/work/artifacts) + cara (inbox/work).
-  assert.equal(p.adoption.users_multi_surface_7d, 2);
+  // Adoption: multi-surface = alice (dispatches/inbox/work/artifacts) + cara
+  // (inbox/work) + bruno (inbox + his Dispatch read).
+  assert.equal(p.adoption.users_multi_surface_7d, 3);
   // Initiated work via Orbit: human Work or human inbox work/execute -> alice + cara.
   assert.equal(p.adoption.users_initiated_work_7d, 2);
   // Full loop in ws_a and ws_b -> members alice, bruno, cara.
@@ -479,7 +515,7 @@ test('adoption depth, movements and the engaged-beta goal track the definitions'
   assert.equal(p.movements['7d'].newly_activated, 3);
   assert.equal(p.movements['7d'].returned, 3);
   assert.equal(p.movements['7d'].first_work_completed, 4); // alice, bruno, cara, erin
-  assert.equal(p.movements['7d'].new_surface, 3); // bruno's only surface (inbox) was used 12d ago
+  assert.equal(p.movements['7d'].new_surface, 4); // alice, cara, dave + bruno's new dispatches surface (read)
   assert.equal(p.movements['7d'].quiet_after_activation, 0);
   assert.equal(p.movements['7d'].status, 'ok');
 
@@ -492,7 +528,7 @@ test('adoption depth, movements and the engaged-beta goal track the definitions'
 
   // Limitations are stated explicitly.
   assert.ok(Array.isArray(p.limitations) && p.limitations.length >= 5);
-  assert.ok(p.limitations.some((l) => /dispatch read is not instrumented/i.test(l)));
+  assert.ok(p.limitations.some((l) => /dispatch read is instrumented/i.test(l)));
 });
 
 test('contamination: explicit test classes, maintenance events and agent-only rows never leak into external metrics', async () => {
@@ -555,7 +591,9 @@ test('the HTTP endpoint exposes the additive product metrics and stays GET-only'
   assert.ok(body.product_metrics);
   assert.equal(body.product_metrics.engaged_beta.goal, 5);
   assert.equal(body.metrics.engaged_beta_users_7d.goal, 5);
-  assert.equal(body.product_metrics.surfaces.dispatches.read.status, 'not_instrumented');
+  assert.equal(body.product_metrics.surfaces.dispatches.read.status, 'partial_history');
+  assert.equal(body.product_metrics.surfaces.dispatches.read.dispatches_read_7d, 3);
+  assert.equal(body.metrics.dispatches_read_7d.external, 3);
   // Existing contract keys are untouched.
   for (const key of ['dau', 'wau', 'mau', 'engaged_users_28d', 'agent_connected_users', 'returning_users_30d']) {
     assert.ok(body.metrics[key], `existing metric ${key} still present`);
@@ -577,7 +615,9 @@ test('empty install reports insufficient_history and never invents zero counts',
     assert.equal(m[key].external, null, `${key}.external is null`);
   }
   assert.equal(body.product_metrics.engaged_beta.current_external, 0);
-  assert.equal(body.product_metrics.surfaces.dispatches.read.status, 'not_instrumented');
+  assert.equal(body.product_metrics.surfaces.dispatches.read.status, 'insufficient_history');
+  assert.equal(m.dispatches_read_7d.status, 'insufficient_history');
+  assert.equal(m.dispatches_read_7d.external, null);
   assert.equal(body.product_metrics.last_meaningful_activity.status, 'insufficient_history');
   assert.equal(body.product_metrics.movements['7d'].status, 'insufficient_history');
 });

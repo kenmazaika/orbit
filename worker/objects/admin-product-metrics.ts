@@ -5,12 +5,11 @@
 // returns aggregate counts, rates and timestamps only: no emails, names, user
 // ids, workspace ids, titles, bodies or payloads.
 //
-// This module never invents an approximation. A signal that does not exist
-// (dispatch read) is reported as `not_instrumented`; a source without rows is
-// `insufficient_history` with a null value; a window that starts before the
-// source's earliest row is `partial_history`.
+// This module never invents an approximation. A signal that does not exist is
+// reported as `insufficient_history` with a null value; a window that starts
+// before the source's earliest row is `partial_history`.
 
-import { all, type Db } from './repo.ts';
+import { all, first, type Db } from './repo.ts';
 import { emailClass } from './admin-classify.ts';
 
 const DAY = 86_400_000;
@@ -38,7 +37,7 @@ const NON_AGENT_ACTORS = new Set([
 
 export const PRODUCT_METRIC_LIMITATIONS: readonly string[] = [
   'dispatches_delivered counts published dispatches: there is no per-recipient delivery table, so published = delivered/available',
-  'dispatch read is not instrumented (no human read signal exists): the read metric reports not_instrumented and is never estimated',
+  'dispatch read is instrumented by one human-session signal (behavior.dispatch_read, posted when a signed-in person opens a published Dispatch detail in the Feed, once per browser session); reads before instrumented_since were never recorded and are never estimated, and a zero count can mean nobody opened a Dispatch',
   'obj_early_access.status=invited is not a live invitation; outstanding/expired use live obj_invitations / obj_workspace_invitations rows (unused/unaccepted and expires_at compared with now)',
   'returned_7d and movements use a 30-day lookback of qualifying human activity; history older than 30 days is not examined',
   'native openclaw cron / hermes cron schedules are not visible to Orbit: recurring-workflow counts cover Orbit-managed obj_workflow_installations only',
@@ -427,6 +426,22 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
         WHERE updated_at >= ? AND updated_at < ?`, since30d, now).catch(() => [])
     : [];
 
+  // Dispatch reads (S07): one `behavior.dispatch_read` observation per signed-in
+  // human session that opened a published Dispatch detail in the Feed. The write
+  // route refuses non-user principals; attribution below still separates any row
+  // by actor so an unexpected actor can never be counted as a human reader.
+  const dispatchReadRows = tables.has('obj_events')
+    ? await all(db,
+      `SELECT workspace_id, object_id, actor, created_at AS at
+         FROM obj_events
+        WHERE type = 'behavior.dispatch_read' AND created_at >= ? AND created_at < ?
+          AND actor IS NOT NULL`, since30d, now).catch(() => [])
+    : [];
+  const readFirstRow: any = eventsSource
+    ? await first(db, "SELECT MIN(created_at) AS first_at FROM obj_events WHERE type = 'behavior.dispatch_read'").catch(() => null)
+    : null;
+  const readInstrumentedSince: string | null = readFirstRow?.first_at ? String(readFirstRow.first_at) : null;
+
   const annotateAll = (rows: any[], extra: (r: any) => Partial<Annotated> = () => ({})) => {
     const out: Annotated[] = [];
     for (const r of rows) {
@@ -437,6 +452,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   };
 
   const dispatchItems = annotateAll(dispatchRows);
+  const dispatchReadItems = annotateAll(dispatchReadRows);
   const feedbackItems = annotateAll(feedbackRows, (r) => ({ type: String(r.type || 'unknown') }));
   const inboxDeliveredItems = annotateAll(inboxDeliveredRows);
   const artifactCreatedItems = annotateAll(artifactCreatedRows);
@@ -523,6 +539,22 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     return { ...counts, total, external_users: users.size };
   };
 
+  // Dispatch reads: distinct (human reader, Dispatch) pairs and distinct readers.
+  const readPairsAt = (from: string, branch: Branch = 'external'): Set<string> => {
+    const set = new Set<string>();
+    for (const it of dispatchReadItems) {
+      if (it.kind !== 'human' || it.branch !== branch) continue;
+      if (!it.userId || !it.objId || it.at < from || it.at >= now) continue;
+      set.add(`${it.userId}\u0000${it.objId}`);
+    }
+    return set;
+  };
+  const readPairs7d = readPairsAt(since7d);
+  const readPairs7dOwner = readPairsAt(since7d, 'owner');
+  const readStatus = !eventsSource
+    ? 'insufficient_history'
+    : readInstrumentedSince && since7d < readInstrumentedSince ? 'partial_history' : 'ok';
+
   const dispatchesSurface = {
     delivered: {
       ...windowPair(dispatchItems),
@@ -530,10 +562,14 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
       definition: 'published orbit.dispatch objects in external/owner workspaces; author = created_by (human identity vs agent principal)',
     },
     read: {
-      status: 'not_instrumented',
-      external: null,
-      owner: null,
-      note: 'No human dispatch-read signal exists today; Feed openings are not recorded. Delivered counts and reader reactions are the honest measures.',
+      ...windowPair(dispatchReadItems),
+      users_7d: usersPair(dispatchReadItems),
+      dispatches_read_7d: readPairs7d.size,
+      readers_7d: humanUsersAt(dispatchReadItems, since7d).size,
+      instrumented_since: readInstrumentedSince,
+      status: readStatus,
+      definition: 'behavior.dispatch_read observations posted by a signed-in human session when a published Dispatch detail is opened in the Feed (one per session and Dispatch via idempotency key); dispatches_read_7d = distinct (human reader, Dispatch) pairs in the trailing 7d; readers_7d = distinct external human readers in the trailing 7d',
+      note: 'The write route refuses agent/bridge principals, so no automated activity can be recorded as a read. Reads before instrumented_since were never recorded and are never estimated; a repeat session opening the same Dispatch posts a new observation, which the 7d pair count collapses.',
     },
     feedback: {
       '24h': feedbackByType(since24h),
@@ -570,6 +606,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   for (const it of revisionItems) if (it.kind === 'human' && it.branch === 'external' && it.at >= since7d) addSurface(it.userId, 'artifacts');
   for (const it of fileCreatedItems) if (it.kind === 'human' && it.branch === 'external' && it.at >= since7d) addSurface(it.userId, 'files');
   for (const it of dispatchItems) if (it.kind === 'human' && it.branch === 'external' && it.at >= since7d) addSurface(it.userId, 'dispatches');
+  for (const it of dispatchReadItems) if (it.kind === 'human' && it.branch === 'external' && it.at >= since7d) addSurface(it.userId, 'dispatches');
   for (const it of feedbackItems) if (it.kind === 'human' && it.branch === 'external' && it.at >= since7d) addSurface(it.userId, 'dispatches');
 
   const multiSurfaceUsers = new Set<string>();
@@ -668,6 +705,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     }
   };
   pushHist(dispatchItems, 'dispatches');
+  pushHist(dispatchReadItems, 'dispatches');
   pushHist(feedbackItems, 'dispatches');
   pushHist(inboxAnyHumanItems, 'inbox');
   pushHist(inboxActedItems, 'work');
@@ -790,6 +828,18 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     early_access_invited_without_live_invitation: inviteMetric(staleEarlyAccessInvitedEmails, {
       definition: 'distinct external emails with obj_early_access.status=invited and no live invitation',
     }),
+    dispatches_read_7d: withStatus(
+      readPairs7d.size, readPairs7dOwner.size, 'dispatches',
+      readInstrumentedSince ?? eventsSource, since7d, {
+        readers: {
+          external: humanUsersAt(dispatchReadItems, since7d).size,
+          owner: humanUsersAt(dispatchReadItems, since7d, 'owner').size,
+        },
+        read_events_7d: splitAt(dispatchReadItems, since7d),
+        instrumented_since: readInstrumentedSince,
+        definition: 'distinct (human reader, published Dispatch) pairs opened in the Feed in the trailing 7d; one behavior.dispatch_read observation per browser session and Dispatch; agent principals are refused by the write route and never counted as readers',
+      },
+    ),
   };
 
   const engagedGoal = {

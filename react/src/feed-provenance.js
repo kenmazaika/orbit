@@ -103,3 +103,20 @@ export function sortFeed(rows) {
     return String(a.slug).localeCompare(String(b.slug));
   });
 }
+
+/**
+ * A Daily Report dispatch opens the structured Daily Report surface, not the
+ * generic Markdown note article. Other dispatches (Curiosity, Strategy, …) stay
+ * notes. A dated legacy Daily report still routes to /report/:date, whose
+ * legacy fallback renders the old Markdown article.
+ */
+export function isDailyReportDispatch(row) {
+  const category = String((row && row.category) || '').trim().toLowerCase();
+  const slug = String((row && row.slug) || '');
+  return category === 'daily report' && /^\d{4}-\d{2}-\d{2}$/.test(slug);
+}
+
+export function noteHref(row) {
+  const slug = String((row && row.slug) || '');
+  return isDailyReportDispatch(row) ? `/report/${encodeURIComponent(slug)}` : `/notes/${encodeURIComponent(slug)}`;
+}

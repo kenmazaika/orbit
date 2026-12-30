@@ -154,8 +154,11 @@ export function comparisonView(
   if (comparison.delta === null || comparison.delta === undefined) return null;
   const delta = Number(comparison.delta);
   if (!Number.isFinite(delta)) return null;
-  const arrow = delta < 0 ? '↓' : delta > 0 ? '↑' : '→';
-  const className = delta < 0 ? 'down' : delta > 0 ? 'up' : 'flat';
+  // Remediation: an unchanged value is not a change. Repeating "vs previous
+  // snapshot: 0 (0%)" on every row buries the numbers that actually moved.
+  if (delta === 0) return null;
+  const arrow = delta < 0 ? '↓' : '↑';
+  const className = delta < 0 ? 'down' : 'up';
   const deltaText = formatDelta(delta, opts.unit, opts.currency);
   const label = String(comparison.label || '');
   const prior = comparison.prior_value;
@@ -311,6 +314,116 @@ export function metricView(row: any, opts: { reportDate?: string } = {}): Metric
     noteClass: '',
     next: null,
   };
+}
+
+const HEALTH_COUNT_SUMMARY = /^\s*\d+\s+of\s+\d+\s+metrics?\s+have\s+a\s+current\s+reading\.?\s*$/i;
+
+/** A stored summary worth showing: a narrative sentence, never a health count. */
+export function reportSummary(report: any): string | null {
+  const raw = typeof report?.summary === 'string' ? report.summary.trim() : '';
+  if (!raw || HEALTH_COUNT_SUMMARY.test(raw)) return null;
+  return raw;
+}
+
+const GLANCE_LABEL_WEIGHT: Array<[RegExp, number]> = [
+  [/\bsubscribers?\b/i, 5],
+  [/\b(users?|visitors?|readers?|followers?|members?|audience)\b/i, 4],
+  [/royalt|revenue|earnings|sales|income/i, 3],
+  [/\b(impressions?|views?|sessions?|orders?|pages?)\b/i, 2],
+];
+
+function glanceCandidateScore(row: any): number {
+  const label = String(row?.label || '');
+  let score = 0;
+  for (const [re, weight] of GLANCE_LABEL_WEIGHT) {
+    if (re.test(label)) { score = weight; break; }
+  }
+  // Day readings named "… today"/"… yesterday" are supporting detail when a
+  // cumulative metric exists in the same group.
+  if (/\b(today|yesterday)\b/i.test(label)) score -= 1;
+  return score;
+}
+
+function workingGlanceRow(group: any): any | null {
+  const rows = Array.isArray(group?.metrics) ? group.metrics : [];
+  const working = rows.filter((r: any) =>
+    r && r.status === 'ok' && !r.stale && r.value !== null && r.value !== undefined
+    && (r.reading_status === undefined || r.reading_status === 'ok'));
+  if (!working.length) return null;
+  const ranked = working
+    .map((row: any, index: number) => ({ row, index, score: glanceCandidateScore(row) }))
+    .sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  return ranked[0].row;
+}
+
+function glanceCardFromRow(row: any, group: any): any {
+  return {
+    metric_id: row.metric_id,
+    group_id: group.group_id,
+    group_title: group.title,
+    label: row.label,
+    value: row.value,
+    display_value: row.display_value,
+    unit: row.unit,
+    ...(row.currency ? { currency: row.currency } : {}),
+    window_kind: row.window_kind,
+    ...(row.window_kind === 'trailing_days' ? { window_days: row.window_days ?? null } : {}),
+    period_label: row.period_label,
+    period: row.period,
+    comparison: row.comparison,
+    status: 'ok',
+    flags: row.flags,
+    as_of: row.as_of,
+    stale: false,
+  };
+}
+
+function groupGlanceWeight(title: unknown): number {
+  const t = String(title || '').toLowerCase();
+  if (/blog|traffic/.test(t)) return 5;
+  if (/newsletter|subscriber|email/.test(t)) return 4;
+  if (/book|royalt/.test(t)) return 3;
+  if (/orbit/.test(t)) return 2;
+  if (/search/.test(t)) return 1;
+  return 0;
+}
+
+/**
+ * At-a-glance cards for rendering. An explicit stored selection wins. Older
+ * structured reports (the migrated production shape) carry `glance: []` and
+ * `glance: false` on every metric, so fall back to one real working metric per
+ * group, capped at four, ranked toward the group's headline number. Never
+ * invents a value; a group with no working reading contributes nothing.
+ */
+export function reportGlance(report: any): any[] {
+  const explicit = Array.isArray(report?.glance) ? report.glance : [];
+  if (explicit.length) return explicit.slice(0, 4);
+  const groups = Array.isArray(report?.groups) ? report.groups : [];
+  const candidates: Array<{ group: any; row: any; index: number; weight: number }> = [];
+  groups.forEach((group: any, index: number) => {
+    const row = workingGlanceRow(group);
+    if (row) candidates.push({ group, row, index, weight: groupGlanceWeight(group?.title) });
+  });
+  return candidates
+    .sort((a, b) => (b.weight - a.weight) || (a.index - b.index))
+    .slice(0, 4)
+    .map(({ group, row }) => glanceCardFromRow(row, group));
+}
+
+/** Group preview with duplicate period words removed (live migrated data). */
+export function groupPreviewText(group: any): string | null {
+  const raw = typeof group?.preview === 'string' ? group.preview.trim() : '';
+  if (!raw) return null;
+  const words = raw.split(/\s+/);
+  // "0 new subscribers today yesterday" / "241 events yesterday yesterday"
+  if (words.length >= 2) {
+    const last = words[words.length - 1].toLowerCase();
+    const prev = words[words.length - 2].toLowerCase();
+    if ((last === 'yesterday' || last === 'today') && (prev === 'yesterday' || prev === 'today')) {
+      return words.slice(0, -1).join(' ');
+    }
+  }
+  return raw;
 }
 
 export type AttentionSummary = {

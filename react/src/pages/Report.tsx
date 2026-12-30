@@ -1,12 +1,12 @@
 import React from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Markdown } from '../lib';
-import { ReportPage } from './Content';
+import { NotePage, ReportPage } from './Content';
 import {
   addDays, attentionSummary, footerText, formatGeneratedTime, formatLongDate, formatNavDate,
-  formatShortDate, historyDateParts, isReportDate, itemCountLabel, metricView, narrativeSections,
-  pendingViews, pillClass, safeHref, trendView, type NarrativeSectionView, type PendingView,
-  type TrendView,
+  formatShortDate, groupPreviewText, historyDateParts, isReportDate, itemCountLabel, metricView,
+  narrativeSections, pendingViews, pillClass, reportGlance, reportSummary, safeHref, trendView,
+  type NarrativeSectionView, type PendingView, type TrendView,
 } from '../report-model';
 import '../report.css';
 
@@ -96,13 +96,35 @@ function TrendBlock({ label, tv }: { label: string; tv: TrendView }) {
   );
 }
 
-function MetricCard({ card }: { card: any }) {
+function MetricIcon({ label, group }: { label?: string; group?: string }) {
+  const key = `${group || ''} ${label || ''}`.toLowerCase();
+  let path: React.ReactNode;
+  if (/book|royalt/.test(key)) path = <>
+    <path d="M12 7c-1.9-1.3-4.3-1.7-7-1.4v11.2c2.7-.3 5.1.1 7 1.4 1.9-1.3 4.3-1.7 7-1.4V5.6c-2.7-.3-5.1.1-7 1.4Z" />
+    <path d="M12 7v11.2" />
+  </>;
+  else if (/subscriber|newsletter|email|mail/.test(key)) path = <>
+    <path d="M3.5 6.5h17v12h-17z" /><path d="m3.5 7 8.5 6 8.5-6" />
+  </>;
+  else if (/search|impression|position|click/.test(key)) path = <>
+    <circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" />
+  </>;
+  else if (/user|visitor|reader|follower|audience|orbit/.test(key)) path = <>
+    <circle cx="9" cy="8.5" r="3" /><path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5" />
+    <path d="M16 6a3 3 0 0 1 0 5.6M17.5 19.5c0-2.2-.8-3.9-2.2-5" />
+  </>;
+  else path = <><path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.6" /></>;
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">{path}</svg>;
+}
+
+function MetricCard({ card, groupTitle }: { card: any; groupTitle?: string }) {
   const v = metricView(card);
   const periodLabel = typeof card.period_label === 'string' && card.period_label !== 'as of now' ? card.period_label : null;
   const cardClass = v.kind === 'failed' ? ' metric is-failed' : v.kind === 'unavailable' || v.kind === 'unknown' || v.kind === 'needs_access' ? ' metric is-missing' : ' metric';
   return (
     <div className={cardClass.trim()} data-state={v.kind}>
       <div className="metric-name">
+        <MetricIcon label={v.label} group={String(card.group_title || groupTitle || '')} />
         <span className="metric-label">{v.label}</span>
         {periodLabel && v.kind === 'ok' && v.comparison ? <span className="metric-period">{periodLabel}</span> : null}
       </div>
@@ -153,17 +175,24 @@ function MetricRow({ row, reportDate }: { row: any; reportDate: string }) {
 
 function GroupDisclosure({ group, reportDate }: { group: any; reportDate: string }) {
   const metrics = Array.isArray(group.metrics) ? group.metrics : [];
+  const preview = groupPreviewText(group);
+  // A healthy group's "Tracking N of N metrics" is a health count, not a
+  // reading; the remediation prompt hides it. Partial/failing/stale/needs-access
+  // states keep their status word because it carries attention information.
+  const showPill = Boolean(group.status_label) && group.display_status !== 'active';
   return (
     <details className="group">
       <summary>
         <span className="group-head">
           <span className="group-title">{group.title}</span>
-          <span className="group-statusline">
-            {group.status_label ? <span className={`pill ${pillClass(group.display_status)}`.trim()}>{group.status_label}</span> : null}
-            {group.needs_attention ? <span className="group-attention">{group.needs_attention}</span> : null}
-          </span>
+          {(showPill || group.needs_attention) ? (
+            <span className="group-statusline">
+              {showPill ? <span className={`pill ${pillClass(group.display_status)}`.trim()}>{group.status_label}</span> : null}
+              {group.needs_attention ? <span className="group-attention">{group.needs_attention}</span> : null}
+            </span>
+          ) : null}
         </span>
-        {group.preview ? <span className="group-preview" title={group.preview}>{group.preview}</span> : null}
+        {preview ? <span className="group-preview" title={preview}>{preview}</span> : null}
         <Chevron down />
       </summary>
       <div className="group-body">
@@ -268,7 +297,8 @@ export function StructuredReport({ report, nav }: {
 }) {
   const reportDate = String(report?.report_date || '');
   const attention = attentionSummary(report);
-  const glance = Array.isArray(report?.glance) ? report.glance : [];
+  const glance = reportGlance(report);
+  const summary = reportSummary(report);
   const groups = Array.isArray(report?.groups) ? report.groups : [];
   const attentionItems = Array.isArray(report?.attention) ? report.attention : [];
   const pending = pendingViews(report);
@@ -285,14 +315,12 @@ export function StructuredReport({ report, nav }: {
 
   return (
     <article className="rpt" aria-label="Daily report">
-      {nav ? <DateNav date={nav.date} prevDate={nav.prevDate} nextDate={nav.nextDate} latestDate={nav.latestDate} /> : null}
-
       <div className="date-line">
         <span>{formatLongDate(reportDate)}</span>
         <span>{formatGeneratedTime(report?.generated_at, report?.timezone)}</span>
       </div>
       <h1 className="report-title">{report?.headline || 'Morning report'}</h1>
-      {report?.summary ? <Markdown body={report.summary} className="report-summary" /> : null}
+      {summary ? <Markdown body={summary} className="report-summary" /> : null}
 
       {attention.clear ? (
         <div className="attention" role="status">
@@ -311,7 +339,9 @@ export function StructuredReport({ report, nav }: {
         <>
           <div className="section-title"><h2>At a glance</h2></div>
           <div className="metric-grid">
-            {glance.map((card: any, i: number) => <MetricCard key={card.metric_id || i} card={card} />)}
+            {glance.map((card: any, i: number) => (
+              <MetricCard key={card.metric_id || i} card={card} groupTitle={groupTitles.get(String(card.group_id || ''))} />
+            ))}
           </div>
         </>
       ) : null}
@@ -368,6 +398,11 @@ export function StructuredReport({ report, nav }: {
       ) : null}
 
       {sections.after.map((s) => <NarrativeSection key={s.kind} section={s} />)}
+
+      <div className="report-manage">
+        <Link className="report-link" to="/tracking">Manage metrics</Link>
+      </div>
+      {nav ? <DateNav date={nav.date} prevDate={nav.prevDate} nextDate={nav.nextDate} latestDate={nav.latestDate} /> : null}
 
       <div className="report-footer">
         <span>{footerText(report)}</span>
@@ -609,6 +644,34 @@ export function ReportSlugPage() {
   if (isReportDate(param)) return <DateReportPage date={param} />;
   // Legacy Markdown dispatch (old /report/:slug behaviour, untouched).
   return <ReportPage slug={param} />;
+}
+
+/**
+ * `/notes/:slug` — a Daily Report dispatch still opens the structured report
+ * when one exists for that date (old Feed links and bookmarks self-heal).
+ * Everything else, including a date with only a legacy Markdown dispatch,
+ * renders the ordinary note article.
+ */
+export function NoteSlugPage() {
+  const { slug } = useParams();
+  const [reportExists, setReportExists] = React.useState<boolean | null>(() => (slug && isReportDate(slug) ? null : false));
+  React.useEffect(() => {
+    if (!slug || !isReportDate(slug)) { setReportExists(false); return; }
+    let alive = true;
+    setReportExists(null);
+    // Read the stored list first so a legacy date never logs a 404 probe.
+    getJson('/api/v1/reports?limit=100').then((res) => {
+      if (!alive) return;
+      const rows = res.ok && Array.isArray(res.body?.reports) ? res.body.reports : [];
+      setReportExists(rows.some((r: any) => r.report_date === slug));
+    });
+    return () => { alive = false; };
+  }, [slug]);
+  if (slug && isReportDate(slug) && reportExists === null) {
+    return <div className="rpt"><p className="quiet-line">Loading report…</p></div>;
+  }
+  if (slug && reportExists) return <DateReportPage date={slug} />;
+  return <NotePage />;
 }
 
 /** `/report/history` — every stored report, newest first. */

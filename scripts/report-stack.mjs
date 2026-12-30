@@ -74,8 +74,32 @@ if (mode === 'seeded') {
   insertReport(clone('needs_access', { report_date: '2026-12-25', generated_at: '2026-12-25T15:00:04Z', finalized_at: '2026-12-25T15:00:04Z' }));
   insertReport(clone('setting_up', { report_date: '2026-12-24', generated_at: '2026-12-24T15:00:04Z', finalized_at: '2026-12-24T15:00:04Z' }));
   insertReport(clone('states', { report_date: '2026-12-23', generated_at: '2026-12-23T15:00:04Z', finalized_at: '2026-12-23T15:00:04Z' }));
+  // Migrated production shape: glance [] + all glance flags false + health-count summary.
+  insertReport(clone('migrated'));
   insertReport(clone('historical'));
-  seeded.reports = ['2026-12-28', '2026-12-27', '2026-12-26', '2026-12-25', '2026-12-24', '2026-12-23', '2026-12-20'];
+  seeded.reports = ['2026-12-28', '2026-12-27', '2026-12-26', '2026-12-25', '2026-12-24', '2026-12-23', '2026-12-20', '2026-12-10'];
+
+  // A Daily report dispatch (the Feed row) whose date has a structured report.
+  const fullMirror = {
+    slug: '2026-12-28', title: 'Morning report',
+    summary: fixtures.cases.full.summary,
+    content: '# Morning report\n\n## More detail\n\n- **Blog users**: 318 (as of Dec 28) · vs prior 28 days: 324\n',
+    tags: ['Daily report'], minutes: 2,
+  };
+  await api('/dispatches', { method: 'POST', body: fullMirror });
+  await api('/dispatches/2026-12-28/publish', { method: 'POST', body: { published_at: '2026-12-28T15:00:04Z' } });
+  seeded.dispatches.push('2026-12-28');
+
+  // A non-report dispatch that must keep the Markdown article renderer.
+  const curiosity = {
+    slug: 'curiosity-2026-12-28', title: 'What changed in newsletter tools this week',
+    summary: 'A short research note.',
+    content: '## What we found\n\n- A plain Markdown dispatch.\n',
+    tags: ['Curiosity'], minutes: 1,
+  };
+  await api('/dispatches', { method: 'POST', body: curiosity });
+  await api('/dispatches/curiosity-2026-12-28/publish', { method: 'POST', body: { published_at: '2026-12-28T16:00:00Z' } });
+  seeded.dispatches.push('curiosity-2026-12-28');
 
   // Legacy Markdown-only dispatches (no daily_report object exists for them).
   const legacy = [

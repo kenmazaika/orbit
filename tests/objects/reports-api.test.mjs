@@ -13,7 +13,7 @@ import { makeDb } from './d1-shim.mjs';
 import { handleObjectsApi } from '../../worker/objects/api.ts';
 import {
   formatMetricValue, periodLabelFor, comparisonLabelFor, priorPeriodFor,
-  computeComparison, renderReportMarkdown, summaryRestatesValues, addDays, formatTime12,
+  computeComparison, deriveSummary, renderReportMarkdown, summaryRestatesValues, addDays, formatTime12,
 } from '../../worker/objects/reports.ts';
 
 const WS = 'ws_ken';
@@ -862,4 +862,48 @@ test('renderReportMarkdown is a pure function of the report JSON and omits empty
   assert.match(needs, /Needs access: Sign in to X in the browser/);
   assert.match(needs, /## Attention/);
   assert.match(needs, /X audience needs your X sign-in/);
+});
+
+// ------------------------------------------------- remediation regressions ---
+
+test('remediation: migrated shape (no glance selection) still gets real At-a-glance cards', async () => {
+  const db = makeDb();
+  const blog = await makeGroup(db, { title: 'Blog' });
+  const users = await makeMetric(db, blog.id, { key: 'users_28d', label: 'Blog users', unit: 'count', window_kind: 'trailing_days', window_days: 28 });
+  const events = await makeMetric(db, blog.id, { key: 'events', label: 'Events yesterday', unit: 'count', window_kind: 'day' });
+  const subsGroup = await makeGroup(db, { title: 'Newsletter' });
+  const subs = await makeMetric(db, subsGroup.id, { key: 'subscribers', label: 'Subscribers', unit: 'count', window_kind: 'snapshot', unit_label: 'subscribers' });
+  const newSubs = await makeMetric(db, subsGroup.id, { key: 'new_subscribers', label: 'New subscribers today', unit: 'count', window_kind: 'day' });
+  // No glance_metric_ids PATCH and no metric.glance flag — the migrated production shape.
+  await measure(db, [
+    { metric_id: users.id, window_kind: 'trailing_days', window_days: 28, period_start: '2026-12-01', period_end: '2026-12-28', value: 326, status: 'ok', source: 'Google Analytics', collected_at: hoursAgo(1) },
+    { metric_id: events.id, window_kind: 'day', period_start: '2026-12-27', period_end: '2026-12-27', value: 241, status: 'ok', source: 'Google Analytics', collected_at: hoursAgo(1) },
+    { metric_id: subs.id, window_kind: 'snapshot', period_start: '2026-12-28', period_end: '2026-12-28', value: 8, status: 'ok', source: 'MailerLite', collected_at: hoursAgo(1) },
+    { metric_id: newSubs.id, window_kind: 'day', period_start: '2026-12-27', period_end: '2026-12-27', value: 0, status: 'ok', source: 'MailerLite', collected_at: hoursAgo(1) },
+  ]);
+  await observe(db, blog.id, {
+    status: 'ok', observed_at: hoursAgo(0), needs: [],
+    metrics: [{ metric_id: users.id, status: 'ok' }, { metric_id: events.id, status: 'ok' }], lifecycle_intent: 'active',
+  });
+  await observe(db, subsGroup.id, {
+    status: 'ok', observed_at: hoursAgo(0), needs: [],
+    metrics: [{ metric_id: subs.id, status: 'ok' }, { metric_id: newSubs.id, status: 'ok' }], lifecycle_intent: 'active',
+  });
+  const posted = await publishReport(db, { report_date: '2026-12-28', summary: 'Readership and subscribers held steady.', sections: [] });
+  assert.equal(posted.status, 200, JSON.stringify(posted.body));
+  const report = posted.body.report;
+  assert.equal(report.glance.length, 2);
+  // One real working headline metric per group; Blog ranked ahead of Newsletter.
+  assert.deepEqual(report.glance.map((c) => [c.label, c.display_value]), [['Blog users', '326'], ['Subscribers', '8']]);
+  // Duplicate period words never appear in the group preview.
+  assert.equal(report.groups.find((g) => g.group_id === blog.id).preview, '241 events yesterday');
+  assert.equal(report.groups.find((g) => g.group_id === subsGroup.id).preview, '0 new subscribers today');
+});
+
+test('remediation: deriveSummary never answers with a healthy tracking count', () => {
+  const healthyNoComparison = [{ label: 'Blog users', display_value: '326', comparison: { available: false } }];
+  assert.equal(deriveSummary(healthyNoComparison, [{ working_metrics: 9, total_metrics: 9 }], []), '');
+  assert.equal(deriveSummary([], [{ working_metrics: 24, total_metrics: 25 }], []), '');
+  assert.equal(deriveSummary([{ label: 'Blog users', comparison: { available: true, delta: -6, delta_pct: -1.9 } }], [], []),
+    'Blog users edged down (-1.9%) versus the prior period.');
 });

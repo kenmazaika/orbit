@@ -433,8 +433,17 @@ function buildPreview(groupRow: any, rows: any[]): string | null {
       || working[0];
     const word = formatUnitWord(pick);
     const head = word ? `${pick.display_value} ${word}` : pick.display_value;
-    if (pick.period_label === 'yesterday') return `${head} yesterday`;
-    return `${head} · ${pick.period_label}`;
+    const period = String(pick.period_label || '').trim();
+    if (!period || period === 'as of now') return head;
+    const lowerHead = head.toLowerCase();
+    const lowerPeriod = period.toLowerCase();
+    // A migrated label can already carry the period ("New subscribers today",
+    // "Events yesterday"); never append it again ("… today yesterday").
+    if (lowerHead.endsWith(` ${lowerPeriod}`) || lowerHead.endsWith(`· ${lowerPeriod}`)) return head;
+    if ((lowerPeriod === 'yesterday' || lowerPeriod === 'today')
+      && /(today|yesterday)$/.test(lowerHead)) return head;
+    if (lowerPeriod === 'yesterday') return `${head} yesterday`;
+    return `${head} · ${period}`;
   }
   return null;
 }
@@ -552,6 +561,43 @@ function glanceCard(row: any, group: any): any {
   };
 }
 
+const GLANCE_LABEL_WEIGHTS: Array<[RegExp, number]> = [
+  [/\bsubscribers?\b/i, 5],
+  [/\b(users?|visitors?|readers?|followers?|members?|audience)\b/i, 4],
+  [/royalt|revenue|earnings|sales|income/i, 3],
+  [/\b(impressions?|views?|sessions?|orders?|pages?)\b/i, 2],
+];
+
+function fallbackGlanceScore(row: any): number {
+  const label = String(row?.label || '');
+  let score = 0;
+  for (const [re, weight] of GLANCE_LABEL_WEIGHTS) {
+    if (re.test(label)) { score = weight; break; }
+  }
+  if (/\b(today|yesterday)\b/i.test(label)) score -= 1;
+  return score;
+}
+
+function fallbackGlanceRow(rows: any[]): any | null {
+  const working = rows.filter((r) =>
+    r && r.status === 'ok' && !r.stale && r.value !== null && r.value !== undefined
+    && r.reading_status === 'ok');
+  if (!working.length) return null;
+  return working
+    .map((row, index) => ({ row, index, score: fallbackGlanceScore(row) }))
+    .sort((a, b) => (b.score - a.score) || (a.index - b.index))[0].row;
+}
+
+function fallbackGroupWeight(title: unknown): number {
+  const t = String(title || '').toLowerCase();
+  if (/blog|traffic/.test(t)) return 5;
+  if (/newsletter|subscriber|email/.test(t)) return 4;
+  if (/book|royalt/.test(t)) return 3;
+  if (/orbit/.test(t)) return 2;
+  if (/search/.test(t)) return 1;
+  return 0;
+}
+
 /**
  * Pure report assembly from already-resolved workspace state. Exported so
  * tests (and a later worker tick) can assemble from fixtures without HTTP.
@@ -581,6 +627,7 @@ export function buildReportObject(input: {
   const pending_groups: any[] = [];
   const attention: any[] = [];
   const glance: any[] = [];
+  const fallbackGlance: Array<{ row: any; group: any; order: number; weight: number }> = [];
   const measurementIds = new Set<string>();
   let glanceCount = 0;
 
@@ -691,7 +738,10 @@ export function buildReportObject(input: {
     }
 
     // At a glance: selected metrics (`glance_metric_ids`, 0-2 per group); fall
-    // back to metrics flagged `glance` (first two). Only an `ok` reading is
+    // back to metrics flagged `glance` (first two). When an older/migrated
+    // workspace has neither (all `glance: false`, empty selection), pick one
+    // real working headline metric per group (capped at four) so the report
+    // still opens with its most important numbers. Only an `ok` reading is
     // glance-eligible; `unavailable` / `unknown` / `failed` / `needs_access`
     // never appear here (MR §3 inv. 4, §5.1).
     let ids: string[] = Array.isArray(group.glance_metric_ids)
@@ -700,11 +750,27 @@ export function buildReportObject(input: {
       ids = activeViews.filter((v: any) => v.glance).slice(0, 2).map((v: any) => v.id);
       ids = ids.filter((id: string) => rowByMetric.has(id));
     }
+    let addedForGroup = 0;
     for (const id of ids.slice(0, 2)) {
       if (glanceCount >= 4) break;
       const row = rowByMetric.get(id);
       if (!row || row.value === null || row.reading_status !== 'ok') continue;
       glance.push(glanceCard(row, group));
+      glanceCount += 1;
+      addedForGroup += 1;
+    }
+    if (!addedForGroup) {
+      const row = fallbackGlanceRow(rows);
+      if (row) fallbackGlance.push({ row, group, order: groups.length, weight: fallbackGroupWeight(group.title) });
+    }
+  }
+
+  // Fill any remaining At-a-glance slots from groups with no explicit choice.
+  if (glanceCount < 4 && fallbackGlance.length) {
+    fallbackGlance.sort((a, b) => (b.weight - a.weight) || (a.order - b.order));
+    for (const c of fallbackGlance) {
+      if (glanceCount >= 4) break;
+      glance.push(glanceCard(c.row, c.group));
       glanceCount += 1;
     }
   }
@@ -783,19 +849,22 @@ export function buildReportObject(input: {
 
 /** Orbit's own one-liner when the publisher supplied no narrative (MR §7). */
 export function deriveSummary(glance: any[], groups: any[], pending: any[]): string {
-  const card = glance.find((c) => c.comparison && c.comparison.available);
+  const withComparison = (glance || []).filter((c) => c && c.comparison && c.comparison.available);
+  const card = withComparison.find((c) => Number(c.comparison.delta) !== 0) || withComparison[0];
   if (card) {
     const verb = card.comparison.delta < 0 ? 'edged down' : card.comparison.delta > 0 ? 'edged up' : 'held steady';
     const pct = card.comparison.delta_pct !== null && card.comparison.delta_pct !== undefined
       ? ` (${card.comparison.delta_pct > 0 ? '+' : ''}${card.comparison.delta_pct}%)` : '';
     return `${card.label} ${verb}${pct} versus the prior period.`;
   }
-  const working = groups.reduce((n, g) => n + (g.working_metrics || 0), 0);
-  const total = groups.reduce((n, g) => n + (g.total_metrics || 0), 0)
-    + pending.reduce((n, g) => n + (g.total_metrics || 0), 0);
-  if (total === 0) return '';
-  if (working > 0) return `${working} of ${total} metrics have a current reading.`;
-  return `${pending.length} tracked group${pending.length === 1 ? '' : 's'} still need${pending.length === 1 ? 's' : ''} attention.`;
+  // Never answer a missing narrative with a healthy tracking count such as
+  // "24 of 25 metrics have a current reading." A summary is optional.
+  const pendingCount = Array.isArray(pending) ? pending.length : 0;
+  const working = (groups || []).reduce((n, g) => n + (g.working_metrics || 0), 0);
+  if (pendingCount > 0 && working === 0) {
+    return `${pendingCount} tracked group${pendingCount === 1 ? '' : 's'} still need${pendingCount === 1 ? 's' : ''} attention.`;
+  }
+  return '';
 }
 
 /**

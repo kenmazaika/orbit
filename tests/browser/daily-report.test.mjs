@@ -165,16 +165,17 @@ test('full report renders the approved sections at 390 and 1280 with no overflow
     assert.match(cards[0].delta, /↓ 6/);
     assert.match(cards[0].delta, /vs prior 28 days/);
     assert.doesNotMatch(cards[0].delta, /vs yesterday/);
-    // Groups: stored status labels, collapsed by default
+    // Groups: healthy groups do not display a tracking-count pill; collapsed by default
     const groups = await page.$$eval('.rpt details.group', (els) => els.map((el) => ({
       title: el.querySelector('.group-title')?.textContent?.trim(),
-      pill: el.querySelector('.pill')?.textContent?.trim(),
+      pill: el.querySelector('.pill')?.textContent?.trim() || null,
       open: el.hasAttribute('open'),
     })));
     assert.deepEqual(groups.map((g) => [g.title, g.pill, g.open]), [
-      ['Blog traffic', 'Tracking 3 of 3 metrics', false],
-      ['Newsletter', 'Tracking 3 of 3 metrics', false],
+      ['Blog traffic', null, false],
+      ['Newsletter', null, false],
     ]);
+    assert.ok(!/Tracking \d+ of \d+ metrics/.test(text), 'healthy tracking counts are not displayed');
     // Expand all groups: rows with values, comparisons, and honest sparklines
     await page.evaluate(() => document.querySelectorAll('.rpt details.group').forEach((d) => { d.open = true; }));
     await new Promise((r) => setTimeout(r, 150));
@@ -411,11 +412,11 @@ test('history: dated snapshots, list newest first, prev/next and honest absent d
   })));
   assert.deepEqual(rows.map((r) => r.href), [
     '/report/2026-12-28', '/report/2026-12-27', '/report/2026-12-26', '/report/2026-12-25',
-    '/report/2026-12-24', '/report/2026-12-23', '/report/2026-12-20',
+    '/report/2026-12-24', '/report/2026-12-23', '/report/2026-12-20', '/report/2026-12-10',
   ]);
   assert.equal(rows[0].date, 'DEC 28');
-  assert.ok(rows.every((r) => r.title === 'Morning report'));
-  assert.match(rows[6].sub, /Sunday, Dec 20, 2026/);
+  assert.ok(rows.slice(0, 7).every((r) => r.title === 'Morning report'));
+  assert.match(rows[7].sub, /Thursday, Dec 10, 2026/);
 
   // Historical report shows that date's values, never today's, and dated snapshots.
   await open(page, '/report/2026-12-20');
@@ -451,6 +452,112 @@ test('history: dated snapshots, list newest first, prev/next and honest absent d
   await page.waitForFunction(() => location.pathname === '/report/2026-12-28', { timeout: 8000 });
   await settle(page);
   assert.match(await bodyText(page), /Morning report/);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('Feed opens the structured Daily Report; non-report dispatches stay Markdown notes', { skip }, async () => {
+  const page = await newPage(390);
+  const { errors, external } = watch(page);
+  await page.goto(main.base + '/', { waitUntil: 'networkidle2', timeout: 25000 });
+  await page.waitForSelector('.fd-list .fd-item', { timeout: 12000 });
+  await settle(page);
+
+  // The Daily report Feed row links to the structured report surface, not /notes/:slug.
+  const links = await page.$$eval('.fd-item-link', (els) => els.map((a) => ({
+    href: a.getAttribute('href'),
+    category: a.querySelector('.fd-meta span')?.textContent?.trim(),
+    title: a.querySelector('.fd-title')?.textContent?.trim(),
+  })));
+  const daily = links.find((l) => l.category === 'Daily report' && l.href === '/report/2026-12-28');
+  assert.ok(daily, `Feed Daily report row must link to /report/2026-12-28: ${JSON.stringify(links)}`);
+
+  // Clicking it opens the real structured renderer (not the generic article).
+  const dailyLink = await page.$('.fd-item-link[href="/report/2026-12-28"]');
+  await dailyLink.click();
+  await page.waitForFunction(() => location.pathname === '/report/2026-12-28', { timeout: 8000 });
+  await page.waitForSelector('.rpt', { timeout: 12000 });
+  await settle(page);
+  assert.equal(await page.$('.fd-article'), null, 'Daily report must not render the generic Markdown article');
+  assert.equal(await page.$('.fd-readmeta'), null, 'no reading-time metadata on the Daily report');
+  const rptText = await bodyText(page);
+  assert.match(rptText, /At a glance/);
+  assert.match(rptText, /More detail/);
+  assert.ok(!/min read/.test(rptText), 'no reading-time metadata');
+  assert.ok(!/Tracking \d+ of \d+ metrics/.test(rptText), 'no healthy tracking count pills');
+  // Important numbers are visible near the top (before More detail in the DOM/text).
+  assert.ok(rptText.indexOf('Blog users') >= 0 && rptText.indexOf('At a glance') < rptText.indexOf('More detail'));
+  // Manage metrics link is present and leads to the existing metrics management page.
+  const manage = await page.$eval('.rpt .report-manage a', (a) => ({ href: a.getAttribute('href'), text: a.textContent.trim() }));
+  assert.deepEqual(manage, { href: '/tracking', text: 'Manage metrics' });
+  await page.$eval('.rpt .report-manage a', (el) => el.scrollIntoView({ block: 'center' }));
+  await new Promise((r) => setTimeout(r, 120));
+  await page.click('.rpt .report-manage a');
+  await page.waitForFunction(() => location.pathname === '/tracking', { timeout: 8000 });
+  await page.waitForSelector('.rpt .track-row, .rpt .setup-panel', { timeout: 12000 });
+  await settle(page);
+  assert.match(await bodyText(page), /Tracking/);
+
+  // Back to the Feed: a non-report dispatch keeps the Markdown article renderer.
+  await page.goto(main.base + '/', { waitUntil: 'networkidle2', timeout: 25000 });
+  await page.waitForSelector('.fd-item-link[href="/notes/curiosity-2026-12-28"]', { timeout: 12000 });
+  await page.click('.fd-item-link[href="/notes/curiosity-2026-12-28"]');
+  await page.waitForFunction(() => location.pathname === '/notes/curiosity-2026-12-28', { timeout: 8000 });
+  await page.waitForSelector('.fd-article', { timeout: 12000 });
+  await settle(page);
+  assert.equal(await page.$('.rpt'), null, 'a Curiosity dispatch stays a Markdown note');
+  assert.match(await bodyText(page, 'main'), /What we found/);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
+  await page.close();
+});
+
+test('bookmarked /notes/:date self-heals to the structured report; legacy dates stay Markdown', { skip }, async () => {
+  const page = await newPage(390);
+  const { errors } = watch(page);
+  await open(page, '/notes/2026-12-28', '.rpt');
+  assert.equal(await page.$('.fd-article'), null, '/notes/2026-12-28 with a report object opens the structured report');
+  assert.match(await bodyText(page), /At a glance/);
+  assert.match(await bodyText(page), /More detail/);
+
+  // A date with only a legacy Markdown dispatch still renders the note article.
+  await open(page, '/notes/2026-12-15', '.fd-article');
+  assert.equal(await page.$('.rpt'), null, 'legacy dated dispatch keeps the Markdown fallback');
+  assert.match(await bodyText(page, 'main'), /Legacy Markdown body renders byte-for-byte as before/);
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test('migrated stored report (glance []): At-a-glance fallback, no health-count summary, clean previews', { skip }, async () => {
+  const page = await newPage(390);
+  const { errors } = watch(page);
+  await open(page, '/report/2026-12-10');
+  const text = await bodyText(page);
+  assert.match(text, /Morning report/);
+  assert.ok(!/24 of 25 metrics have a current reading/.test(text), 'healthy tracking summary suppressed');
+  assert.match(text, /At a glance/);
+  const cards = await page.$$eval('.rpt .metric-grid .metric', (els) => els.map((el) => ({
+    label: el.querySelector('.metric-label')?.textContent?.trim(),
+    value: el.querySelector('.metric-value')?.textContent?.trim(),
+    delta: el.querySelector('.metric-delta')?.textContent?.replace(/\s+/g, ' ').trim(),
+  })));
+  assert.deepEqual(cards.map((c) => [c.label, c.value]), [['Blog users', '326'], ['Subscribers', '8']]);
+  assert.ok(!/0 vs previous snapshot/.test(cards[1].delta || ''), 'unchanged delta suppressed');
+  // Duplicate stored preview periods are cleaned in the renderer.
+  const previews = await page.$$eval('.rpt .group-preview', (els) => els.map((el) => el.textContent.trim()));
+  assert.deepEqual(previews, ['241 events yesterday', '0 new subscribers today']);
+  // Partial group keeps its status word; the healthy group has no tracking pill.
+  const groupStatus = await page.$$eval('.rpt details.group', (els) => els.map((el) => ({
+    title: el.querySelector('.group-title')?.textContent?.trim(),
+    pill: el.querySelector('.pill')?.textContent?.trim() || null,
+    attention: el.querySelector('.group-attention')?.textContent?.trim() || null,
+  })));
+  assert.deepEqual(groupStatus, [
+    { title: 'Blog', pill: 'Tracking 8 of 9 metrics', attention: '1 of 9 metrics need attention' },
+    { title: 'Newsletter', pill: null, attention: null },
+  ]);
+  // The attention chip and item name the thing that needs attention.
+  assert.match(text, /Key events is stale/);
   assert.deepEqual(errors, []);
   await page.close();
 });

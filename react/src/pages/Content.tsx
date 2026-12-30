@@ -1,7 +1,7 @@
 import React from 'react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { feedRows, sortFeed, provenanceBadge, isExternal } from '../feed-provenance';
+import { feedRows, sortFeed, provenanceBadge, isExternal, isDailyReportDispatch, noteHref } from '../feed-provenance';
 import { FeedbackControl } from '../feedback';
 import { targetFromFeedRow } from '../feedback-model.js';
 import { startWorkFromSource } from './Work';
@@ -62,7 +62,7 @@ export default function Feed() {
           const badge = provenanceBadge(n);
           return (
             <div className="fd-item" key={n.slug}>
-              <Link className="fd-item-link" to={`/notes/${n.slug}`}>
+              <Link className="fd-item-link" to={noteHref(n)}>
                 <p className="fd-meta">
                   <span>{n.category || 'Update'}</span>
                   <em>{fmtDate(n.pubDate)}</em>
@@ -70,7 +70,7 @@ export default function Feed() {
                 </p>
                 <h2 className="fd-title">{n.title}</h2>
                 {(n.description || n.summary) ? <p className="fd-excerpt">{n.description || n.summary}</p> : null}
-                {n.minutes ? <span className="fd-time">{n.minutes} min read</span> : null}
+                {n.minutes && !isDailyReportDispatch(n) ? <span className="fd-time">{n.minutes} min read</span> : null}
               </Link>
               {/* Reading, not grading: quiet marks under the excerpt. */}
               <FeedbackControl
@@ -94,7 +94,7 @@ export function Archive() {
   const rows = sortFeed(feedRows(dispatches || []));
   return <div className="wrap"><section className="intro compact"><h1>Archive</h1></section><div className="feed">
     {rows.length === 0 ? <p className="empty">Nothing archived yet. Everything your agent dispatches to this workspace stays here.</p> :
-      rows.map((n: any) => <Link className="feed-item" key={n.slug} to={`/notes/${n.slug}`}>
+      rows.map((n: any) => <Link className="feed-item" key={n.slug} to={noteHref(n)}>
         <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category}</span></div>
         <h2 className="feed-title">{n.title}</h2></Link>)}
   </div></div>;
@@ -107,7 +107,7 @@ export function Saved() {
   return <div className="wrap"><section className="intro compact"><h1>Saved</h1></section><div className="feed">
     {rows.length === 0 ? <p className="empty">Nothing saved yet. Open a note and choose Save for later.</p> :
       rows.map((n: any) => <div className="feed-item" key={n.slug}>
-        <Link to={`/notes/${n.slug}`}><h2 className="feed-title">{n.title}</h2>
+        <Link to={noteHref(n)}><h2 className="feed-title">{n.title}</h2>
           <div className="feed-meta"><span>{fmtDate(n.pubDate)} <span className="sep">·</span> {n.category || 'Note'}</span></div></Link>
         <button className="save-btn is-saved" onClick={() => toggle(n.slug)}>Remove</button></div>)}
   </div></div>;

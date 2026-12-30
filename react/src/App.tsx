@@ -1,9 +1,9 @@
 import React from 'react';
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import Feed from './pages/Content';
-import { Archive, NotePage, Saved } from './pages/Content';
+import { Archive, Saved } from './pages/Content';
 import {
-  LatestReportPage, ReportHistoryPage, ReportSlugPage,
+  LatestReportPage, NoteSlugPage, ReportHistoryPage, ReportSlugPage,
 } from './pages/Report';
 import { TrackingGroupPage, TrackingNewPage, TrackingPage } from './pages/Tracking';
 import Artifacts from './pages/Artifacts';
@@ -72,7 +72,7 @@ export default function App() {
         <Route path="/tracking" element={<TrackingPage />} />
         <Route path="/tracking/new" element={<TrackingNewPage />} />
         <Route path="/tracking/:groupId" element={<TrackingGroupPage />} />
-        <Route path="/notes/:slug" element={<NotePage />} />
+        <Route path="/notes/:slug" element={<NoteSlugPage />} />
         <Route path="/artifacts" element={<Artifacts />} />
         <Route path="/files" element={<Files />} />
         <Route path="/files/:id/view" element={<FileViewer />} />

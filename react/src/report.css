@@ -180,10 +180,12 @@
   padding: 11px 12px 12px; min-width: 0;
 }
 .rpt .metric-name {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
+  display: flex; align-items: center; justify-content: flex-start; gap: 6px;
   font-size: .78rem; font-weight: 500; color: var(--dim); line-height: 1.25;
 }
-.rpt .metric-name .metric-period { font-size: .68rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
+.rpt .metric-name svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.rpt .metric-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rpt .metric-name .metric-period { margin-left: auto; font-size: .68rem; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
 .rpt .metric-value {
   font-size: 1.75rem; line-height: 1.16; font-weight: 650; letter-spacing: -.045em;
   font-variant-numeric: tabular-nums; margin: 5px 0 3px; color: var(--ink); overflow-wrap: anywhere;
@@ -417,6 +419,8 @@
 .rpt .banner svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
 
 /* ── footer ────────────────────────────────────────────────────────────── */
+.rpt .report-manage { display: flex; justify-content: flex-end; margin-top: 18px; }
+.rpt .report-manage .report-link { min-height: 44px; }
 .rpt .report-footer {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--line);

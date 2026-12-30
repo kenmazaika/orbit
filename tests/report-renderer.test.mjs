@@ -19,14 +19,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { feedRows, noteHref } from '../react/src/feed-provenance.js';
 import {
   addDays, attentionSummary, comparisonView, footerText, formatGeneratedTime, formatLongDate,
-  formatNavDate, formatShortDate, formatTime12, historyDateParts, isReportDate, itemCountLabel,
-  metricView, narrativeSections, pendingViews, pillClass, safeHref, trendView, validDate,
+  formatNavDate, formatShortDate, formatTime12, groupPreviewText, historyDateParts, isReportDate,
+  itemCountLabel, metricView, narrativeSections, pendingViews, pillClass, reportGlance, reportSummary,
+  safeHref, trendView, validDate,
 } from '../react/src/report-model.ts';
 
 const FIX = JSON.parse(readFileSync(new URL('./fixtures/report-cases.json', import.meta.url), 'utf8'));
 const CASE = (name) => JSON.parse(JSON.stringify(FIX.cases[name]));
+
+test('Feed rows route Daily report dispatches to the structured report, others to notes', () => {
+  const rows = feedRows([
+    { slug: '2026-12-28', title: 'Morning report', status: 'published', tags: ['Daily report'], published_at: '2026-12-28T15:00:00Z' },
+    { slug: 'curiosity-2026-12-28', title: 'Research note', status: 'published', tags: ['Curiosity'], published_at: '2026-12-28T16:00:00Z' },
+    { slug: 'legacy-morning', title: 'Old report', status: 'published', tags: ['Daily report'], published_at: '2026-12-14T15:00:00Z' },
+    { slug: '2026-12-15', title: 'Legacy dated report', status: 'published', tags: ['Daily report'], published_at: '2026-12-15T15:00:00Z' },
+    { slug: '2026-12-29', title: 'A draft', status: 'draft', tags: ['Daily report'], created_at: '2026-12-29T15:00:00Z' },
+  ]);
+  const href = (slug) => noteHref(rows.find((r) => r.slug === slug));
+  assert.equal(href('2026-12-28'), '/report/2026-12-28');
+  assert.equal(href('2026-12-15'), '/report/2026-12-15');
+  assert.equal(href('curiosity-2026-12-28'), '/notes/curiosity-2026-12-28');
+  assert.equal(href('legacy-morning'), '/notes/legacy-morning');
+  assert.equal(href('2026-12-29'), '/notes/2026-12-29', 'draft rows are Private, not a Daily report link');
+});
 
 test('date helpers are timezone-safe and reject invalid dates', () => {
   assert.equal(isReportDate('2026-12-28'), true);
@@ -80,13 +98,44 @@ test('comparisonView prints the stored baseline label and never invents a delta'
   const up = comparisonView({ available: true, prior_value: 10, delta: 1.5, label: 'vs yesterday' }, { unit: 'percent' });
   assert.equal(up.arrow, '↑');
   assert.equal(up.deltaText, '1.5%');
-  const flat = comparisonView({ available: true, prior_value: 5, delta: 0, label: 'vs prior 7 days' }, { unit: 'count' });
-  assert.equal(flat.arrow, '→');
-  assert.equal(flat.className, 'flat');
+  // Remediation: an unchanged value is suppressed, never "→ 0 vs previous snapshot".
+  assert.equal(comparisonView({ available: true, prior_value: 5, delta: 0, delta_pct: 0, label: 'vs prior 7 days' }, { unit: 'count' }), null);
+  assert.equal(comparisonView({ available: true, prior_value: 8, delta: 0, delta_pct: 0, label: 'vs previous snapshot' }), null);
+  const zeroMetric = metricView({ label: 'Subscribers', status: 'ok', display_value: '8', period_label: 'as of Dec 9', comparison: { available: true, prior_value: 8, delta: 0, delta_pct: 0, label: 'vs previous snapshot' } });
+  assert.equal(zeroMetric.comparison, null);
+  assert.equal(zeroMetric.sub, null);
   // No baseline: no delta at all (not 0, not "unchanged").
   assert.equal(comparisonView({ available: false }), null);
   assert.equal(comparisonView(null), null);
   assert.equal(comparisonView({ available: true, delta: null }), null);
+});
+
+test('migrated report shape (glance []): real working metrics become At-a-glance cards', () => {
+  const migrated = CASE('migrated');
+  assert.equal(migrated.glance.length, 0);
+  const cards = reportGlance(migrated);
+  assert.deepEqual(cards.map((c) => [c.label, c.display_value]), [['Blog users', '326'], ['Subscribers', '8']]);
+  // Explicit stored selections still win and order exactly as stored.
+  const full = CASE('full');
+  assert.deepEqual(reportGlance(full).map((c) => c.label), ['Blog users']);
+  // No working readings -> no cards, never a fabricated zero card.
+  assert.deepEqual(reportGlance(CASE('needs_access')), []);
+  assert.deepEqual(reportGlance({ glance: [], groups: [] }), []);
+});
+
+test('health-count summary is suppressed; narrative summaries remain; preview duplicates dropped', () => {
+  const migrated = CASE('migrated');
+  assert.equal(migrated.summary, '24 of 25 metrics have a current reading.');
+  assert.equal(reportSummary(migrated), null);
+  assert.equal(reportSummary({ summary: '25 of 25 metrics have a current reading.' }), null);
+  assert.equal(reportSummary({ summary: 'Blog readership edged down slightly.' }), 'Blog readership edged down slightly.');
+  assert.equal(reportSummary({}), null);
+  const duplicateBlog = migrated.groups.find((g) => g.group_id === 'grp_blog');
+  const duplicateNewsletter = migrated.groups.find((g) => g.group_id === 'grp_newsletter');
+  assert.equal(duplicateBlog.preview, '241 events yesterday yesterday');
+  assert.equal(groupPreviewText(duplicateBlog), '241 events yesterday');
+  assert.equal(groupPreviewText(duplicateNewsletter), '0 new subscribers today');
+  assert.equal(groupPreviewText({ preview: '8 subscribers · as of Dec 24' }), '8 subscribers · as of Dec 24');
 });
 
 test('five value situations render distinctly and never coalesce to 0', () => {

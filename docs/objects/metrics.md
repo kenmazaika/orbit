@@ -158,7 +158,11 @@ Assembly (pure `buildReportObject`, exported for tests):
 
 - **Sections** (MR §5.1): header (date/headline/summary), attention state,
   **At a glance** (`glance_metric_ids`, 0–2 per group, fallback to `glance`
-  metrics; only `ok` readings; max 4 cards; omitted when empty), **More detail**
+  metrics; only `ok` readings; max 4 cards; omitted when empty). When a
+  migrated workspace has neither an explicit selection nor any `glance` flag,
+  assembly picks one real working headline metric per group (capped at four,
+  ranked toward the group's main number), and the renderer applies the same
+  fallback for stored reports with `glance: []`. **More detail**
   (`groups[]`: every group with a working/failing/stale row, including partial
   groups with `Tracking M of N metrics` + `needs_attention` and blocked rows with
   their own status word and next step), **Not in this report yet**
@@ -185,7 +189,20 @@ Assembly (pure `buildReportObject`, exported for tests):
   with `next_reading`. Null is never rendered as a number.
 - **Summaries**: POST returns `warnings` (does not reject) including
   `summary_restates_values` when the summary repeats 3+ glance values (MR §5.1,
-  AC-D7).
+  AC-D7). The read-only fallback (`deriveSummary`) leads with a meaningful
+  glance comparison and otherwise omits the summary rather than printing a
+  healthy tracking count ("N of M metrics have a current reading."); the
+  renderer suppresses that machine health-count sentence if stored.
+- **Remediation presentation**: healthy (`active`) groups do not render their
+  `Tracking N of N metrics` pill; partial/failing/stale/needs-access states keep
+  their status word and attention line. Unchanged deltas (`delta === 0`) are
+  omitted rather than shown as "vs previous snapshot: 0 (0%)". Group previews
+  never duplicate a period word ("… today yesterday"). The report footer links
+  **Manage metrics** to `/tracking` (the existing management UI).
+- **Routing**: Feed/Archive/Saved route a `Daily report` dispatch with a date
+  slug to `/report/:date`; other dispatches stay `/notes/:slug`. `/notes/:date`
+  delegates to the structured report when a report object exists and otherwise
+  keeps the Markdown article (legacy dates unchanged).
 - **Markdown mirror** (MR §6.3): `renderReportMarkdown(report)` is a pure
   function of the report JSON; on finalization it is published/updated as the
   `dispatch` with `slug = report_date`, tag `Daily report`, title = headline,

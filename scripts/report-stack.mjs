@@ -138,6 +138,18 @@ if (mode === 'seeded') {
     .run('run_report_stack', WS, 'Report stack', nowIso);
 }
 
+// Test-only extra report shapes: --extra long-preview adds the live Book group's
+// long group preview (wraps on whole words, never cut mid-word).
+if (arg('extra', '') === 'long-preview') {
+  const fixtures = JSON.parse(readFileSync(join(ROOT, 'tests/fixtures/report-cases.json'), 'utf8'));
+  const longPreview = JSON.parse(JSON.stringify(fixtures.cases.migrated));
+  longPreview.report_date = '2025-01-05';
+  longPreview.generated_at = '2025-01-05T15:00:04Z';
+  longPreview.finalized_at = '2025-01-05T15:00:04Z';
+  longPreview.groups[0].preview = '$3.03 reported last payment · as of Dec 29';
+  insertReport(longPreview);
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',

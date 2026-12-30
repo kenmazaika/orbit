@@ -316,13 +316,20 @@ export function metricView(row: any, opts: { reportDate?: string } = {}): Metric
   };
 }
 
-const HEALTH_COUNT_SUMMARY = /^\s*\d+\s+of\s+\d+\s+metrics?\s+have\s+a\s+current\s+reading\.?\s*$/i;
+const HEALTH_COUNT_SENTENCE = /^\s*\d+\s+of\s+\d+\s+metrics?\s+have\s+a\s+current\s+reading\b[\s.:;,-]*/i;
 
-/** A stored summary worth showing: a narrative sentence, never a health count. */
+/**
+ * A stored summary worth showing: a narrative sentence, never a health count.
+ * A leading health-count sentence is dropped even when narrative follows it
+ * ("24 of 25 metrics have a current reading. Key events is stale …" shows only
+ * the narrative sentence); a summary that is nothing but the count is hidden.
+ */
 export function reportSummary(report: any): string | null {
-  const raw = typeof report?.summary === 'string' ? report.summary.trim() : '';
-  if (!raw || HEALTH_COUNT_SUMMARY.test(raw)) return null;
-  return raw;
+  let raw = typeof report?.summary === 'string' ? report.summary.trim() : '';
+  while (raw && HEALTH_COUNT_SENTENCE.test(raw)) {
+    raw = raw.replace(HEALTH_COUNT_SENTENCE, '').trim();
+  }
+  return raw || null;
 }
 
 const GLANCE_LABEL_WEIGHT: Array<[RegExp, number]> = [
@@ -388,6 +395,70 @@ function groupGlanceWeight(title: unknown): number {
   return 0;
 }
 
+function lowerFirst(text: string): string {
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+function singularize(word: string): string {
+  if (/ies$/i.test(word) && word.length > 3) return `${word.slice(0, -3)}y`;
+  if (/[^s]s$/i.test(word) && !/(ss|us|is)$/i.test(word)) return word.slice(0, -1);
+  return word;
+}
+
+/**
+ * Secondary line for an At a glance card with no visible change (delta 0 or no
+ * comparison): the same group's most recent real reading — a day reading first
+ * ("New subscribers today" -> "0 new today"), then a trailing window
+ * ("Orbit joined" -> "0 joined · last 7 days"), then month/snapshot — with the
+ * words the card label already carries removed. Reads only stored sibling rows;
+ * never invents a value or a delta.
+ */
+export function glanceContextLine(card: any, groups: any[]): string | null {
+  const list = Array.isArray(groups) ? groups : [];
+  const group = list.find((g: any) => g && card?.group_id && g.group_id === card.group_id)
+    || list.find((g: any) => g && card?.group_title && g.title === card.group_title);
+  if (!group) return null;
+  const rows = (Array.isArray(group.metrics) ? group.metrics : [])
+    .filter((r: any) => r && r.metric_id !== card?.metric_id
+      && r.status === 'ok' && !r.stale && r.value !== null && r.value !== undefined
+      && (r.reading_status === undefined || r.reading_status === 'ok'));
+  if (!rows.length) return null;
+  const rank = (r: any) => {
+    if (r.window_kind === 'day') return 0;
+    if (r.window_kind === 'trailing_days') return 1;
+    if (r.window_kind === 'month_to_date') return 2;
+    return 3;
+  };
+  const pick = rows
+    .map((r: any, index: number) => ({ r, index, k: rank(r), d: Number(r.window_days ?? 9999) }))
+    .sort((a: any, b: any) => (a.k - b.k) || (a.d - b.d) || (a.index - b.index))[0].r;
+  let label = String(pick.label || '').trim();
+  if (!label) return null;
+  const cardWords = new Set(String(card?.label || '').toLowerCase().split(/\s+/).filter(Boolean));
+  const kept = label.split(/\s+/).filter((w: string) => !cardWords.has(w.toLowerCase()));
+  if (kept.length) label = kept.join(' ');
+  if (String(pick.display_value) === '1') {
+    const words = label.split(/\s+/);
+    words[words.length - 1] = singularize(words[words.length - 1]);
+    label = words.join(' ');
+  }
+  label = lowerFirst(label);
+  const period = String(pick.period_label || '').trim();
+  const lowerPeriod = period.toLowerCase();
+  const hasOwnPeriod = /(today|yesterday)$/.test(label.toLowerCase());
+  let line = `${pick.display_value} ${label}`;
+  if (period && period !== 'as of now' && !/^as of /i.test(period)
+    && !hasOwnPeriod && !label.toLowerCase().includes(lowerPeriod)) {
+    line = `${line} · ${period}`;
+  }
+  return line;
+}
+
+function withGlanceContext(card: any, groups: any[]): any {
+  const context = glanceContextLine(card, groups);
+  return context ? { ...card, context_line: context } : card;
+}
+
 /**
  * At-a-glance cards for rendering. An explicit stored selection wins. Older
  * structured reports (the migrated production shape) carry `glance: []` and
@@ -396,9 +467,9 @@ function groupGlanceWeight(title: unknown): number {
  * invents a value; a group with no working reading contributes nothing.
  */
 export function reportGlance(report: any): any[] {
-  const explicit = Array.isArray(report?.glance) ? report.glance : [];
-  if (explicit.length) return explicit.slice(0, 4);
   const groups = Array.isArray(report?.groups) ? report.groups : [];
+  const explicit = Array.isArray(report?.glance) ? report.glance : [];
+  if (explicit.length) return explicit.slice(0, 4).map((card: any) => withGlanceContext(card, groups));
   const candidates: Array<{ group: any; row: any; index: number; weight: number }> = [];
   groups.forEach((group: any, index: number) => {
     const row = workingGlanceRow(group);
@@ -407,7 +478,7 @@ export function reportGlance(report: any): any[] {
   return candidates
     .sort((a, b) => (b.weight - a.weight) || (a.index - b.index))
     .slice(0, 4)
-    .map(({ group, row }) => glanceCardFromRow(row, group));
+    .map(({ group, row }) => withGlanceContext(glanceCardFromRow(row, group), groups));
 }
 
 /** Group preview with duplicate period words removed (live migrated data). */

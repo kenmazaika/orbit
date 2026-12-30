@@ -123,12 +123,77 @@ test('migrated report shape (glance []): real working metrics become At-a-glance
   assert.deepEqual(reportGlance({ glance: [], groups: [] }), []);
 });
 
+test('At a glance cards carry a real sibling context line when there is no visible change', () => {
+  // Production-shaped stored report (R05 2026-12-30): explicit glance, unchanged
+  // or unavailable comparisons. Mockup rhythm: "0 new today", "0 joined · last
+  // 7 days", "Est. this month · 1 order" — built only from stored sibling rows.
+  const row = (metric_id, label, display_value, period_label, window_kind, extra = {}) => ({
+    metric_id, label, display_value, value: Number(display_value.replace(/[^0-9.]/g, '')) || 0,
+    period_label, window_kind, status: 'ok', stale: false, comparison: { available: false }, ...extra,
+  });
+  const report = {
+    glance: [
+      { metric_id: 'met_blog_users', group_id: 'grp_blog', label: 'Blog users', display_value: '326', value: 326, period_label: '28 days', window_kind: 'trailing_days', window_days: 28, status: 'ok', stale: false, comparison: { available: false } },
+      { metric_id: 'met_subscribers', group_id: 'grp_newsletter', label: 'Subscribers', display_value: '8', value: 8, period_label: 'as of Dec 29', window_kind: 'snapshot', status: 'ok', stale: false, comparison: { available: true, prior_value: 8, delta: 0, delta_pct: 0, label: 'vs previous snapshot' } },
+      { metric_id: 'met_royalties', group_id: 'grp_book', label: 'Est. royalties', display_value: '$1.66', value: 1.66, period_label: 'this month', window_kind: 'month_to_date', status: 'ok', stale: false, comparison: { available: false } },
+      { metric_id: 'met_orbit_users', group_id: 'grp_orbit', label: 'Orbit users', display_value: '1', value: 1, period_label: 'as of Dec 29', window_kind: 'snapshot', status: 'ok', stale: false, comparison: { available: true, prior_value: 1, delta: 0, delta_pct: 0, label: 'vs previous snapshot' } },
+    ],
+    groups: [
+      { group_id: 'grp_blog', title: 'Blog', metrics: [
+        row('met_events_y', 'Events yesterday', '241', 'yesterday', 'day'),
+        row('met_blog_users', 'Blog users', '326', '28 days', 'trailing_days', { window_days: 28 }),
+        row('met_key_events', 'Key events', '0', 'Stale · as of Dec 18', 'trailing_days', { stale: true }),
+      ] },
+      { group_id: 'grp_newsletter', title: 'Newsletter', metrics: [
+        row('met_subscribers', 'Subscribers', '8', 'as of Dec 29', 'snapshot'),
+        row('met_new_subs', 'New subscribers today', '0', 'yesterday', 'day'),
+      ] },
+      { group_id: 'grp_book', title: 'Book', metrics: [
+        row('met_last_payment', 'Reported last payment', '$3.03', 'as of Dec 29', 'snapshot'),
+        row('met_royalties', 'Est. royalties', '$1.66', 'this month', 'month_to_date'),
+        row('met_orders', 'Orders', '1', 'this month', 'month_to_date'),
+        row('met_kenp', 'KENP pages read', '82', 'this month', 'month_to_date'),
+      ] },
+      { group_id: 'grp_orbit', title: 'Orbit', metrics: [
+        row('met_orbit_joined', 'Orbit joined', '0', 'last 7 days', 'trailing_days', { window_days: 7 }),
+        row('met_orbit_users', 'Orbit users', '1', 'as of Dec 29', 'snapshot'),
+      ] },
+    ],
+  };
+  const cards = reportGlance(report);
+  assert.deepEqual(cards.map((c) => [c.label, c.context_line]), [
+    ['Blog users', '241 events yesterday'],
+    ['Subscribers', '0 new today'],
+    ['Est. royalties', '1 order · this month'],
+    ['Orbit users', '0 joined · last 7 days'],
+  ]);
+  // No context invented when a group has no other working sibling.
+  const solo = { glance: report.glance.slice(0, 1), groups: [{ group_id: 'grp_blog', title: 'Blog', metrics: [row('met_blog_users', 'Blog users', '326', '28 days', 'trailing_days', { window_days: 28 })] }] };
+  assert.equal(reportGlance(solo)[0].context_line, undefined);
+  // A stale neighbour is never used as context.
+  const onlyStale = { glance: report.glance.slice(0, 1), groups: [{ group_id: 'grp_blog', title: 'Blog', metrics: [row('met_blog_users', 'Blog users', '326', '28 days', 'trailing_days', { window_days: 28 }), row('met_key_events', 'Key events', '0', 'Stale · as of Dec 18', 'trailing_days', { stale: true })] }] };
+  assert.equal(reportGlance(onlyStale)[0].context_line, undefined);
+  // Migrated fallback cards get the same context line.
+  const migrated = reportGlance(CASE('migrated'));
+  assert.deepEqual(migrated.map((c) => [c.label, c.context_line]), [
+    ['Blog users', '241 events yesterday'],
+    ['Subscribers', '0 new today'],
+  ]);
+});
+
 test('health-count summary is suppressed; narrative summaries remain; preview duplicates dropped', () => {
   const migrated = CASE('migrated');
   assert.equal(migrated.summary, '24 of 25 metrics have a current reading.');
   assert.equal(reportSummary(migrated), null);
   assert.equal(reportSummary({ summary: '25 of 25 metrics have a current reading.' }), null);
   assert.equal(reportSummary({ summary: 'Blog readership edged down slightly.' }), 'Blog readership edged down slightly.');
+  // A leading health-count sentence is dropped even when narrative follows it.
+  assert.equal(
+    reportSummary({ summary: '24 of 25 metrics have a current reading. Key events is stale (last good Dec 18).' }),
+    'Key events is stale (last good Dec 18).',
+  );
+  assert.equal(reportSummary({ summary: '25 of 25 metrics have a current reading. Blog readership edged down slightly.' }), 'Blog readership edged down slightly.');
+  assert.equal(reportSummary({ summary: '24 of 25 metrics have a current reading. 25 of 25 metrics have a current reading.' }), null);
   assert.equal(reportSummary({}), null);
   const duplicateBlog = migrated.groups.find((g) => g.group_id === 'grp_blog');
   const duplicateNewsletter = migrated.groups.find((g) => g.group_id === 'grp_newsletter');

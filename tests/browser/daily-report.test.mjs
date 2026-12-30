@@ -61,11 +61,11 @@ async function freePort() {
   return port;
 }
 
-async function startStack(mode = 'seeded') {
+async function startStack(mode = 'seeded', extra = []) {
   ensureBuild();
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const proc = spawn(process.execPath, ['scripts/report-stack.mjs', '--port', String(port), '--mode', mode, '--dist', dist], {
+  const proc = spawn(process.execPath, ['scripts/report-stack.mjs', '--port', String(port), '--mode', mode, '--dist', dist, ...extra], {
     cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stderr.on('data', (d) => process.stderr.write(`[report-stack:${mode}] ${d}`));
@@ -165,6 +165,36 @@ test('full report renders the approved sections at 390 and 1280 with no overflow
     assert.match(cards[0].delta, /↓ 6/);
     assert.match(cards[0].delta, /vs prior 28 days/);
     assert.doesNotMatch(cards[0].delta, /vs yesterday/);
+    // D1 regression: metric/UI typography is the sans stack — the shell's bare
+    // `article` rule used to make the whole report Literata serif — while
+    // major headings stay editorial serif and pills/date chips stay mono.
+    const fonts = await page.evaluate(() => {
+      const fam = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? getComputedStyle(el).fontFamily : null;
+      };
+      return {
+        sans: {
+          root: fam('.rpt'), metricValue: fam('.rpt .metric-value'), metricLabel: fam('.rpt .metric-label'),
+          metricDelta: fam('.rpt .metric-delta'), dateLine: fam('.rpt .date-line'),
+          reportSummary: fam('.rpt .report-summary'), attention: fam('.rpt .attention'),
+          reportLink: fam('.rpt .report-link'), reportFooter: fam('.rpt .report-footer'),
+          groupPreview: fam('.rpt .group-preview'),
+        },
+        serif: {
+          title: fam('.rpt .report-title'), sectionH2: fam('.rpt .section-title h2'),
+          groupTitle: fam('.rpt .group-title'),
+        },
+      };
+    });
+    for (const [name, family] of Object.entries(fonts.sans)) {
+      assert.ok(family, `${name} must render`);
+      assert.doesNotMatch(family, /Literata|Georgia/i, `${name} must be sans-serif, got ${family}`);
+      assert.match(family, /Inter|system-ui|sans-serif/i, `${name} must use the sans stack, got ${family}`);
+    }
+    for (const [name, family] of Object.entries(fonts.serif)) {
+      assert.match(family, /Literata/i, `${name} keeps the editorial serif, got ${family}`);
+    }
     // Groups: healthy groups do not display a tracking-count pill; collapsed by default
     const groups = await page.$$eval('.rpt details.group', (els) => els.map((el) => ({
       title: el.querySelector('.group-title')?.textContent?.trim(),
@@ -191,6 +221,15 @@ test('full report renders the approved sections at 390 and 1280 with no overflow
     assert.match(rows[2], /Engaged sessions · last 7 days/);
     assert.match(rows[2], /107/);
     assert.ok(!rows[2].includes('vs '), 'unavailable comparison shows no delta at all');
+    // Row typography is sans too (the shell `article` rule reached every row).
+    const rowFonts = await page.evaluate(() => {
+      const fam = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily;
+      return { label: fam('.rpt .row-label'), value: fam('.rpt .row-value'), sub: fam('.rpt .row-label .period') };
+    });
+    for (const [name, family] of Object.entries(rowFonts)) {
+      assert.doesNotMatch(family, /Literata/i, `row ${name} must be sans-serif, got ${family}`);
+      assert.match(family, /Inter|system-ui|sans-serif/i, `row ${name} must use the sans stack, got ${family}`);
+    }
     // Sparklines: 14-point line, gap split, two dots no line; labelled as stored series
     const sparks = await page.$$eval('.rpt details.group .spark-wrap', (els) => els.map((el) => ({
       lines: el.querySelectorAll('path.line').length,
@@ -543,6 +582,9 @@ test('migrated stored report (glance []): At-a-glance fallback, no health-count 
   })));
   assert.deepEqual(cards.map((c) => [c.label, c.value]), [['Blog users', '326'], ['Subscribers', '8']]);
   assert.ok(!/0 vs previous snapshot/.test(cards[1].delta || ''), 'unchanged delta suppressed');
+  // D3: an unchanged/unavailable card shows a real sibling context line, and a
+  // dated snapshot card keeps its date.
+  assert.deepEqual(cards.map((c) => c.delta), ['241 events yesterday', '0 new today · as of Dec 9']);
   // Duplicate stored preview periods are cleaned in the renderer.
   const previews = await page.$$eval('.rpt .group-preview', (els) => els.map((el) => el.textContent.trim()));
   assert.deepEqual(previews, ['241 events yesterday', '0 new subscribers today']);
@@ -560,6 +602,34 @@ test('migrated stored report (glance []): At-a-glance fallback, no health-count 
   assert.match(text, /Key events is stale/);
   assert.deepEqual(errors, []);
   await page.close();
+});
+
+test('long group previews wrap on whole words (never cut mid-word) and metric text is sans', { skip }, async () => {
+  const stack = await startStack('seeded', ['--extra', 'long-preview']);
+  const page = await newPage(390);
+  const { errors } = watch(page);
+  await page.goto(stack.base + '/report/2025-01-05', { waitUntil: 'networkidle2', timeout: 25000 });
+  await page.waitForSelector('.rpt', { timeout: 12000 });
+  await settle(page);
+  const previews = await page.$$eval('.rpt .group-preview', (els) => els.map((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      text: el.textContent.trim(), whiteSpace: cs.whiteSpace, ellipsis: cs.textOverflow,
+      clippedX: el.scrollWidth - el.clientWidth, clippedY: el.scrollHeight - el.clientHeight,
+    };
+  }));
+  const book = previews.find((p) => p.text === '$3.03 reported last payment · as of Dec 29');
+  assert.ok(book, `long preview renders in full: ${JSON.stringify(previews)}`);
+  assert.notEqual(book.whiteSpace, 'nowrap');
+  assert.ok(book.clippedX <= 1, `preview is not clipped horizontally: ${JSON.stringify(book)}`);
+  assert.ok(book.clippedY <= 1, `preview is not clipped vertically: ${JSON.stringify(book)}`);
+  for (const p of previews) assert.ok(!p.text.includes('…'), 'no ellipsis inside preview text');
+  const family = await page.$eval('.rpt .metric-value', (el) => getComputedStyle(el).fontFamily);
+  assert.match(family, /Inter|system-ui|sans-serif/i);
+  assert.doesNotMatch(family, /Literata/i);
+  assert.deepEqual(errors, []);
+  await page.close();
+  stack.stop();
 });
 
 test('legacy Markdown dispatches still render at /report/:date and /report/:slug', { skip }, async () => {

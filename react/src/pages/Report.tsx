@@ -120,6 +120,12 @@ function MetricIcon({ label, group }: { label?: string; group?: string }) {
 function MetricCard({ card, groupTitle }: { card: any; groupTitle?: string }) {
   const v = metricView(card);
   const periodLabel = typeof card.period_label === 'string' && card.period_label !== 'as of now' ? card.period_label : null;
+  const contextLine = typeof card.context_line === 'string' && card.context_line.trim() ? card.context_line.trim() : null;
+  // A dated snapshot always keeps its date (M-10: a report dates its snapshots);
+  // when the context line already says it, do not repeat it.
+  const datedPeriod = periodLabel && /^as of /i.test(periodLabel) ? periodLabel : null;
+  const datedSuffix = contextLine && datedPeriod && !contextLine.toLowerCase().includes(datedPeriod.toLowerCase())
+    ? datedPeriod : null;
   const cardClass = v.kind === 'failed' ? ' metric is-failed' : v.kind === 'unavailable' || v.kind === 'unknown' || v.kind === 'needs_access' ? ' metric is-missing' : ' metric';
   return (
     <div className={cardClass.trim()} data-state={v.kind}>
@@ -137,7 +143,12 @@ function MetricCard({ card, groupTitle }: { card: any; groupTitle?: string }) {
             {' '}{v.comparison.label}
           </div>
         ) : (
-          <div className="metric-delta"><span className="flat">{periodLabel || ''}</span></div>
+          <div className="metric-delta">
+            <span className="flat">
+              {contextLine || periodLabel || ''}
+              {datedSuffix ? <span className="nowrap">&nbsp;· {datedSuffix}</span> : null}
+            </span>
+          </div>
         )
       ) : null}
       {v.kind === 'stale' ? (

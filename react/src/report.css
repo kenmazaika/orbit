@@ -38,6 +38,13 @@
   margin: 0 auto;
   padding: 16px var(--pad) 36px;
   color: var(--ink);
+  /* The report root is an <article>, and the shell's bare `article` rule
+     (work.css) makes every article Literata serif at 1.06rem/1.76. Reset the
+     base to the sans stack here so metric/UI text is sans-serif; headings
+     below opt back into var(--serif) and pills/date chips into var(--mono). */
+  font-family: var(--sans);
+  font-size: 1rem;
+  line-height: 1.5;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -192,6 +199,7 @@
 }
 .rpt .metric-value.is-stale { color: var(--muted); }
 .rpt .metric-delta { font-size: .74rem; line-height: 1.35; color: var(--dim); }
+.rpt .nowrap { white-space: nowrap; }
 .rpt .metric-delta .down { color: var(--warm); }
 .rpt .metric-delta .up { color: var(--mint-ink); }
 .rpt .metric-delta .flat { color: var(--dim); }
@@ -216,7 +224,9 @@
 .rpt .group-attention { font-size: .76rem; color: var(--warm-ink); line-height: 1.35; }
 .rpt .group-preview {
   color: var(--dim); font-size: .74rem; line-height: 1.3; text-align: right;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 44%; flex: none;
+  /* Wrap on whole words instead of one nowrap line, which cut long previews
+     mid-word ("… last paym…") at 390px. */
+  max-width: 46%; flex: none; white-space: normal; overflow-wrap: break-word;
 }
 .rpt .chev { width: 16px; height: 16px; flex: none; color: var(--muted); transition: transform .15s ease; }
 .rpt .group[open] > summary .chev,

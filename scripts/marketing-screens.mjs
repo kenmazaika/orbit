@@ -101,6 +101,12 @@ const work = await imp('../worker/objects/work.ts');
 const { handleObjectsApi } = await imp('../worker/objects/api.ts');
 const { first } = await imp('../worker/objects/repo.ts');
 const { syncWorkflows } = await imp('../worker/objects/workflows.ts');
+// The shipped WORKFLOW_CATALOG is intentionally empty since the Daily Report
+// sprint retired the default proactive workflows. The workflow evidence shots
+// still exercise the generic installation state machine, so this process-local
+// fixture populates the catalog the same way scripts/matrix-stack.mjs and the
+// workflow-installation tests do. Nothing retired ships in the product.
+const { seedWorkflowCatalog: installWorkflowCatalogFixture } = await imp('../tests/objects/fixtures/workflow-catalog-fixture.mjs');
 
 const BRIDGE_TOKEN = 'screenshot-pipeline-local-token';
 
@@ -419,6 +425,8 @@ async function grantAgentToken(stack) {
 }
 
 async function seedWorkflows(stack) {
+  // Fixture definitions only for the offline demo stack, never product state.
+  installWorkflowCatalogFixture();
   await grantAgentToken(stack);
   // The agent authenticates once; that request is the liveness evidence the
   // setup flow and the library readiness line check.
@@ -699,7 +707,7 @@ try {
 
   const art = await seedArtifact(main);
 
-  await shot(main, { name: 'work', surface: 'marketing', route: '/work/:workId', path: `/work/${encodeURIComponent(workId)}`, waitFor: '.wplan-steps', anchor: '.wplan', anchorOffset: 92 });
+  await shot(main, { name: 'work', surface: 'marketing', route: '/work/:workId', path: `/work/${encodeURIComponent(workId)}`, waitFor: '.plan-steps', anchor: '.plan', anchorOffset: 92 });
   await shot(main, { name: 'artifact', surface: 'marketing', route: '/artifacts/pricing-position', path: `/artifacts/${encodeURIComponent(art.id)}`, waitFor: '.artifact-page', prepare: openChat, scroll: 'bottom' });
 
   // The workflow surfaces the report shows: an active library, an active

@@ -4,4 +4,5 @@ dist
 .dev.vars
 .DS_Store
 react/dist
+react/dist-test-*
 react/src/generated/content.json

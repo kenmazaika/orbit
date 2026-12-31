@@ -26,6 +26,18 @@ legacy Markdown fallback and the first-run / outdated states), together with
 evidence** captures in `docs/screenshots/` (workflow library/detail, setup
 authorization, create-a-workflow guide) are historical records of the retired
 default workflows; they are kept for history and are not current product state.
+Their shots still render from process-local fixture definitions
+(`tests/objects/fixtures/workflow-catalog-fixture.mjs`) because the shipped
+`WORKFLOW_CATALOG` is deliberately empty; the fixture never ships.
+
+To refresh only the four public landing captures without touching the historical
+evidence manifest, scope the run and point `--evidence` at a scratch directory:
+
+```bash
+node scripts/marketing-screens.mjs --only feed,inbox,work,artifact \
+  --evidence /tmp/screens-evidence
+node scripts/report-landing-shot.mjs   # rewrites report-390.webp and its entry
+```
 
 ## Regenerate
 

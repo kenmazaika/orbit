@@ -20,7 +20,7 @@ import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { wrapDb } from '../tests/objects/d1-shim.mjs';
+import { wrapDb, MIGRATIONS } from '../tests/objects/d1-shim.mjs';
 import { handleObjectsApi } from '../worker/objects/api.ts';
 import { userPrincipal, ensureWorkspace } from '../worker/objects/service.ts';
 
@@ -37,14 +37,6 @@ const RUNNER_ID = arg('runner', 'hermes');
 const RUNNER_NAME = arg('runner-name', 'Hermes');
 const TOKEN = arg('token', 'journey-bridge-token');
 const WS = 'ws_ken';
-
-const MIGRATIONS = [
-  '0001_objects_core.sql', '0002_artifacts.sql', '0003_inbox.sql', '0004_dispatches.sql',
-  '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
-  '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
-  '0021_runner_activity.sql', '0022_workflow_provenance.sql',
-  '0023_artifact_conversation.sql', '0024_inbox_outcomes.sql',
-];
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const raw = new DatabaseSync(DB_PATH);

@@ -1,16 +1,12 @@
 // Minimal D1-compatible shim over node:sqlite, for service tests only.
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
-export const MIGRATIONS = [
-  '0001_objects_core.sql', '0002_artifacts.sql', '0003_inbox.sql', '0004_dispatches.sql',
-  '0005_image_roles.sql', '0006_action_lifecycle.sql', '0007_masthead_publication.sql',
-  '0018_workflows.sql', '0019_early_access.sql', '0020_workflow_result_kind.sql',
-  '0021_runner_activity.sql', '0022_workflow_provenance.sql',
-  '0023_artifact_conversation.sql', '0024_inbox_outcomes.sql', '0025_files.sql',
-  '0026_ops_storage.sql', '0027_durable_retrieval.sql', '0028_pending_retention.sql',
-  '0029_measurements.sql',
-];
+// Every migration on disk, in filename order — no literal list to drift when a
+// new migration lands. Same rule the d1-migrate runner uses.
+export const MIGRATIONS = readdirSync(new URL('../../migrations/objects', import.meta.url))
+  .filter((file) => /^\d{4}_.+\.sql$/.test(file))
+  .sort();
 
 /**
  * In-memory blob store test double for env.ORBIT_FILES_BLOB_STORE.

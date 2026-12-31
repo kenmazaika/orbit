@@ -107,10 +107,17 @@ genuine agent-generated deliverable. `activated_users` reports the intersection;
 `components.connected_agent` and `components.genuine_agent_deliverable` report
 the two sets. Denominator: `registered_users`.
 
-Activation time = the later of the first used agent credential
-(`last_used_at` minimum) and the first genuine agent deliverable in that
-workspace, earliest across the user's workspaces. `new_activations_7d` counts
-activations in the trailing 7 days.
+Activation time = the later of the workspace's **first durable agent use** and
+its first genuine agent deliverable, earliest across the user's workspaces.
+Durable first-use signals are the one-time `onboarding.runner_first_auth`
+`obj_events` row (written by the hosted `verifyKey` path at a runner key's first
+successful use) and the earliest `obj_agent_actions` row for the workspace; when
+neither exists (legacy history) the first genuine agent deliverable is the
+earliest durable evidence the agent was live and is used as the timing fallback.
+`obj_api_tokens.last_used_at` and `obj_runner_activity.last_used_at` are
+rewritten on every authenticated agent request and are **never** used for
+activation timing (a polling agent does not create a new activation).
+`new_activations_7d` counts activations in the trailing 7 days.
 
 - **Signup-to-activation conversion** — `signup_to_activation_conversion`:
   `activated_users / registered_users` (rate rounded to 2 decimals; `null` at
@@ -177,14 +184,16 @@ that received an agent-authored item).
   `acted_on` (plus `other`, `total`, `external_users` distinct human reactors)
   in external workspaces, 24 h and 7 d.
 - **Inbox** — `delivered`: `orbit.inbox` objects created in the window.
-  `acted`: `obj_inbox_executions` with `outcome IN ('work','execute')` and
-  `status IN ('queued','running','succeeded')`, attributed by `actor_kind`
-  (`human` vs `agent`; other kinds are `other`). `read`: `outcome='read'` and
-  `status='succeeded'` (human actors only are counted as humans; agent reads
-  appear in the agent split).
+  `acted`: **distinct** `orbit.inbox` items with an `obj_inbox_executions` row
+  `outcome IN ('work','execute')` and `status IN ('queued','running','succeeded')`
+  (an item acted twice counts once, the same unit as the pre-existing
+  `inbox_items_acted_30d`), attributed by `actor_kind` (human > agent > other so
+  `total = human + agent + other`). `read`: **distinct** items with
+  `outcome='read'` and `status='succeeded'`, same attribution rule.
 - **Artifacts** — `created`: `orbit.artifact` objects created in the window,
   split by `created_by`. `revised`: `obj_revisions` on artifact objects created
-  in the window, split by `actor`.
+  in the window, split by `actor` (an agent-authored revision is a genuine
+  agent deliverable even when the artifact itself was human-created).
 - **Work** — `initiated`: `orbit.work` objects created in the window, split by
   `created_by` (human-initiated is the adoption signal). `completed`:
   `orbit.work` with `data_json.state='completed'` and
@@ -194,7 +203,9 @@ that received an agent-authored item).
 ### Dispatch read (human-session signal)
 
 A Dispatch is "read" when a signed-in person opens its detail view in the Feed
-(the Feed list itself is not a read). The browser then posts one behavioral
+(the Feed list itself is not a read) or opens the structured Daily Report
+(`/report/<date>`), which renders the Dispatch mirrored with
+`slug = report_date`. The browser then posts one behavioral
 observation: `POST /api/v1/objects/:id/behavior` with
 `signal: 'dispatch_read'`, `source: 'orbit-feed'`, and an idempotency key
 `dispatch-read:<object id>:<session token>`, stored as
@@ -216,8 +227,10 @@ preference label.
   `dispatches_read_7d` (distinct human reader–Dispatch pairs in the trailing
   7 d — repeat sessions collapse), `readers_7d` (distinct external human
   readers), `instrumented_since` and `status` (`partial_history` while the
-  7-day window starts before the first recorded read, `insufficient_history`
-  without an events source). `metrics.dispatches_read_7d` carries the same
+  7-day window starts before the first recorded read, **and** while no read has
+  been recorded yet — `instrumented_since` is then `null`, so a zero can never
+  read as a complete week of zero reads; `insufficient_history` without an
+  events source). `metrics.dispatches_read_7d` carries the same
   pair count with its `readers` block and `read_events_7d` split.
 - **Qualifying human activity.** Like every `behavior.*` event, a read is
   qualifying human activity for DAU/WAU/active-days/`engaged_beta_users_7d`
@@ -251,7 +264,9 @@ preference label.
 
 `product_metrics.movements['24h']` and `['7d']` each report counts only:
 
-- `newly_activated` — external users whose activation time is in the window.
+- `newly_activated` — external users whose activation time (durable first agent
+  use and first genuine agent deliverable; never `last_used_at`) is in the
+  window.
 - `returned` — external users active in the window whose earliest observed
   qualifying activity is before the window (30-day lookback).
 - `first_work_completed` — external users whose first ever completed Work
@@ -269,9 +284,11 @@ against the 30-day lookback.
 1. **Dispatches delivered = published.** No per-recipient delivery table exists.
 2. **Dispatch read is a minimal human-session signal, not a full read log.**
    Only a signed-in browser session that opens a published Dispatch detail in
-   the Feed can record `behavior.dispatch_read` (once per session). Reads
-   before `instrumented_since` were never recorded and are never estimated; a
-   zero count can mean nobody opened a Dispatch; opening does not mean the
+   the Feed (note, report, or Daily Report at `/report/<date>`) can record
+   `behavior.dispatch_read` (once per session). Reads before
+   `instrumented_since` were never recorded and are never estimated; before
+   any read is recorded `instrumented_since` is `null` and `status` is
+   `partial_history` (never a confident `ok`/0); opening does not mean the
    Dispatch was fully read or found useful.
 3. **`obj_early_access.status='invited'` is not a live invitation.** Outstanding
    and expired use live invitation rows; stale `invited` rows are reported
@@ -288,12 +305,23 @@ against the 30-day lookback.
 7. **History completeness.** A metric whose window starts before its source's
    earliest row is `partial_history` with `complete_since`; a source with no
    rows is `insufficient_history` with a null value. No zero is fabricated.
+   A multi-source metric is only as complete as its **newest** required source
+   (for example `engaged_beta_users_7d` is `partial_history` whenever
+   `active_3_days_7d`, the credential source or the deliverable source is).
+   The dispatch-read metric is `partial_history` whenever no read has been
+   recorded yet (`instrumented_since: null`), never `ok` with a zero.
 
 ## Verification
 
 `tests/objects/admin-product-metrics.test.mjs` covers the definitions,
 human-vs-agent attribution, owner/test/clean-room/synthetic/early-access
 exclusions, contamination toggling (removing an explicit class exposes the
-account, restoring it hides it again), PII-free responses, the HTTP endpoint and
-empty-install `insufficient_history`. `tests/objects/admin-metrics.test.mjs`
-keeps the original KPI contract assertions.
+account, restoring it hides it again), PII-free responses, the HTTP endpoint,
+empty-install `insufficient_history`, and regression fixtures for the C04
+defects: a polling agent on an old workspace is never a new activation, an
+agent-authored revision alone is a genuine deliverable, multi-source status is
+governed by the newest source, a zero-read week is `partial_history`, and an
+inbox item acted twice counts once. `tests/objects/admin-metrics.test.mjs`
+keeps the original KPI contract assertions. `tests/browser/dispatch-read.test.mjs`
+drives the built bundle and proves the Daily Report route (`/report/<date>`)
+posts one read per session for its mirrored Dispatch.

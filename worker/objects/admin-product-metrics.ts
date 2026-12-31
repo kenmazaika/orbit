@@ -37,11 +37,13 @@ const NON_AGENT_ACTORS = new Set([
 
 export const PRODUCT_METRIC_LIMITATIONS: readonly string[] = [
   'dispatches_delivered counts published dispatches: there is no per-recipient delivery table, so published = delivered/available',
-  'dispatch read is instrumented by one human-session signal (behavior.dispatch_read, posted when a signed-in person opens a published Dispatch detail in the Feed, once per browser session); reads before instrumented_since were never recorded and are never estimated, and a zero count can mean nobody opened a Dispatch',
+  'dispatch read is instrumented by one human-session signal (behavior.dispatch_read, posted when a signed-in person opens a published Dispatch detail in the Feed or the structured Daily Report at /report/<date>, once per browser session); reads before instrumented_since were never recorded and are never estimated, and before any read is recorded instrumented_since is null with status partial_history so a zero is never presented as a complete week',
+  'activation time is the later of a workspace\'s first durable agent-use signal (the one-time onboarding.runner_first_auth obj_events row or earliest obj_agent_actions row) and its first genuine agent deliverable, falling back to the first deliverable when no durable first-use timestamp exists; obj_api_tokens.last_used_at and obj_runner_activity.last_used_at roll forward on every agent request and are never used for timing',
   'obj_early_access.status=invited is not a live invitation; outstanding/expired use live obj_invitations / obj_workspace_invitations rows (unused/unaccepted and expires_at compared with now)',
   'returned_7d and movements use a 30-day lookback of qualifying human activity; history older than 30 days is not examined',
   'native openclaw cron / hermes cron schedules are not visible to Orbit: recurring-workflow counts cover Orbit-managed obj_workflow_installations only',
   'engaged_beta_users_7d is distinct from engaged_users_28d (kept unchanged) and requires a connected agent, a genuine agent-generated deliverable and qualifying human activity on >=3 distinct UTC days in the rolling 7-day window',
+  'inbox surfaced acted/read counts are distinct inbox items per window (an item acted twice counts once), attributed human > agent > other so total = human + agent + other',
   'owner accounts/workspaces, test/synthetic/clean-room classified accounts, synthetic or maintenance events, agent-only background activity and early-access/system-authored records are excluded from every product metric',
 ];
 
@@ -161,6 +163,13 @@ function earliestOf(...values: (string | null | undefined)[]): string | null {
   return list.length ? list[0] : null;
 }
 
+// A multi-source metric is only as complete as its NEWEST required source: if
+// any component's history starts inside the window, the metric is partial.
+function latestOf(...values: (string | null | undefined)[]): string | null {
+  const list = values.filter((v): v is string => Boolean(v)).sort();
+  return list.length ? list[list.length - 1] : null;
+}
+
 export type ProductMetricInput = {
   db: Db;
   model: any;
@@ -215,13 +224,11 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   // A human-visible object authored by an agent principal: a published Dispatch,
   // an Inbox item, an Inbox decision, or an Artifact (creation or revision).
   const deliverableWsFirst: Record<Branch, Map<string, string>> = { external: new Map(), owner: new Map() };
-  const deliverableWsLast7: Record<Branch, Set<string>> = { external: new Set(), owner: new Set() };
   const recordDeliverable = (branch: Branch, wsId: string, at: string) => {
     if (!at) return;
     const map = deliverableWsFirst[branch];
     const prev = map.get(wsId);
     if (!prev || at < prev) map.set(wsId, at);
-    if (at >= since7d && at < now) deliverableWsLast7[branch].add(wsId);
   };
   const scanDeliverableObject = (row: any, at: any) => {
     const branch = wsBranch(model, row.workspace_id);
@@ -249,8 +256,11 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     }
   }
   if (tables.has('obj_revisions')) {
+    // The revision author is `r.actor`; alias it to `created_by` so the shared
+    // authorship classifier reads the actor (C04-2: a revision-only deliverable
+    // never matched when the row was read as `created_by`).
     const rows = await all(db,
-      `SELECT o.workspace_id, r.actor, r.created_at AS created_at
+      `SELECT o.workspace_id, r.actor AS created_by, r.created_at AS created_at
          FROM obj_revisions r JOIN obj_objects o ON o.id = r.object_id AND o.kind = ?
         WHERE r.actor IS NOT NULL`, KIND.artifact).catch(() => []);
     for (const r of rows) scanDeliverableObject(r, r.created_at);
@@ -263,19 +273,58 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     }
   }
 
+  // First durable agent-use evidence per workspace (C04-1). Activation TIME must
+  // never come from obj_api_tokens.last_used_at / obj_runner_activity.last_used_at:
+  // those columns are rewritten on every authenticated agent request, so they
+  // roll forward and would report every polling workspace as newly activated.
+  // Durable one-time signals instead:
+  //   * `onboarding.runner_first_auth` obj_events rows (written once per key by
+  //     the hosted verifyKey path at the key's first successful use), and
+  //   * the earliest obj_agent_actions row for the workspace (a one-time record
+  //     of agent work).
+  const firstAgentUseByWs = new Map<string, string>();
+  const markFirstUse = (wsId: unknown, at: unknown) => {
+    if (!wsId || !at) return;
+    const ws = String(wsId);
+    const value = String(at);
+    const prev = firstAgentUseByWs.get(ws);
+    if (!prev || value < prev) firstAgentUseByWs.set(ws, value);
+  };
+  let runnerAuthSource: string | null = null;
+  if (tables.has('obj_events')) {
+    const rows = await all(db,
+      `SELECT workspace_id, MIN(created_at) AS m FROM obj_events
+        WHERE type = 'onboarding.runner_first_auth' GROUP BY workspace_id`).catch(() => []);
+    for (const r of rows) {
+      if (!r.m) continue;
+      markFirstUse(r.workspace_id, r.m);
+      if (!runnerAuthSource || String(r.m) < runnerAuthSource) runnerAuthSource = String(r.m);
+    }
+  }
+  if (tables.has('obj_agent_actions')) {
+    const rows = await all(db,
+      `SELECT workspace_id, MIN(COALESCE(completed_at, created_at)) AS m FROM obj_agent_actions
+        GROUP BY workspace_id`).catch(() => []);
+    for (const r of rows) markFirstUse(r.workspace_id, r.m);
+  }
+  const firstUseSource: string | null = earliestOf(runnerAuthSource, earliest.agentActions);
+
   // Activation: connected agent AND genuine agent deliverable in the same
-  // external/owner workspace; activation_at = the later of first used agent
-  // credential and first genuine agent deliverable in that workspace, earliest
-  // across the user's workspaces.
+  // external/owner workspace; activation_at = the later of the workspace's
+  // first durable agent use and its first genuine agent deliverable, earliest
+  // across the user's workspaces. When no durable first-use timestamp exists
+  // (legacy history), the first genuine deliverable is the earliest durable
+  // evidence the agent was live and is used as the timing fallback.
   const activationAt: Record<Branch, Map<string, string>> = { external: new Map(), owner: new Map() };
   for (const branch of ['external', 'owner'] as Branch[]) {
     for (const uid of identityUsers[branch]) {
       for (const wsId of model.userWorkspaces.get(uid) || []) {
         if (wsBranch(model, wsId) !== branch) continue;
-        const usedAt = creds.byWs.get(wsId)?.firstUsedAt || null;
+        const connected = Boolean(creds.byWs.get(wsId)?.used);
         const deliveredAt = deliverableWsFirst[branch].get(wsId) || null;
-        if (!usedAt || !deliveredAt) continue;
-        const at = usedAt > deliveredAt ? usedAt : deliveredAt;
+        if (!connected || !deliveredAt) continue;
+        const durableUseAt = firstAgentUseByWs.get(wsId) || null;
+        const at = durableUseAt && durableUseAt > deliveredAt ? durableUseAt : deliveredAt;
         const prev = activationAt[branch].get(uid);
         if (!prev || at < prev) activationAt[branch].set(uid, at);
       }
@@ -490,9 +539,26 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     }
     return out;
   };
-  const inboxActedItems = inboxItemsFromExec(['work', 'execute'], ['queued', 'running', 'succeeded']);
-  const inboxReadItems = inboxItemsFromExec(['read'], ['succeeded']);
-  const inboxAnyHumanItems = inboxItemsFromExec(null, ['queued', 'running', 'succeeded']);
+  // C04-6: inbox.executions are rows, not items. Count each Inbox item once
+  // per window (same unit as the pre-existing inbox_items_acted_30d /
+  // inbox_items_read_30d), attributing an item to human if any qualifying
+  // human execution exists in the window, else agent, else other — so
+  // total = human + agent + other stays consistent.
+  const dedupeItems = (items: Annotated[]): Annotated[] => {
+    const rank: Record<AuthorKind, number> = { human: 0, agent: 1, other: 2 };
+    const byKey = new Map<string, Annotated>();
+    const noId: Annotated[] = [];
+    for (const it of items) {
+      if (!it.objId) { noId.push(it); continue; }
+      const key = `${it.wsId}\u0000${it.objId}`;
+      const prev = byKey.get(key);
+      if (!prev || rank[it.kind] < rank[prev.kind]) byKey.set(key, it);
+    }
+    return [...byKey.values(), ...noId];
+  };
+  const inboxActedItems = dedupeItems(inboxItemsFromExec(['work', 'execute'], ['queued', 'running', 'succeeded']));
+  const inboxReadItems = dedupeItems(inboxItemsFromExec(['read'], ['succeeded']));
+  const inboxAnyHumanItems = dedupeItems(inboxItemsFromExec(null, ['queued', 'running', 'succeeded']));
 
   const splitAt = (items: Annotated[], from: string): { external: SurfaceBranch; owner: SurfaceBranch } => {
     const s = emptySurfaceSplit();
@@ -551,9 +617,14 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   };
   const readPairs7d = readPairsAt(since7d);
   const readPairs7dOwner = readPairsAt(since7d, 'owner');
+  // C04-5: a zero-read week is not a complete week of zero reads. When no
+  // behavior.dispatch_read row exists yet, the instrumentation start is unknown,
+  // so the read metric is partial_history rather than a confident ok/0.
   const readStatus = !eventsSource
     ? 'insufficient_history'
-    : readInstrumentedSince && since7d < readInstrumentedSince ? 'partial_history' : 'ok';
+    : readInstrumentedSince == null
+      ? 'partial_history'
+      : since7d < readInstrumentedSince ? 'partial_history' : 'ok';
 
   const dispatchesSurface = {
     delivered: {
@@ -568,8 +639,8 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
       readers_7d: humanUsersAt(dispatchReadItems, since7d).size,
       instrumented_since: readInstrumentedSince,
       status: readStatus,
-      definition: 'behavior.dispatch_read observations posted by a signed-in human session when a published Dispatch detail is opened in the Feed (one per session and Dispatch via idempotency key); dispatches_read_7d = distinct (human reader, Dispatch) pairs in the trailing 7d; readers_7d = distinct external human readers in the trailing 7d',
-      note: 'The write route refuses agent/bridge principals, so no automated activity can be recorded as a read. Reads before instrumented_since were never recorded and are never estimated; a repeat session opening the same Dispatch posts a new observation, which the 7d pair count collapses.',
+      definition: 'behavior.dispatch_read observations posted by a signed-in human session when a published Dispatch detail is opened in the Feed including the structured Daily Report route (/report/<date>), one per session and Dispatch via idempotency key; dispatches_read_7d = distinct (human reader, Dispatch) pairs in the trailing 7d; readers_7d = distinct external human readers in the trailing 7d; status is partial_history while the window starts before instrumented_since or when no read has been recorded yet',
+      note: 'The write route refuses agent/bridge principals, so no automated activity can be recorded as a read. Reads before instrumented_since were never recorded and are never estimated; a repeat session opening the same Dispatch posts a new observation, which the 7d pair count collapses. Before any read is recorded instrumented_since is null and status is partial_history, never ok/0.',
     },
     feedback: {
       '24h': feedbackByType(since24h),
@@ -579,17 +650,45 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   };
 
   const inboxSurface = {
-    delivered: { ...windowPair(inboxDeliveredItems), users_7d: usersPair(inboxDeliveredItems) },
-    acted: { ...windowPair(inboxActedItems), users_7d: usersPair(inboxActedItems) },
-    read: { ...windowPair(inboxReadItems), users_7d: usersPair(inboxReadItems) },
+    delivered: {
+      ...windowPair(inboxDeliveredItems),
+      users_7d: usersPair(inboxDeliveredItems),
+      definition: 'orbit.inbox objects created in the window, split by created_by (human identity vs agent principal vs other)',
+    },
+    acted: {
+      ...windowPair(inboxActedItems),
+      users_7d: usersPair(inboxActedItems),
+      definition: 'distinct orbit.inbox items with an obj_inbox_executions row outcome IN (work, execute) and status IN (queued, running, succeeded) in the window (one item counted once; attributed human if any qualifying human execution, else agent, else other)',
+    },
+    read: {
+      ...windowPair(inboxReadItems),
+      users_7d: usersPair(inboxReadItems),
+      definition: 'distinct orbit.inbox items with an obj_inbox_executions row outcome=read and status=succeeded in the window (one item counted once; attributed human if any qualifying human execution, else agent, else other)',
+    },
   };
   const artifactsSurface = {
-    created: { ...windowPair(artifactCreatedItems), users_7d: usersPair(artifactCreatedItems) },
-    revised: { ...windowPair(revisionItems), users_7d: usersPair(revisionItems) },
+    created: {
+      ...windowPair(artifactCreatedItems),
+      users_7d: usersPair(artifactCreatedItems),
+      definition: 'orbit.artifact objects created in the window, split by created_by (human identity vs agent principal vs other)',
+    },
+    revised: {
+      ...windowPair(revisionItems),
+      users_7d: usersPair(revisionItems),
+      definition: 'obj_revisions rows on orbit.artifact objects in the window, split by actor (human identity vs agent principal vs other)',
+    },
   };
   const workSurface = {
-    initiated: { ...windowPair(workCreatedItems), users_7d: usersPair(workCreatedItems) },
-    completed: { ...windowPair(workCompletedItems), users_7d: usersPair(workCompletedItems) },
+    initiated: {
+      ...windowPair(workCreatedItems),
+      users_7d: usersPair(workCreatedItems),
+      definition: 'orbit.work objects created in the window, split by created_by (human identity vs agent principal vs other)',
+    },
+    completed: {
+      ...windowPair(workCompletedItems),
+      users_7d: usersPair(workCompletedItems),
+      definition: 'orbit.work objects with data_json.state=completed and COALESCE(data_json.completed_at, updated_at) in the window, split by who initiated them',
+    },
   };
 
   // Adoption depth (trailing 7d, external) ------------------------------------
@@ -769,21 +868,40 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
   // ---------------------------------------------------------------------------
   // KPI metric entries (additive to /admin/kpis metrics)
   // ---------------------------------------------------------------------------
-  const activationSource = earliestOf(credsSource, objectsSource, revisionsSource);
-  const deliverableSource = earliestOf(objectsSource, revisionsSource);
-  const engagedSource = earliestOf(credsSource, objectsSource, revisionsSource, eventsSource);
+  // Multi-source status uses the NEWEST required source (C04-4): a metric is
+  // only as complete as its least-complete dependency.
+  const deliverableSource = latestOf(objectsSource, revisionsSource);
+  const activationSource = latestOf(credsSource, deliverableSource, firstUseSource);
+  const engagedSource = latestOf(credsSource, deliverableSource, eventsSource);
   const connectedExt = connectedUsers.external.size;
   const connectedOwn = connectedUsers.owner.size;
   const deliverableExt = deliverableUsers.external.size;
   const deliverableOwn = deliverableUsers.owner.size;
 
+  const readKpiExtra = {
+    readers: {
+      external: humanUsersAt(dispatchReadItems, since7d).size,
+      owner: humanUsersAt(dispatchReadItems, since7d, 'owner').size,
+    },
+    read_events_7d: splitAt(dispatchReadItems, since7d),
+    instrumented_since: readInstrumentedSince,
+    definition: 'distinct (human reader, published Dispatch) pairs opened in the Feed or Daily Report route in the trailing 7d; one behavior.dispatch_read observation per browser session and Dispatch; agent principals are refused by the write route and never counted as readers; partial_history while the window predates instrumented_since or when no read has been recorded yet',
+  };
+  const readKpi = !eventsSource
+    ? withStatus(null, null, 'dispatches', null, since7d, readKpiExtra)
+    : readInstrumentedSince == null
+      ? { external: readPairs7d.size, owner: readPairs7dOwner.size, unit: 'dispatches', status: 'partial_history', ...readKpiExtra }
+      : withStatus(readPairs7d.size, readPairs7dOwner.size, 'dispatches', readInstrumentedSince, since7d, readKpiExtra);
+
   const metrics: Record<string, any> = {
     users_with_connected_agent: withStatus(connectedExt, connectedOwn, 'users', credsSource, since30d, {
       denominator: { name: 'registered_users', value: identityCounts.external },
       same_as: 'agent_connected_users',
+      definition: 'external users who are members of a workspace with an unrevoked, used agent credential (obj_api_tokens.last_used_at IS NOT NULL or obj_runner_activity row)',
     }),
     users_with_genuine_agent_deliverable: withStatus(deliverableExt, deliverableOwn, 'users', deliverableSource, since30d, {
       denominator: { name: 'registered_users', value: identityCounts.external },
+      definition: 'external users who are members of a workspace that received a published Dispatch, Inbox item, decision, or Artifact creation/revision authored by an agent principal (never early-access/system)',
     }),
     activated_users: withStatus(activeUsers.external.size, activeUsers.owner.size, 'users', activationSource, since30d, {
       denominator: { name: 'registered_users', value: identityCounts.external },
@@ -791,6 +909,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
         connected_agent: { external: connectedExt, owner: connectedOwn },
         genuine_agent_deliverable: { external: deliverableExt, owner: deliverableOwn },
       },
+      definition: 'external user with a connected agent AND at least one genuine agent-generated deliverable in the same workspace; components report both sets',
     }),
     signup_to_activation_conversion: withStatus(
       rate(activeUsers.external.size, identityCounts.external),
@@ -798,15 +917,20 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
       'ratio', activationSource, since30d, {
         numerator: { external: activeUsers.external.size, owner: activeUsers.owner.size },
         denominator: { name: 'registered_users', value: identityCounts.external },
+        definition: 'activated_users / registered_users (rate rounded to 2 decimals, null at denominator 0)',
       },
     ),
     active_3_days_7d: withStatus(active3.external.size, active3.owner.size, 'users', eventsSource, since7d, {
       denominator: { name: 'wau', value: activeIn7.external.size },
+      definition: 'external users with qualifying human activity on at least 3 distinct UTC days in the trailing 7-day window',
     }),
     returned_7d: withStatus(returned7.external.size, returned7.owner.size, 'users', eventsSource, since30d, {
       denominator: { name: 'wau', value: activeIn7.external.size },
+      definition: 'external users active in the trailing 7d whose earliest observed qualifying activity (30-day lookback) is before the 7-day window',
     }),
-    new_activations_7d: withStatus(newActivations.external, newActivations.owner, 'users', activationSource, since7d),
+    new_activations_7d: withStatus(newActivations.external, newActivations.owner, 'users', activationSource, since7d, {
+      definition: 'activated users whose activation time (max of first durable agent use — onboarding.runner_first_auth event or earliest obj_agent_actions row — and first genuine agent deliverable; never last_used_at) falls in the trailing 7-day window',
+    }),
     engaged_beta_users_7d: withStatus(engagedBeta.external.size, engagedBeta.owner.size, 'users', engagedSource, since7d, {
       goal: 5,
       denominator: { name: 'registered_users', value: identityCounts.external },
@@ -815,6 +939,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
         genuine_agent_deliverable: { external: deliverableExt, owner: deliverableOwn },
         active_3_days_7d: { external: active3.external.size, owner: active3.owner.size },
       },
+      definition: 'external user with a connected agent, a genuine agent-generated deliverable, and qualifying human activity on >=3 distinct UTC days in the rolling 7-day window',
     }),
     invitations_outstanding: inviteMetric(outstandingEmails.size, {
       definition: 'distinct external emails with an unexpired, unused/unaccepted invitation row',
@@ -828,18 +953,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
     early_access_invited_without_live_invitation: inviteMetric(staleEarlyAccessInvitedEmails, {
       definition: 'distinct external emails with obj_early_access.status=invited and no live invitation',
     }),
-    dispatches_read_7d: withStatus(
-      readPairs7d.size, readPairs7dOwner.size, 'dispatches',
-      readInstrumentedSince ?? eventsSource, since7d, {
-        readers: {
-          external: humanUsersAt(dispatchReadItems, since7d).size,
-          owner: humanUsersAt(dispatchReadItems, since7d, 'owner').size,
-        },
-        read_events_7d: splitAt(dispatchReadItems, since7d),
-        instrumented_since: readInstrumentedSince,
-        definition: 'distinct (human reader, published Dispatch) pairs opened in the Feed in the trailing 7d; one behavior.dispatch_read observation per browser session and Dispatch; agent principals are refused by the write route and never counted as readers',
-      },
-    ),
+    dispatches_read_7d: readKpi,
   };
 
   const engagedGoal = {
@@ -897,7 +1011,7 @@ export async function computeProductMetrics(input: ProductMetricInput): Promise<
       '24h': movementsFor(24 * HOUR),
       '7d': movementsFor(7 * DAY),
       definitions: {
-        newly_activated: 'users whose activation time (max of first used agent credential and first genuine agent deliverable in a workspace) falls in the window',
+        newly_activated: 'activated users whose activation time (max of first durable agent use — onboarding.runner_first_auth event or earliest obj_agent_actions row — and first genuine agent deliverable; never last_used_at) falls in the window',
         returned: 'external users active in the window whose earliest observed qualifying activity is before the window',
         first_work_completed: 'external users whose first ever completed Work session (by workspace) falls in the window',
         new_surface: 'external users with a human surface action in the window and none on that surface in the 30-day lookback before the window',

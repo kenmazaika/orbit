@@ -147,7 +147,10 @@ Definitions, formulas, exclusions and limitations are in
   distinct UTC days in the trailing 7 days. Denominator: `wau`.
 - `returned_7d` — active in trailing 7 d with earliest observed activity
   before the 7-day window (30-day lookback). Separate from `returning_users_30d`.
-- `new_activations_7d` — activation time in the trailing 7 days.
+- `new_activations_7d` — activation time in the trailing 7 days; activation
+  time is the later of the workspace's first durable agent use
+  (`onboarding.runner_first_auth` event or earliest `obj_agent_actions` row)
+  and first genuine agent deliverable (never `last_used_at`).
 - `engaged_beta_users_7d` — connected agent + genuine agent deliverable +
   qualifying human activity on ≥ 3 distinct UTC days in the rolling 7 days;
   carries `goal: 5` and `components`. Distinct from `engaged_users_28d`.
@@ -156,11 +159,13 @@ Definitions, formulas, exclusions and limitations are in
   external emails only; `early_access_invited_without_live_invitation` reports
   stale `obj_early_access.status='invited'` rows separately.
 - `dispatches_read_7d` — distinct (human reader, published Dispatch) pairs
-  opened in the Feed in the trailing 7 days, from the human-session
-  `behavior.dispatch_read` signal (once per browser session and Dispatch; the
-  write route refuses non-user principals). Carries `readers`
-  (`external`/`owner` distinct human readers), `read_events_7d` splits,
-  `instrumented_since` and `status`.
+  opened in the Feed or the structured Daily Report (`/report/<date>`) in the
+  trailing 7 days, from the human-session `behavior.dispatch_read` signal (once
+  per browser session and Dispatch; the write route refuses non-user
+  principals). Carries `readers` (`external`/`owner` distinct human readers),
+  `read_events_7d` splits, `instrumented_since` and `status` (`partial_history`
+  while the window predates `instrumented_since` or while no read is recorded
+  yet, so a zero is never presented as complete).
 
 `product_metrics` carries the surface splits (Dispatches delivered with
 `human`/`agent`/`other` authorship and reader reactions, the human-session
@@ -185,7 +190,9 @@ estimated).
   row.
 - `partial_history` — the window starts before the source's earliest row; the
   value is the observed count and `complete_since` names the earliest
-  complete window start. Never read it as a complete window.
+  complete window start. Never read it as a complete window. Multi-source
+  metrics use the newest (least complete) required source. The dispatch-read
+  metric is `partial_history` whenever no read has been recorded yet.
 - `insufficient_history` — the source has no usable rows at all; `external` and
   `owner` are `null` (no fabricated zero).
 

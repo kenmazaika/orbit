@@ -621,3 +621,172 @@ test('empty install reports insufficient_history and never invents zero counts',
   assert.equal(body.product_metrics.last_meaningful_activity.status, 'insufficient_history');
   assert.equal(body.product_metrics.movements['7d'].status, 'insufficient_history');
 });
+
+// ---------------------------------------------------------------------------
+// Regression fixtures for the C04 defects (C04-1..C04-6)
+// ---------------------------------------------------------------------------
+
+/** Small hosted-shaped install: one external workspace + one member. */
+async function tinyInstall({ ws, uid, email, userAgo = 60, token, tokenUsedAt = null, tokenAgo = 50 }) {
+  const db = makeDb();
+  createHostedTables(db);
+  await ensureWorkspace(db, { id: ws, slug: ws, name: ws });
+  db.raw.prepare(`INSERT INTO obj_users (id, email, name, password_hash, status, created_at, updated_at)
+    VALUES (?, ?, '', 'x', 'active', ?, ?)`).run(uid, email, at(userAgo), at(userAgo));
+  db.raw.prepare(`INSERT INTO obj_workspace_members (workspace_id, user_id, role, created_at)
+    VALUES (?, ?, 'owner', ?)`).run(ws, uid, at(30));
+  if (token) {
+    db.raw.prepare(`INSERT INTO obj_api_tokens
+        (id, workspace_id, name, token_hash, scopes, created_at, revoked_at, kind, last_used_at)
+      VALUES (?, ?, 'runner', ?, 'agent:run', ?, NULL, 'runner', ?)`)
+      .run(token, ws, 'hash_' + token, at(tokenAgo, 1), tokenUsedAt);
+  }
+  return { db, env: { ORBIT_OBJECTS_DB: db, ORBIT_ADMIN_OWNER_EMAILS: 'ken@lumenthreadlabs.com' } };
+}
+
+const insertEvent = (db, id, ws, actor, type, daysAgo, hour = 10, payload = {}) =>
+  db.raw.prepare(`INSERT INTO obj_events (id, workspace_id, object_id, type, actor, payload_json, created_at)
+    VALUES (?, ?, NULL, ?, ?, ?, ?)`).run(id, ws, type, actor, JSON.stringify(payload), at(daysAgo, hour));
+
+const insertObject = (db, row) =>
+  db.raw.prepare(`INSERT INTO obj_objects
+      (id, workspace_id, kind, external_id, slug, title, status, data_json, created_at, updated_at, created_by)
+    VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`)
+    .run(row.id, row.ws, row.kind, row.title || 'T', row.status || 'active', JSON.stringify(row.data || {}),
+      row.createdAt || at(row.daysAgo ?? 0, row.hour ?? 10), row.updatedAt || at(row.daysAgo ?? 0, row.hour ?? 10), row.by);
+
+// C04-1 (High): activation time must come from a durable first-use signal, never
+// from the rolling obj_api_tokens.last_used_at column.
+test('C04-1: a polling agent on an old activated workspace is never a new activation', async () => {
+  const run = async (lastUsedAt, firstAuthDaysAgo = null) => {
+    const { db, env } = await tinyInstall({
+      ws: 'ws_old', uid: 'u_old', email: 'oldbeta@ext.io', userAgo: 60,
+      token: 'tok_old', tokenUsedAt: lastUsedAt, tokenAgo: 50,
+    });
+    // Activation happened 40 days ago: first agent deliverable 40d ago.
+    insertObject(db, { id: 'disp_old', ws: 'ws_old', kind: 'orbit.dispatch', status: 'published',
+      by: 'tok_old', daysAgo: 40, data: { published_at: at(40, 10) } });
+    // Qualifying human activity 40/35/34 days ago only.
+    insertEvent(db, 'ev_old_1', 'ws_old', 'u_old', 'artifact.created', 40);
+    insertEvent(db, 'ev_old_2', 'ws_old', 'u_old', 'artifact.created', 35);
+    insertEvent(db, 'ev_old_3', 'ws_old', 'u_old', 'artifact.created', 34);
+    if (firstAuthDaysAgo != null) {
+      insertEvent(db, 'ev_first_auth', 'ws_old', 'key:tok_old', 'onboarding.runner_first_auth', firstAuthDaysAgo);
+    }
+    return buildKpis(db, env, { now: NOW });
+  };
+
+  // Old workspace, agent still polling today (last_used_at = NOW). The old
+  // rolling timestamp would have reported a fresh activation today.
+  const polledToday = await run(NOW);
+  assert.equal(polledToday.metrics.activated_users.external, 1, 'the user is still activated');
+  assert.equal(polledToday.metrics.new_activations_7d.external, 0, '40-day-old activation is not new');
+  assert.equal(polledToday.product_metrics.movements['7d'].newly_activated, 0);
+  assert.equal(polledToday.product_metrics.movements['24h'].newly_activated, 0);
+  // Same when last_used_at is old: the rolling column never affects activation time.
+  const polledLongAgo = await run(at(40));
+  assert.equal(polledLongAgo.metrics.new_activations_7d.external, 0);
+  assert.equal(polledLongAgo.product_metrics.movements['7d'].newly_activated, 0);
+  // A durable one-time first-use signal 40d ago agrees with the deliverable date.
+  const withFirstAuth = await run(NOW, 40);
+  assert.equal(withFirstAuth.metrics.new_activations_7d.external, 0);
+
+  // A genuinely recent first-use signal (2d ago) after an old legacy deliverable
+  // is a real new activation, regardless of last_used_at.
+  const recentFirstUse = await run(NOW, 2);
+  assert.equal(recentFirstUse.metrics.activated_users.external, 1);
+  assert.equal(recentFirstUse.metrics.new_activations_7d.external, 1);
+  assert.equal(recentFirstUse.product_metrics.movements['7d'].newly_activated, 1);
+  assert.equal(recentFirstUse.product_metrics.movements['24h'].newly_activated, 0, '2 days ago is outside 24h');
+});
+
+// C04-2 (Medium): an agent-authored artifact revision alone is a genuine deliverable.
+test('C04-2: agent-authored artifact revision counts as a genuine agent deliverable', async () => {
+  const { db, env } = await tinyInstall({
+    ws: 'ws_rev', uid: 'u_rev', email: 'revonly@ext.io', userAgo: 30,
+    token: 'tok_rev', tokenUsedAt: at(10), tokenAgo: 20,
+  });
+  // Human-created artifact, only agent output is a revision 2d ago.
+  insertObject(db, { id: 'art_rev', ws: 'ws_rev', kind: 'orbit.artifact', by: 'u_rev', daysAgo: 3 });
+  db.raw.prepare(`INSERT INTO obj_revisions (id, object_id, number, content, content_hash, source, actor, created_at, status)
+    VALUES ('rev_r', 'art_rev', 1, 'SECRET BODY', 'h1', 'api', 'tok_rev', ?, 'published')`).run(at(2));
+  for (const d of [2, 1, 0]) insertEvent(db, `ev_rev_${d}`, 'ws_rev', 'u_rev', 'artifact.created', d);
+
+  const body = await buildKpis(db, env, { now: NOW });
+  assert.equal(body.product_metrics.surfaces.artifacts.revised['7d'].external.agent, 1);
+  assert.equal(body.metrics.users_with_genuine_agent_deliverable.external, 1);
+  assert.equal(body.metrics.activated_users.external, 1);
+  assert.equal(body.metrics.engaged_beta_users_7d.external, 1);
+
+  // A human-authored revision is NOT an agent deliverable.
+  db.raw.prepare(`UPDATE obj_revisions SET actor = 'u_rev' WHERE id = 'rev_r'`).run();
+  const humanRev = await buildKpis(db, env, { now: NOW });
+  assert.equal(humanRev.metrics.users_with_genuine_agent_deliverable.external, 0);
+  assert.equal(humanRev.metrics.activated_users.external, 0);
+  assert.equal(humanRev.metrics.engaged_beta_users_7d.external, 0);
+});
+
+// C04-4 (Medium): a multi-source metric reports partial_history when ANY required
+// source starts inside the window (newest source decides).
+test('C04-4: multi-source status is governed by the newest required source', async () => {
+  const { db, env } = await tinyInstall({
+    ws: 'ws_mixed', uid: 'u_mixed', email: 'mixed@ext.io', userAgo: 45,
+    token: 'tok_m', tokenUsedAt: at(3), tokenAgo: 40,
+  });
+  // objects + revisions + credentials all start 40d ago.
+  insertObject(db, { id: 'disp_m', ws: 'ws_mixed', kind: 'orbit.dispatch', status: 'published',
+    by: 'tok_m', daysAgo: 40, data: { published_at: at(40, 10) } });
+  insertObject(db, { id: 'art_m', ws: 'ws_mixed', kind: 'orbit.artifact', by: 'u_mixed', daysAgo: 40 });
+  db.raw.prepare(`INSERT INTO obj_revisions (id, object_id, number, content, content_hash, source, actor, created_at, status)
+    VALUES ('rev_m', 'art_m', 1, 'x', 'h1', 'api', 'u_mixed', ?, 'published')`).run(at(40));
+  // Events only start 2 days ago (inside the 7d window).
+  for (const d of [2, 1, 0]) insertEvent(db, `ev_m_${d}`, 'ws_mixed', 'u_mixed', 'artifact.created', d, 9);
+
+  const body = await buildKpis(db, env, { now: NOW });
+  const active3 = body.metrics.active_3_days_7d;
+  const engaged = body.metrics.engaged_beta_users_7d;
+  assert.equal(active3.status, 'partial_history');
+  assert.equal(active3.complete_since, at(2, 9));
+  assert.equal(engaged.external, 1);
+  assert.equal(engaged.status, 'partial_history', 'engaged beta inherits the newer events source');
+  assert.equal(engaged.complete_since, active3.complete_since);
+});
+
+// C04-5 (Low): no recorded reads yet must not read as a complete ok/0 week.
+test('C04-5: read metric with no recorded reads is partial_history, not ok/0', async () => {
+  const { db, env } = await tinyInstall({
+    ws: 'ws_noread', uid: 'u_noread', email: 'noread@ext.io', userAgo: 45,
+  });
+  insertEvent(db, 'ev_noread', 'ws_noread', 'u_noread', 'artifact.created', 40);
+
+  const body = await buildKpis(db, env, { now: NOW });
+  const read = body.product_metrics.surfaces.dispatches.read;
+  assert.equal(read.status, 'partial_history');
+  assert.equal(read.instrumented_since, null);
+  assert.equal(read.dispatches_read_7d, 0);
+  assert.equal(body.metrics.dispatches_read_7d.status, 'partial_history');
+  assert.equal(body.metrics.dispatches_read_7d.external, 0);
+  assert.equal(body.metrics.dispatches_read_7d.instrumented_since, null);
+});
+
+// C04-6 (Low): inbox.acted counts distinct items, not execution rows.
+test('C04-6: an inbox item acted twice counts once in the acted surface', async () => {
+  const { db, env } = await tinyInstall({
+    ws: 'ws_inbox', uid: 'u_inbox', email: 'inboxact@ext.io', userAgo: 20,
+  });
+  insertObject(db, { id: 'inb_i', ws: 'ws_inbox', kind: 'orbit.inbox', by: 'tok_agent_i', daysAgo: 3 });
+  const inx = (id, outcome, daysAgo) =>
+    db.raw.prepare(`INSERT INTO obj_inbox_executions
+        (id, workspace_id, object_id, outcome, status, idempotency_key, actor, actor_kind, created_at, updated_at)
+      VALUES (?, 'ws_inbox', 'inb_i', ?, 'succeeded', ?, 'u_inbox', 'human', ?, ?)`)
+      .run(id, outcome, 'idem_' + id, at(daysAgo, 10), at(daysAgo, 10));
+  inx('x_work', 'work', 2);
+  inx('x_exec', 'execute', 1);
+
+  const body = await buildKpis(db, env, { now: NOW });
+  assert.deepEqual(body.product_metrics.surfaces.inbox.acted['7d'].external,
+    { total: 1, human: 1, agent: 0, other: 0 });
+  assert.equal(body.product_metrics.surfaces.inbox.acted.users_7d.human_users_7d, 1);
+  // Same unit as the pre-existing KPI (COUNT(DISTINCT object_id)).
+  assert.equal(body.metrics.inbox_items_acted_30d.external, 1);
+});

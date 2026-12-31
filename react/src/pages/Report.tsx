@@ -2,6 +2,7 @@ import React from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Markdown } from '../lib';
 import { NotePage, ReportPage } from './Content';
+import { recordDispatchRead } from '../dispatch-read';
 import {
   addDays, attentionSummary, footerText, formatGeneratedTime, formatLongDate, formatNavDate,
   formatShortDate, groupPreviewText, historyDateParts, isReportDate, itemCountLabel, metricView,
@@ -572,6 +573,12 @@ function DateReportPage({ date, latest }: { date: string; latest?: boolean }) {
       if (!alive) return;
       const rows = listRes.ok && Array.isArray(listRes.body?.reports) ? listRes.body.reports : [];
       setHistory(rows);
+      const dispatches = dispRes.ok && Array.isArray(dispRes.body?.dispatches) ? dispRes.body.dispatches : [];
+      // Daily Report Dispatches are mirrored with slug = report_date; opening
+      // the structured report at /report/<date> is a human read of that
+      // Dispatch, in the same per-session unit as the Feed detail routes (C04-3).
+      const mirror = dispatches.find((d: any) => d && d.slug === date);
+      if (mirror?.id && mirror.status === 'published') recordDispatchRead(mirror.id);
       if (rows.some((r: any) => r.report_date === date)) {
         const res = await getJson(`/api/v1/reports/${encodeURIComponent(date)}`);
         if (!alive) return;
@@ -579,7 +586,6 @@ function DateReportPage({ date, latest }: { date: string; latest?: boolean }) {
         setFailed(true);
         return;
       }
-      const dispatches = dispRes.ok && Array.isArray(dispRes.body?.dispatches) ? dispRes.body.dispatches : [];
       if (dispatches.some((d: any) => d.slug === date)) {
         // Legacy fallback: a workspace with only Markdown dispatches has no
         // report object; render the old /report/:slug page byte-for-byte.

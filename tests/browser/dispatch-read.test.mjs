@@ -32,6 +32,7 @@ const skip = CHROME ? (hasPuppeteer ? false : 'puppeteer-core is not installed')
 
 const FIRST = 'weekly-market-scan-dec-05';
 const SECOND = 'hiring-loop-notes';
+const REPORT = '2026-12-29';
 let server;
 let browser;
 let base;
@@ -166,5 +167,39 @@ test('opening a Dispatch in the Feed records one read per human session', { skip
   await openFeed(otherSession);
   await openDispatchFromFeed(otherSession, 'Weekly market scan');
   await waitForReads(first.id, (n) => n === 2, 'a new session read');
+  assert.deepEqual(pageErrors, []);
+});
+
+test('opening a Daily Report from the Feed records one read for the mirrored Dispatch', { skip }, async () => {
+  const mirror = (await api(`/dispatches/${REPORT}`)).dispatch;
+  assert.ok(mirror?.id, 'seeded Daily Report dispatch resolves');
+  assert.equal(mirror.status, 'published');
+
+  const page = await newPage();
+  await openFeed(page);
+  // The Daily Report row links to /report/<date>, which renders the structured
+  // report (DateReportPage) — not the note article. That open is a human read.
+  const clicked = await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.fd-item')]
+      .find((el) => (el.querySelector('.fd-title')?.textContent || '') === 'Morning report');
+    const link = row?.querySelector('.fd-item-link');
+    if (!link) return null;
+    const href = link.getAttribute('href');
+    link.click();
+    return href;
+  });
+  assert.equal(clicked, `/report/${REPORT}`, 'Daily Report row routes to the structured report');
+  await page.waitForSelector('.rpt', { timeout: 15_000 });
+  await page.waitForNetworkIdle({ idleTime: 300, timeout: 10_000 }).catch(() => {});
+
+  const reads = await waitForReads(mirror.id, (n) => n === 1, 'the Daily Report read');
+  assert.equal(reads[0].signal, 'dispatch_read');
+  assert.equal(reads[0].label_kind, 'behavioral-observation');
+
+  // Reloading the same report in the same session adds nothing.
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.rpt', { timeout: 15_000 });
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal((await readEvents(mirror.id)).length, 1, 'same session does not repeat the report read');
   assert.deepEqual(pageErrors, []);
 });

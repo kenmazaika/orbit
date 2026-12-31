@@ -1,3 +1,48 @@
+# CHANGES — Sun Wukong F04: metrics gate fixes (C04-1..C04-6)
+
+Corrective changes to the product metrics and the human-session read signal so
+C04/V02 re-review on the same API surface and keys. Additive and
+backward-compatible: no migration, no renamed metric, no new admin key.
+`/admin/*` stays GET-only and PII-free.
+
+- **C04-1 (High)** `worker/objects/admin-product-metrics.ts`: activation time no
+  longer derives from the rolling `obj_api_tokens.last_used_at` /
+  `obj_runner_activity.last_used_at` columns. It is the later of the
+  workspace's first durable agent use (the one-time
+  `onboarding.runner_first_auth` `obj_events` row or earliest
+  `obj_agent_actions` row) and its first genuine agent deliverable; when no
+  durable first-use timestamp exists the first deliverable is the timing
+  fallback. A polling agent on an old activated workspace is no longer counted
+  in `new_activations_7d` / `movements.newly_activated`.
+- **C04-2 (Medium)**: the deliverable scan now aliases `r.actor AS created_by`
+  for `obj_revisions`, so an agent-authored artifact revision counts as a
+  genuine agent deliverable (and can activate / engage a user).
+- **C04-3 (Medium)**: `react/src/pages/Report.tsx` `DateReportPage` posts
+  `behavior.dispatch_read` for the Dispatch mirrored with
+  `slug = report_date` when the structured Daily Report (`/report/<date>`) is
+  opened, in the same per-session idempotent unit as the Feed detail routes;
+  `worker/react-prod-assets.generated.js` rebuilt.
+- **C04-4 (Medium)**: multi-source status uses the newest required source
+  (`deliverableSource`, `activationSource`, `engagedSource`), so a metric is
+  `partial_history` whenever any component source starts inside the window.
+- **C04-5 (Low)**: dispatch-read metrics report `partial_history` (never `ok`)
+  when no read has been recorded yet (`instrumented_since: null`).
+- **C04-6 (Low)**: `surfaces.inbox.acted` / `read` count distinct Inbox items
+  per window (an item acted twice counts once), attributed human > agent >
+  other.
+- **C04-7 (Low)**: every additive product metric and Inbox/Artifacts/Work
+  surface block now carries a one-line `definition`; dead `deliverableWsLast7`
+  removed (C04-11).
+- Docs: `docs/product-metrics.md`, `docs/admin-api.md` updated for activation
+  semantics, read instrumentation on `/report/<date>`, zero-read
+  `partial_history`, inbox item units and multi-source completeness.
+- Tests: six regression fixtures in
+  `tests/objects/admin-product-metrics.test.mjs` (C04-1/2/4/5/6) and a Daily
+  Report read test in `tests/browser/dispatch-read.test.mjs` (with a seeded
+  report + dispatch mirror in `scripts/feedback-preview.mjs`).
+
+---
+
 # CHANGES — Sun Wukong S07: minimal human-session dispatch read instrumentation
 
 Additive only; no migration, no breaking change to existing behavior events or

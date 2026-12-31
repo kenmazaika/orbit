@@ -183,6 +183,19 @@ async function seed() {
     published.push(ok(await api(`/dispatches/${d.slug}`), `read ${d.slug}`).dispatch);
   }
 
+  // A structured Daily Report with its mirrored Dispatch (slug = report_date,
+  // tag "Daily report") — the most common Feed open in a real workspace (C04-3).
+  const REPORT_DATE = '2026-12-29';
+  ok(await api('/reports', {
+    method: 'POST',
+    body: {
+      report_date: REPORT_DATE,
+      headline: 'Morning report',
+      summary: 'A calm day across the tracked groups.',
+      sections: [],
+    },
+  }), 'seed daily report');
+
   const items = [];
   for (const item of INBOX) {
     const made = ok(await api('/inbox', { method: 'POST', body: item }), `inbox ${item.title}`);
@@ -211,7 +224,7 @@ async function seed() {
     },
   }), 'seed inbox rating');
 
-  return { dispatches: published.map((d) => d.slug), inbox: items.map((i) => i.object_id) };
+  return { dispatches: published.map((d) => d.slug), inbox: items.map((i) => i.object_id), report: REPORT_DATE };
 }
 
 const seeded = await seed();

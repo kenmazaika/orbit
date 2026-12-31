@@ -49,12 +49,14 @@ if (existsSync(runnerPath)) pass('core migration runner', 'scripts/d1-migrate.mj
 else fail('core migration runner', 'scripts/d1-migrate.mjs missing');
 
 // 2. CLI: version >= 0.2.0 and metrics support.
+let cliVersion = null;
 if (!existsSync(CLI_DIR)) {
   skip('cli checkout', `not found at ${CLI_DIR}`);
 } else {
   try {
     const pkg = JSON.parse(read(join(CLI_DIR, 'package.json')));
     const version = pkg.version ?? '0.0.0';
+    cliVersion = version;
     const [maj, min] = version.split('.').map(Number);
     if (maj > 0 || (maj === 0 && min >= 2)) pass('cli version', `${version} >= 0.2.0`);
     else fail('cli version', `${version} < 0.2.0 (no metrics/report commands)`);
@@ -64,6 +66,21 @@ if (!existsSync(CLI_DIR)) {
       pass('cli metrics support', 'orbit version --json reports supports_metrics');
     } else {
       fail('cli metrics support', 'src/orbit.mjs does not report supports_metrics');
+    }
+
+    const capabilities = /CAPABILITIES\s*=\s*Object\.freeze\(\[([^\]]*)\]\)/.exec(source)?.[1] ?? '';
+    const missingCaps = ['metrics', 'report'].filter((c) => !capabilities.includes(`'${c}'`));
+    if (missingCaps.length === 0) {
+      pass('cli capabilities', 'CAPABILITIES lists metrics and report');
+    } else {
+      fail('cli capabilities', `CAPABILITIES is missing: ${missingCaps.join(', ')}`);
+    }
+
+    const cliReadmePath = join(CLI_DIR, 'README.md');
+    if (existsSync(cliReadmePath) && read(cliReadmePath).includes(version)) {
+      pass('cli README version', `names shipped version ${version}`);
+    } else {
+      fail('cli README version', `README does not name shipped version ${version}`);
     }
   } catch (error) {
     fail('cli checkout', `could not read: ${error.message}`);
@@ -112,6 +129,38 @@ if (!existsSync(skillFile)) {
   }
   if (metricsSupport) pass('bridge handshake', 'readiness reports metrics_support');
   else fail('bridge handshake', 'metrics_support not found in bridge readiness code');
+
+  // Daily Report delivery relies on the bridge handling metrics.setup actions.
+  const bridgeMain = join(BRIDGE_DIR, 'bridge.mjs');
+  if (existsSync(bridgeMain) && /metrics\.setup/.test(read(bridgeMain))) {
+    pass('bridge metrics.setup', 'bridge.mjs handles metrics.setup actions');
+  } else {
+    fail('bridge metrics.setup', 'metrics.setup action kind not found in bridge.mjs');
+  }
+
+  const bridgeReadmePath = join(BRIDGE_DIR, 'README.md');
+  const bridgeReadme = existsSync(bridgeReadmePath) ? read(bridgeReadmePath) : '';
+  if (skillVersions.bridge && bridgeReadme.includes(skillVersions.bridge)) {
+    pass('bridge README skill version', `names ${skillVersions.bridge}`);
+  } else {
+    fail('bridge README skill version', `README does not name skill version ${skillVersions.bridge ?? '(unknown)'}`);
+  }
+}
+
+// 4. Core README must advertise the same CLI and skill versions this contract checks.
+// Versions come from the sibling checkouts, so these checks are skipped without them.
+const coreReadme = read(join(ROOT, 'README.md'));
+for (const [name, version, surface] of [
+  ['core README CLI version', cliVersion, 'CLI'],
+  ['core README skill version', skillVersions.bridge, 'orbit skill'],
+]) {
+  if (!version) {
+    skip(name, `no ${surface} checkout to read the version from`);
+  } else if (coreReadme.includes(version)) {
+    pass(name, `names ${surface} ${version}`);
+  } else {
+    fail(name, `does not name ${surface} ${version}`);
+  }
 }
 
 const failed = results.filter((r) => r.ok === false);

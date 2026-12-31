@@ -18,6 +18,7 @@
     "screens": "node scripts/marketing-screens.mjs --build && node scripts/build-react-content.mjs && npm --prefix react run build && node scripts/bundle-react-prod-assets.mjs",
     "dev:react": "node scripts/build-react-content.mjs && npm --prefix react run dev",
     "build:staging": "node scripts/build-react-content.mjs && npm --prefix react run build && node scripts/bundle-staging-assets.mjs",
+    "migrate:objects": "node scripts/d1-migrate.mjs",
     "migrate:staging": "bash scripts/migrate-staging.sh",
     "seed:staging": "bash scripts/seed-staging.sh",
     "test:staging": "node scripts/smoke-staging.mjs",

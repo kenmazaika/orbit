@@ -152,41 +152,110 @@ Prevention tests: `tests/objects/product-consistency.test.mjs`.
 
 ## Deploy (self-hosted)
 
-The self-hosted edition deploys the shared Worker + React build against one D1 database.
+Self-hosted Orbit is a Cloudflare Worker plus one D1 database. Every `wrangler` command below
+carries `--config wrangler.react-prod.json`, because that is the file holding your database id
+(the default `wrangler.json` still has the all-zero placeholder).
 
-1. Use `wrangler.react-prod.json` (worker `orbit`, bindings `ORBIT_OBJECTS_DB` and
-   `ORBIT_INBOX_DB`). The committed config carries a placeholder D1 id; create the database first
-   and put its real `database_id` into both bindings:
-   ```bash
-   npx wrangler d1 create orbit
-   ```
-2. Apply the schema. All shipped object migrations are in `migrations/objects/` (`0001`–`0007`
-   and `0018`–`0029`; `0008`–`0017` are cloud-only and are not in this repository). Applying every
-   file in name order ends at `obj_meta.schema_version = 0029`:
-   ```bash
-   npx wrangler d1 execute ORBIT_OBJECTS_DB --config wrangler.react-prod.json \
-     --remote --file=schema.sql   # legacy events/cards/actions tables
-   for f in migrations/objects/*.sql; do
-     npx wrangler d1 execute ORBIT_OBJECTS_DB --config wrangler.react-prod.json \
-       --remote --file="$f"
-   done
-   ```
-   `scripts/objects-migrate.sh --config wrangler.react-prod.json --remote --yes-remote` does the
-   same loop, and `scripts/objects-rollback.sh` (dry run by default) drops only the `obj_*` tables.
-3. Set the secrets and build/deploy:
-   ```bash
-   npx wrangler secret put ORBIT_PASSWORD --config wrangler.react-prod.json
-   npx wrangler secret put ORBIT_ARTIFACT_BRIDGE_TOKEN --config wrangler.react-prod.json
-   npm run build:selfhosted
-   npx wrangler deploy --config wrangler.react-prod.json
-   ```
-   `ORBIT_PASSWORD` is the browser gate. `ORBIT_ARTIFACT_BRIDGE_TOKEN` is the bearer token a local
-   Bridge/agent presents to `/api/v1`; set `ORBIT_BASE` to the Worker URL and that token as
-   `ORBIT_ARTIFACT_BRIDGE_TOKEN` on the machine running `orbit-bridge`.
-4. Files with binary content store blobs in R2 through an `ORBIT_FILES_BUCKET` binding
-   (`"r2_buckets": [{ "binding": "ORBIT_FILES_BUCKET", "bucket_name": "<bucket>" }]` in your Wrangler
-   config). There is no D1 fallback for binary blobs: without the binding, blob storage fails with
-   `storage_unavailable`. Text versions and the rest of the workspace work without it.
+### 1. Clone, build and configure
+
+```bash
+git clone https://github.com/kenmazaika/orbit.git
+cd orbit
+npm install
+npm --prefix react install
+```
+
+Edit `wrangler.react-prod.json` (worker `orbit`, bindings `ORBIT_OBJECTS_DB` / `ORBIT_INBOX_DB`)
+and replace the placeholder `database_id` in **both** D1 entries with the id from:
+
+```bash
+npx wrangler d1 create orbit --config wrangler.react-prod.json
+```
+
+### 2. Create the schema and apply every migration
+
+```bash
+node scripts/d1-migrate.mjs --remote --yes-remote --config wrangler.react-prod.json --db orbit
+```
+
+That one command is both the fresh install and the upgrade path:
+
+- It creates the base tables from `schema.sql` and the artifact-review POC tables from
+  `poc/artifact-review/schema.sql`, then applies every file in `migrations/objects/*.sql` in
+  filename order. New migrations are picked up automatically; there is no list to edit in this
+  README or anywhere else.
+- Applied filenames are recorded in `obj_schema_migrations`, so re-running is a no-op.
+- On an existing installation that predates the tracking table, it reads
+  `obj_meta.schema_version` and marks those migrations as already applied before applying only
+  the newer ones. Migrations are not idempotent (`ALTER TABLE … ADD COLUMN`), so running them
+  by hand against an existing database fails; always use the runner.
+- `--local --persist-to .wrangler/state` runs the same steps against a local D1, and
+  `--remote` without `--yes-remote` is refused. `--help` lists the flags.
+- A fresh install applying the shipped migrations in name order ends at
+  `obj_meta.schema_version = 0029`. `0008`–`0017` are cloud-only migrations and are not in this
+  repository.
+
+`poc/artifact-review/schema.sql` is applied by the runner because the self-hosted Worker mounts
+the artifact-review routes; the `poc_*` tables stay empty while `ORBIT_ARTIFACT_POC_ENABLED` is
+`false` in `wrangler.react-prod.json`. Do not edit migration SQL files: they are shared with the
+hosted edition. `scripts/objects-migrate.sh --config wrangler.react-prod.json --remote --yes-remote`
+delegates to the same runner, and `scripts/objects-rollback.sh` (dry run by default) drops only the
+`obj_*` tables.
+
+### 3. Set secrets, build and deploy
+
+```bash
+npx wrangler secret put ORBIT_PASSWORD --config wrangler.react-prod.json
+npx wrangler secret put ORBIT_ARTIFACT_BRIDGE_TOKEN --config wrangler.react-prod.json
+npm run build:selfhosted
+npx wrangler deploy --config wrangler.react-prod.json
+```
+
+- `ORBIT_PASSWORD` is the password for the web UI.
+- `ORBIT_ARTIFACT_BRIDGE_TOKEN` is the credential for your connected agent: generate a long
+  random string (for example `openssl rand -hex 32`) and use the same value for the bridge's
+  `ORBIT_ARTIFACT_BRIDGE_TOKEN` and for `orbit login --token`. Self-hosted Orbit has **no**
+  in-app pairing or API-key UI (those routes exist only in Orbit Cloud), so the Worker secret
+  is the only place the token is issued. Rotating means re-running `wrangler secret put` and
+  updating the bridge and `orbit login`.
+- Files with binary content store blobs in R2 through an `ORBIT_FILES_BUCKET` binding
+  (`"r2_buckets": [{ "binding": "ORBIT_FILES_BUCKET", "bucket_name": "<bucket>" }]` in your Wrangler
+  config). There is no D1 fallback for binary blobs: without the binding, blob storage fails with
+  `storage_unavailable`. Text versions and the rest of the workspace work without it.
+
+### 4. Connect your agent
+
+Install the CLI (Node 22.12+):
+
+```bash
+git clone https://github.com/kenmazaika/orbit-cli.git
+cd orbit-cli
+./install.sh                 # symlinks `orbit` into ~/.local/bin
+orbit --version              # 0.2.0 or newer (Daily Report support)
+orbit login --url https://orbit.example.com --token "$ORBIT_ARTIFACT_BRIDGE_TOKEN"
+orbit status
+```
+
+Install the bridge and point it at your Orbit Worker with the same token:
+
+```bash
+git clone https://github.com/kenmazaika/orbit-bridge.git
+cd orbit-bridge
+export ORBIT_BASE=https://orbit.example.com
+export ORBIT_ARTIFACT_BRIDGE_TOKEN="$ORBIT_ARTIFACT_BRIDGE_TOKEN"
+export ORBIT_AGENT_CMD='node agent-hermes.mjs'   # or 'node agent-openclaw.mjs', or your own adapter
+export ORBIT_BRIDGE_WORKER='my-agent'
+node bridge.mjs --check      # readiness: install, config, API and agent round trip
+./install-service.sh --user  # then run as a service (add --no-wait to skip the round-trip wait)
+```
+
+`bridge.mjs --check` reports `cli_version` and `metrics_support`; `metrics_support: true`
+requires the `orbit` CLI 0.2.0+ on `PATH`. With both in place, create a tracked metric group on
+the **Tracking** page and Orbit asks the bridge to set it up (`metrics.setup`); once a real
+reading is recorded, the **Daily Report** shows it. Agent delivery rules live in
+`docs/agent-routing.md`, and the bridge ships the `orbit` skill (2.3.0) that teaches the agent
+the tracking and report contract. To update later: `git pull && ./install.sh` for the CLI,
+`./upgrade.sh` for the bridge.
 
 ## Documentation
 
@@ -207,8 +276,9 @@ The self-hosted edition deploys the shared Worker + React build against one D1 d
 - `worker/objects` — shared object API, work, inbox, artifacts, files, metrics, admin analytics
 - `worker/react-prod.js` — self-hosted Worker shell (password gate)
 - `worker/index.js` — legacy Astro Worker shell
-- `migrations/objects` — object-model schema (`0001`–`0007`, `0018`–`0029`), applied in name order
-- `docs` — routing guide, admin API, per-surface object docs and screenshots index
+- `migrations/objects/*.sql` — shared schema, applied in filename order (gaps in the numbering are cloud-only migrations)
+- `scripts/d1-migrate.mjs` — migration runner used by this README and `npm run migrate:objects`
+- `docs` — routing guide, admin API, product metrics, per-surface object docs and screenshots index
 - `tests/objects` — shared API tests
 - `scripts` — build, screenshot, staging and migration helpers
 
